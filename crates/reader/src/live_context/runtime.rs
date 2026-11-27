@@ -158,7 +158,7 @@ impl RuntimeBindings {
         Ok(())
     }
     pub fn validate(&self, identity: &Identity) -> Result<()> {
-        ensure!(self.version == 2 && self.identity == *identity, "Stale live-context cache");
+        ensure!(self.version == 3 && self.identity == *identity, "Stale live-context cache");
         ensure!(
             [
                 self.fields.owning_world,
@@ -227,11 +227,12 @@ mod tests {
             name: "Synthetic object".into(),
         };
         Bindings {
-            version: 2,
+            version: 3,
             identity,
             world: stamp.clone(),
             timer_subsystem: Some(stamp.clone()),
             wave_subsystem: Some(stamp),
+            radiation_subsystem: None,
             offsets: FIELDS
                 .iter()
                 .chain(WAVE_FIELDS)

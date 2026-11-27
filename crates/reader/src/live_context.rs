@@ -60,6 +60,7 @@ pub(crate) struct Bindings {
     world: ObjectStamp,
     timer_subsystem: Option<ObjectStamp>,
     wave_subsystem: Option<ObjectStamp>,
+    radiation_subsystem: Option<ObjectStamp>,
     offsets: BTreeMap<String, u64>,
     masks: BTreeMap<String, u8>,
     getters: BTreeMap<String, u64>,
@@ -72,7 +73,7 @@ impl Bindings {
         self.offsets.get(&property_key(c, f)).copied().context("Missing live field")
     }
     fn validate(&self, id: &Identity) -> Result<()> {
-        ensure!(self.version == 2 && self.identity == *id, "Stale live-context cache");
+        ensure!(self.version == 3 && self.identity == *id, "Stale live-context cache");
         self.validate_fields(FIELDS)?;
         for g in GETTERS {
             ensure!(
@@ -139,6 +140,7 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
         if !wanted.contains(name.as_str())
             && !name.starts_with("CrEnviroWaveTimerSubsystem_")
             && !name.starts_with("CrEnviroWaveSubsystem_")
+            && !name.starts_with("CrRadiationBordersSubsystem_")
         {
             continue;
         }
@@ -198,18 +200,20 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
             }
         }
         if (name.starts_with("CrEnviroWaveTimerSubsystem_")
-            || name.starts_with("CrEnviroWaveSubsystem_"))
+            || name.starts_with("CrEnviroWaveSubsystem_")
+            || name.starts_with("CrRadiationBordersSubsystem_"))
             && obj.object_flags().read().await?.bits() & (0x10 | 0x20 | 0x8000 | 0x10000) == 0
         {
             subsystems.push(obj.address());
         }
     }
     let mut b = Bindings {
-        version: 2,
+        version: 3,
         identity: process.identity.clone(),
         world: base.controller.clone(),
         timer_subsystem: None,
         wave_subsystem: None,
+        radiation_subsystem: None,
         offsets,
         masks,
         getters,
@@ -225,8 +229,26 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
             .await?
             .is_some_and(|o| o.address() == world)
         {
-            selected.push(stamp(&ctx, address).await?);
+            let candidate = stamp(&ctx, address).await?;
+            if !candidate.name.starts_with("CrRadiationBordersSubsystem_")
+                || path(&ctx, candidate.class).await?
+                    == "/Script/Chimera.CrRadiationBordersSubsystem"
+            {
+                selected.push(candidate);
+            }
         }
+    }
+    let mut radiation = Vec::new();
+    selected.retain(|stamp| {
+        if stamp.name.starts_with("CrRadiationBordersSubsystem_") {
+            radiation.push(stamp.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if radiation.len() == 1 {
+        b.radiation_subsystem = radiation.pop();
     }
     let (timer, phase) = select_wave_subsystems(selected);
     b.timer_subsystem = timer;

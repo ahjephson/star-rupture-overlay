@@ -432,10 +432,14 @@ fn run_feature(
             }
             if Instant::now() >= compass_due {
                 budget.renew(100);
-                let value = if navigation.as_ref().is_some_and(|c| c.enabled()) {
+                let value = if let Some(control) = navigation.as_ref().filter(|c| c.enabled()) {
                     if let Some(binding) = &mut compass_binding {
                         let s = session.as_mut().unwrap();
-                        match s.live.compass(&s.process, &s.base, binding).await {
+                        match s
+                            .live
+                            .compass(&s.process, &s.base, binding, control.minimap_enabled())
+                            .await
+                        {
                             Ok(value) if value.valid(clock_ms()) => {
                                 compass_error = None;
                                 Some(value)

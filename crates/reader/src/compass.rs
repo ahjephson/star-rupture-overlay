@@ -270,6 +270,8 @@ impl Binding {
             started_ms: started,
             finished_ms: super::overlay_stream::clock_ms(),
             heading: (rotation[1] + 90.).rem_euclid(360.),
+            terrain_layer: None,
+            map_position: None,
             pin,
             pin_known,
             map_unlocked,
@@ -495,6 +497,66 @@ fn name_guard(code: &[u8]) -> Option<(u64, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires a running supported world with the map unlocked"]
+    fn live_minimap_reports_the_active_terrain_layer() -> Result<()> {
+        use starrupture_observation_model::{
+            compass::Control, overlay_stream::Payload, shutdown::StopSignal,
+        };
+        use std::{path::PathBuf, sync::Arc};
+
+        let directory = PathBuf::from(
+            std::env::var_os("OVERLAY_MINIMAP_LIVE_TEST")
+                .context("Private test directory required")?,
+        );
+        ensure!(directory.is_absolute(), "Absolute test directory required");
+        std::fs::create_dir_all(&directory)?;
+        let stop = Arc::new(StopSignal::default());
+        let deadline = stop.clone();
+        let timeout = std::thread::spawn(move || {
+            deadline.wait_until(Instant::now() + Duration::from_secs(40));
+            deadline.request();
+        });
+        let navigation = Arc::new(Control::default());
+        navigation.configure(true);
+        navigation.set(true);
+        navigation.set_minimap(true);
+        let mut samples = Vec::new();
+        let result = crate::overlay_stream::run_with_navigation(
+            &directory,
+            stop.clone(),
+            |message| {
+                if let Payload::Compass(Some(sample)) = message.payload
+                    && sample.map_position.is_some()
+                {
+                    samples.push(sample);
+                    if samples.len() == 12 {
+                        stop.request();
+                    }
+                }
+                Ok(())
+            },
+            |_| {},
+            None,
+            None,
+            Some(navigation),
+        );
+        stop.request();
+        let _ = timeout.join();
+        result?;
+        std::fs::write(
+            directory.join("minimap-samples.json"),
+            serde_json::to_vec_pretty(&samples)?,
+        )?;
+        ensure!(samples.len() == 12, "No grounded live navigation sample");
+        ensure!(
+            samples.iter().all(|sample| sample.terrain_layer.is_some()),
+            "Live radiation level unavailable"
+        );
+        println!("Minimap live terrain layer: {:?}", samples[0].terrain_layer);
+        Ok(())
+    }
+
     #[test]
     fn private_owner_flag_requires_reviewed_native_getter_shape() {
         let mut code = vec![

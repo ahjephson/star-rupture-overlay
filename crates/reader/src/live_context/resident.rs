@@ -175,6 +175,7 @@ impl Resident {
         process: &platform::Process,
         base: &RuntimeCache,
         binding: &mut crate::compass::Binding,
+        minimap: bool,
     ) -> Result<starrupture_observation_model::compass::Sample> {
         let started = crate::overlay_stream::clock_ms();
         let menu = self.menu(process, base).await?.context("Navigation menu changed")?;
@@ -187,7 +188,7 @@ impl Resident {
             self.bindings.world.address + self.bindings.clocks.world_origin,
         )
         .await?;
-        let sample = binding
+        let mut sample = binding
             .sample(
                 &self.ctx,
                 base,
@@ -211,7 +212,45 @@ impl Resident {
                 == origin,
             "Navigation world origin changed"
         );
+        if minimap && !menu && sample.map_unlocked == Some(true) {
+            // Reuse the validated main-character path. An unavailable position leaves the compass usable.
+            if let Ok(player) = crate::sample_context(process, base, self.ctx.clone()).await {
+                sample.map_position = Some([player.position.x, player.position.y]);
+                sample.terrain_layer = self.terrain_layer().await.ok();
+            }
+            sample.finished_ms = crate::overlay_stream::clock_ms();
+        }
         Ok(sample)
+    }
+    async fn terrain_layer(&self) -> Result<starrupture_observation_model::compass::TerrainLayer> {
+        use starrupture_observation_model::compass::TerrainLayer;
+        // The public Update 3 setter writes the settled radiation level as an i32 at +0x50.
+        const BUILD: &str = "8ecafcc75568571a62bd0d9aa51a3b10c89141f21bd75c5a3d59f2f3003f9e47";
+        ensure!(
+            self.record.identity.executable_sha256 == BUILD,
+            "Terrain radiation layout unavailable"
+        );
+        let target =
+            self.record.radiation_subsystem.as_ref().context("Radiation subsystem unavailable")?;
+        let address = target.address;
+        let allocation = strong_stamp(&self.ctx, address).await?;
+        ensure!(
+            allocation.basic == *target
+                && self.ctx.read::<u64>(address + 32).await? == self.world_address(),
+            "Radiation subsystem ownership changed"
+        );
+        let level: i32 = self.ctx.read(address + 0x50).await?;
+        ensure!(
+            strong_stamp(&self.ctx, address).await? == allocation
+                && self.ctx.read::<u64>(address + 32).await? == self.world_address()
+                && self.ctx.read::<i32>(address + 0x50).await? == level,
+            "Radiation subsystem changed during sampling"
+        );
+        match level {
+            0 => Ok(TerrainLayer::Initial),
+            1 => Ok(TerrainLayer::Expanded),
+            _ => anyhow::bail!("Unsupported radiation level"),
+        }
     }
     pub(crate) fn has_wave_bindings(&self) -> bool {
         self.bindings.wave.is_some()

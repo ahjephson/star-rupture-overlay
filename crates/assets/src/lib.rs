@@ -1,4 +1,5 @@
 mod archives;
+pub mod minimap;
 mod properties;
 use anyhow::{Context, Result, ensure};
 use retoc::{

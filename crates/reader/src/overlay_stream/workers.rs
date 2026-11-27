@@ -437,6 +437,8 @@ mod tests {
             heading,
             started_ms: clock_ms(),
             finished_ms: clock_ms(),
+            terrain_layer: None,
+            map_position: None,
             pin: None,
             pin_known: true,
             map_unlocked: None,

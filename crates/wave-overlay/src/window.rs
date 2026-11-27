@@ -922,6 +922,7 @@ pub fn run() -> Result<()> {
     let mut path: Option<PathBuf> = None;
     let mut preview_phase = None;
     let mut launch_game = false;
+    let mut minimap = false;
     let mut windows_startup = false;
     if let Some(first) = args.next() {
         if first == "--prepare-recipe-assets"
@@ -1028,6 +1029,15 @@ pub fn run() -> Result<()> {
                 &crate::recipe_tracker::diagnostic_catalogue()?,
             )?);
         }
+        if first == "--self-test-minimap-assets" {
+            let game = PathBuf::from(args.next().ok_or("Installed Paks directory required")?);
+            let directory =
+                PathBuf::from(args.next().ok_or("Private diagnostics directory required")?);
+            if args.next().is_some() || !directory.is_absolute() {
+                return Err("Invalid minimap diagnostic directory".into());
+            }
+            return Ok(starrupture_assets::minimap::self_test(&game, &directory)?);
+        }
         if first == "--self-test-compass-warmup" {
             let directory = PathBuf::from(args.next().ok_or("Compass warmup directory required")?);
             if args.next().is_some() {
@@ -1100,10 +1110,11 @@ pub fn run() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--launch-game" => launch_game = true,
+            "--minimap" => minimap = true,
             crate::desktop::WINDOWS_STARTUP_ARG => windows_startup = true,
             "--config" => path = Some(args.next().ok_or("Missing configuration path")?.into()),
             "--preview-stage" => preview_phase = Some(args.next().ok_or("Missing preview phase")?),
-            _ => return Err("Usage: starrupture-overlay [--config FILE] [--launch-game] [--windows-startup] [--preview-stage waiting|PreWave|Moving|FadeoutEarly|FadeoutCooling|Fadeout|Growback|unavailable]".into()),
+            _ => return Err("Usage: starrupture-overlay [--config FILE] [--launch-game] [--minimap] [--windows-startup] [--preview-stage waiting|PreWave|Moving|FadeoutEarly|FadeoutCooling|Fadeout|Growback|unavailable]".into()),
         }
     }
     if let Some(phase) = &preview_phase
@@ -1223,7 +1234,7 @@ pub fn run() -> Result<()> {
     }
     let mut app = Box::new(App {
         runtime: None,
-        compass: crate::compass::Panel::default(),
+        compass: crate::compass::Panel::with_minimap(minimap),
         codex: crate::codex::Panel::with_cache(config.cache_directory.clone()),
         recipe: crate::recipe_tracker::Panel::new(),
         dialogs: Dialogs::default(),
@@ -1310,7 +1321,9 @@ pub fn run() -> Result<()> {
         None
     };
     if app.preview.is_none() {
-        crate::desktop::refresh_launch_targets();
+        if !minimap {
+            crate::desktop::refresh_launch_targets();
+        }
         if !windows_startup {
             app.startup.start();
         }
@@ -1396,33 +1409,43 @@ unsafe fn compass_tick(window: HWND) {
             a.recipe.follow(a.game, backdrop, a.codex.window_handle());
         }
     }
-    let enabled = a.dialog_context.preferences.get().compass_enabled
-        && !a.hidden
-        && a.preview.is_none()
-        && !a.pause_position
-        && crate::compass::focused(a.game)
-        && crate::compass::gameplay_cursor();
-    if !enabled {
+    let configured = settings.compass_enabled && !a.hidden && a.preview.is_none();
+    let allowed = configured && !a.pause_position;
+    let focused = crate::compass::focused(a.game);
+    let enabled = allowed && focused && crate::compass::gameplay_cursor();
+    if !allowed || (focused && !enabled) {
         a.compass.hide();
     }
     let Ok(r) = a.shared.try_lock() else {
         return;
     };
-    r.navigation.configure(
-        a.dialog_context.preferences.get().compass_enabled && !a.hidden && a.preview.is_none(),
-    );
+    r.navigation.configure(configured);
+    r.navigation.set_minimap(a.compass.minimap_enabled());
     r.navigation.set(enabled);
+    if allowed && !focused {
+        let retain = !r.no_world && r.connection.connected;
+        drop(r);
+        if retain {
+            a.compass.follow(a.game);
+        } else {
+            a.compass.hide();
+        }
+        return;
+    }
     let sample = if !r.no_world {
         r.compass
     } else {
         None
     };
+    let executable = (enabled && a.compass.minimap_enabled() && r.connection.connected)
+        .then(|| PathBuf::from(r.connection.location()));
     drop(r);
     a.compass.configure(a.dialog_context.preferences.get().compass);
     if let Err(e) = a.compass.update(a.game, sample, enabled) {
         a.compass.hide();
         eprintln!("Compass rendering unavailable: {e}");
     }
+    a.compass.update_minimap(a.game, sample, executable.as_deref());
 }
 fn reader(
     config: Config,

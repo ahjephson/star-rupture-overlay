@@ -1,5 +1,6 @@
 //! Small, click-through compass surface. Owns reusable GDI buffers on the UI thread.
 mod marker;
+mod minimap;
 use starrupture_observation_model::compass::{Arrival, Sample, relative};
 use std::{
     mem::{MaybeUninit, size_of},
@@ -18,9 +19,11 @@ struct Rendered {
 }
 #[derive(Default)]
 pub(crate) struct Panel {
+    minimap: Option<minimap::Panel>,
     arrival: std::cell::Cell<Arrival>,
     settings: crate::preferences::CompassSettings,
     window: HWND,
+    game: HWND,
     surface: Option<Surface>,
     last: Option<(i32, i32, i32, i32)>,
     rendered: Option<Rendered>,
@@ -36,6 +39,33 @@ impl Drop for Panel {
     }
 }
 impl Panel {
+    pub(crate) fn with_minimap(enabled: bool) -> Self {
+        let mut panel = Self::default();
+        if enabled {
+            panel.minimap = Some(minimap::Panel::default());
+        }
+        panel
+    }
+    pub(crate) fn minimap_enabled(&self) -> bool {
+        self.minimap.is_some()
+    }
+    pub(crate) fn update_minimap(
+        &mut self,
+        game: HWND,
+        sample: Option<Sample>,
+        executable: Option<&std::path::Path>,
+    ) {
+        if let Some(map) = &mut self.minimap {
+            if let Some(path) = executable {
+                if let Err(e) = map.update(game, sample, path) {
+                    map.hide();
+                    eprintln!("Minimap rendering unavailable: {e}");
+                }
+            } else {
+                map.hide();
+            }
+        }
+    }
     pub(crate) fn configure(&mut self, settings: crate::preferences::CompassSettings) {
         if self.settings != settings {
             self.settings = settings;
@@ -44,6 +74,9 @@ impl Panel {
         }
     }
     pub(crate) fn hide(&self) {
+        if let Some(map) = &self.minimap {
+            map.hide();
+        }
         self.arrival.set(Arrival::default());
         if !self.window.is_null() {
             // SAFETY: The retained HWND is owned by this panel on the current UI thread.
@@ -54,18 +87,18 @@ impl Panel {
     }
     pub(crate) fn follow(&self, game: HWND) {
         self.follow_with_foreground(game, foreground);
+        if let Some(map) = &self.minimap {
+            map.follow(game);
+        }
     }
     fn follow_with_foreground(&self, game: HWND, current: impl Fn() -> HWND) {
-        if game.is_null() || current() != game {
+        if game.is_null() || game != self.game {
             self.hide();
             return;
         }
         // SAFETY: The UI thread queries its live panel handle; Win32 validates borrowed HWNDs.
         if !self.window.is_null() && unsafe { IsWindowVisible(self.window) } != 0 {
-            crate::stacking::follow_game(self.window, game);
-            if current() != game {
-                self.hide();
-            }
+            crate::stacking::follow_game_with_foreground(self.window, game, current);
         }
     }
     pub(crate) fn update(
@@ -125,6 +158,7 @@ impl Panel {
             self.hide();
             return Ok(());
         }
+        self.game = game;
         let [x, y, width, height] = geometry;
         if self.window.is_null() {
             // SAFETY: The built-in STATIC class and terminated title are valid for creation;
@@ -548,6 +582,8 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
         started_ms: now,
         finished_ms: now,
         heading: 0.,
+        terrain_layer: None,
+        map_position: None,
         pin: None,
         pin_known: true,
         map_unlocked: None,
@@ -691,25 +727,19 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
         }
         panel.show_with_foreground(game.0, sample, [-29990, -29990, 560, 98], || game.0)?;
         panel.follow_with_foreground(game.0, || other.0);
-        if IsWindowVisible(panel.window) != 0 {
-            return Err("Focus loss did not hide compass".into());
+        if IsWindowVisible(panel.window) == 0 {
+            return Err("Compass should follow the unfocused ordinary game window".into());
         }
-        // Repeated refreshes while another app has focus model the hidden-pointer
-        // state caused by typing. No input is injected and no foreground is changed.
-        for i in 0..20 {
-            panel.show_with_foreground(
-                game.0,
-                Sample {
-                    heading: i as f64,
-                    ..sample
-                },
-                [-29990, -29990, 560, 98],
-                || other.0,
-            )?;
+        for _ in 0..20 {
             panel.follow_with_foreground(game.0, || other.0);
-            if IsWindowVisible(panel.window) != 0 {
-                return Err("Unfocused refresh flashed compass".into());
+            if IsWindowVisible(panel.window) == 0 {
+                return Err("Unfocused refresh hid the retained compass".into());
             }
+        }
+        panel.hide();
+        panel.follow_with_foreground(game.0, || other.0);
+        if IsWindowVisible(panel.window) != 0 {
+            return Err("Unfocused refresh resurrected an explicitly hidden compass".into());
         }
         let calls = std::cell::Cell::new(0);
         panel.show_with_foreground(

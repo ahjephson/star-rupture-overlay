@@ -5,8 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct Control {
     configured: AtomicBool,
     sampling: AtomicBool,
+    minimap: AtomicBool,
 }
 impl Control {
+    pub fn set_minimap(&self, enabled: bool) {
+        self.minimap.store(enabled, Ordering::Relaxed);
+    }
+    pub fn minimap_enabled(&self) -> bool {
+        self.minimap.load(Ordering::Relaxed)
+    }
     /// Prepare metadata while configured, independently of gameplay visibility.
     pub fn configure(&self, enabled: bool) {
         self.configured.store(enabled, Ordering::Relaxed);
@@ -21,11 +28,19 @@ impl Control {
         self.sampling.load(Ordering::Relaxed)
     }
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub enum TerrainLayer {
+    Initial,
+    Expanded,
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Sample {
+    pub terrain_layer: Option<TerrainLayer>,
     pub started_ms: u64,
     pub finished_ms: u64,
     pub heading: f64,
+    pub map_position: Option<[f64; 2]>,
     pub pin: Option<Pin>,
     pub pin_known: bool,
     pub map_unlocked: Option<bool>,
@@ -45,6 +60,7 @@ impl Sample {
             && now - self.finished_ms <= 250
             && self.heading.is_finite()
             && (0.0..360.0).contains(&self.heading)
+            && self.map_position.is_none_or(|p| p.iter().all(|v| v.is_finite() && v.abs() < 1e7))
             && (self.pin_known || self.pin.is_none())
             && self.pin.is_none_or(|p| {
                 p.position.iter().all(|v| v.is_finite() && v.abs() < 1e7)
@@ -155,6 +171,8 @@ mod tests {
     #[test]
     fn navigation_rejects_stale_torn_and_nonfinite_evidence() {
         let s = Sample {
+            terrain_layer: None,
+            map_position: None,
             started_ms: 1000,
             finished_ms: 1005,
             heading: 0.,

@@ -377,6 +377,8 @@ mod tests {
             started_ms: now,
             finished_ms: now,
             heading: 359.,
+            terrain_layer: None,
+            map_position: None,
             pin: None,
             pin_known: true,
             map_unlocked: None,
