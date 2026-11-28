@@ -18,4 +18,6 @@ Rupture stages and the return from Growback to Stable have been checked through 
 
 Per-world recipe-pin restoration has been checked on PTR2 through an overlay restart and switching between local worlds. Each world restores its own choices and refreshes research progress from the running game. A missing or ambiguous local save-folder identity keeps restoration unavailable.
 
+The minimap checks the installed terrain archive and the native landmark layout for the supported build. If the minimap data is unavailable, its Settings tab reports the issue while the rest of the overlay remains available when its own readings are valid.
+
 Future game builds may require an overlay update. If readings become unavailable after an update, check for a compatible overlay build.

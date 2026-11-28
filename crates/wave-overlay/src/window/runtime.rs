@@ -5,19 +5,23 @@ pub(super) struct Mask {
     pub wave: bool,
     pub compass: bool,
     pub recipe: bool,
+    pub minimap: bool,
+    pub codex: bool,
 }
 impl From<Preferences> for Mask {
     fn from(value: Preferences) -> Self {
         Self {
             wave: value.wave_enabled,
             compass: value.compass_enabled,
+            minimap: value.minimap.enabled,
+            codex: value.codex_enabled,
             recipe: value.recipe_tracker.enabled,
         }
     }
 }
 impl Mask {
     fn any(self) -> bool {
-        self.wave || self.compass || self.recipe
+        self.wave || self.compass || self.recipe || self.minimap || self.codex
     }
 }
 pub(super) struct Runtime {
@@ -68,8 +72,9 @@ impl Runtime {
             app.recipe.status = "Recipe tracker is disabled.".into();
         }
         if !desired.compass {
-            app.compass = crate::compass::Panel::default();
+            app.compass.release_compass();
         }
+        app.compass.set_minimap(desired.minimap);
         if !desired.wave {
             app.renderer = LayerRenderer::default();
             app.presenter = HudPresenter::default();
@@ -79,9 +84,12 @@ impl Runtime {
             reading.value = None;
             reading.menu = None;
             reading.compass = None;
+            reading.minimap_sample = None;
             reading.process = 0;
             reading.no_world = true;
-            reading.navigation.configure(desired.compass);
+            reading.gameplay_ready = false;
+            reading.navigation.configure(desired.compass || desired.minimap);
+            reading.navigation.set_minimap(desired.minimap);
             reading.navigation.set(false);
         }
         self.active = Some(desired);
@@ -104,8 +112,8 @@ impl Runtime {
             self.presence(app);
         }
         eprintln!(
-            "Feature runtime configured: wave={}, compass={}, recipes={}; disabled resources released.",
-            desired.wave, desired.compass, desired.recipe
+            "Feature runtime configured: wave={}, compass={}, recipes={}, minimap={}, codex={}; disabled resources released.",
+            desired.wave, desired.compass, desired.recipe, desired.minimap, desired.codex
         );
         true
     }
@@ -125,6 +133,7 @@ pub(super) fn self_test_disabled(app: &mut App, window: HWND) -> Result<()> {
     let mut disabled = original;
     disabled.wave_enabled = false;
     disabled.compass_enabled = false;
+    disabled.codex_enabled = false;
     disabled.recipe_tracker.enabled = false;
     app.dialog_context.preferences.set(disabled);
     let weak_control = Arc::downgrade(&app.recipe.control);
@@ -143,6 +152,8 @@ pub(super) fn self_test_disabled(app: &mut App, window: HWND) -> Result<()> {
         presence_due: Instant::now(),
         config: Config::default(),
         active: Some(Mask {
+            minimap: false,
+            codex: false,
             wave: true,
             compass: true,
             recipe: true,
@@ -177,13 +188,63 @@ pub(super) fn self_test_disabled(app: &mut App, window: HWND) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn minimap_keeps_only_recent_valid_terrain_across_a_torn_read() {
+        use starrupture_observation_model::compass::{Sample, TerrainLayer};
+
+        let good = Sample {
+            started_ms: 999,
+            finished_ms: 1000,
+            heading: 0.,
+            map_heading: Some(0.),
+            map_position: Some([10., 20.]),
+            terrain_layer: Some(TerrainLayer::Initial),
+            landmarks: [None; 4],
+            landmark_unlocked: [false; 4],
+            riding_zipline: true,
+            zipline_route: None,
+            pin: None,
+            pin_known: true,
+            map_unlocked: Some(true),
+            menu_open: false,
+        };
+        let incomplete = Sample {
+            map_position: None,
+            ..good.clone()
+        };
+        let held = minimap_sample_after_read(Some(good.clone()), None).unwrap();
+        assert!(held.valid(1250));
+        assert!(!held.valid(1251));
+        assert_eq!(
+            minimap_sample_after_read(Some(good.clone()), Some(&incomplete)).unwrap().map_position,
+            good.map_position
+        );
+        for explicit in [
+            Sample {
+                menu_open: true,
+                ..good.clone()
+            },
+            Sample {
+                map_unlocked: Some(false),
+                ..good.clone()
+            },
+        ] {
+            assert!(minimap_sample_after_read(Some(good.clone()), Some(&explicit)).is_none());
+        }
+    }
+
+    #[test]
     fn feature_masks_are_independent_and_all_off_has_no_readers() {
-        for bits in 0..8 {
+        for bits in 0..32 {
             let preferences = Preferences {
                 wave_enabled: bits & 1 != 0,
                 compass_enabled: bits & 2 != 0,
+                codex_enabled: bits & 16 != 0,
                 recipe_tracker: crate::preferences::RecipeSettings {
                     enabled: bits & 4 != 0,
+                    ..Default::default()
+                },
+                minimap: crate::preferences::MinimapSettings {
+                    enabled: bits & 8 != 0,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -193,6 +254,8 @@ mod tests {
             assert_eq!(mask.wave, bits & 1 != 0);
             assert_eq!(mask.compass, bits & 2 != 0);
             assert_eq!(mask.recipe, bits & 4 != 0);
+            assert_eq!(mask.minimap, bits & 8 != 0);
+            assert_eq!(mask.codex, bits & 16 != 0);
         }
     }
 }

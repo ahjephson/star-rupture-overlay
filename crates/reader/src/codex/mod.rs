@@ -13,6 +13,7 @@ use jmap_dumper::{
         ZProperty, ZStructProperty,
     },
 };
+pub(crate) use live::LandmarkUnlocks;
 pub use live::{Progress, observe};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

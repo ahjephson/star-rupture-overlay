@@ -54,8 +54,10 @@ pub(super) fn window_events_self_test() -> Result<()> {
         }
         let shared = Arc::new(Mutex::new(Reading {
             compass: None,
+            minimap_sample: None,
             navigation: Arc::new(Default::default()),
             no_world: false,
+            gameplay_ready: true,
             value: None,
             menu: None,
             process: 0,
@@ -322,8 +324,10 @@ pub(super) fn window_self_test() -> Result<()> {
             startup: Default::default(),
             shared: Arc::new(Mutex::new(Reading {
                 compass: None,
+                minimap_sample: None,
                 navigation: Arc::new(Default::default()),
                 no_world: false,
+                gameplay_ready: true,
                 value: None,
                 menu: None,
                 process: 0,

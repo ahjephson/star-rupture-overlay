@@ -24,7 +24,7 @@ pub enum Update {
     Status(starrupture_overlay_reader::overlay_stream::GameStatus),
     Reset(u32),
     NoWorld,
-    Menu(bool, u64),
+    Menu(bool, u64, bool),
     Compass(Option<starrupture_observation_model::compass::Sample>),
     World(Box<Observation>),
     WaveUnavailable,
@@ -147,7 +147,7 @@ impl<F: FnMut(Update)> ObservationSink<F> {
                     return Err("Invalid menu observation window/guards".into());
                 }
                 self.menu_updates += 1;
-                (self.publish)(Update::Menu(data.menu_open, data.finished_ms));
+                (self.publish)(Update::Menu(data.menu_open, data.finished_ms, data.gameplay_ready));
             }
             Payload::World(sample) => {
                 if Some(sample.raw.process.clone()) != message.process {
@@ -170,7 +170,7 @@ impl<F: FnMut(Update)> ObservationSink<F> {
                 (self.publish)(Update::World(Box::new(value)));
             }
             Payload::Compass(value) => {
-                if value.is_some_and(|s| !s.valid(now)) {
+                if value.as_ref().is_some_and(|s| !s.valid(now)) {
                     return Err("Invalid navigation sample".into());
                 }
                 (self.publish)(Update::Compass(value));
@@ -320,6 +320,7 @@ mod tests {
         sink.accept(message(
             Payload::Menu(MenuSample {
                 menu_open: true,
+                gameplay_ready: true,
                 started_ms: now,
                 finished_ms: now,
                 guards_validated: true,
@@ -338,7 +339,7 @@ mod tests {
         };
         assert_eq!(value.window.completed_ms, now);
         assert_eq!(value.overlay_session.generation, 1);
-        assert!(matches!(events[2], Update::Menu(true, at) if at == now));
+        assert!(matches!(events[2], Update::Menu(true, at, true) if at == now));
         assert!(matches!(&events[3], Update::Unavailable(reason) if reason == "Unavailable"));
     }
     #[test]
@@ -378,13 +379,18 @@ mod tests {
             finished_ms: now,
             heading: 359.,
             terrain_layer: None,
+            landmarks: [None; 4],
+            landmark_unlocked: [false; 4],
+            riding_zipline: false,
+            zipline_route: None,
             map_position: None,
+            map_heading: None,
             pin: None,
             pin_known: true,
             map_unlocked: None,
             menu_open: false,
         };
-        sink.accept(message(Payload::Compass(Some(sample)), 3, now)).unwrap();
+        sink.accept(message(Payload::Compass(Some(sample.clone())), 3, now)).unwrap();
         assert_eq!((sink.world_reads, sink.menu_updates), (1, 0));
         sink.accept(message(Payload::NoWorld, 4, now)).unwrap();
         assert!(sink.accept(message(Payload::Compass(Some(sample)), 5, now)).is_err());
@@ -434,6 +440,7 @@ mod tests {
             sink.accept(message(Payload::Ready, 1, now)).unwrap();
             let mut menu = MenuSample {
                 menu_open: true,
+                gameplay_ready: true,
                 started_ms: now,
                 finished_ms: now,
                 guards_validated: true,

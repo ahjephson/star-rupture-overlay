@@ -39,32 +39,37 @@ impl Drop for Panel {
     }
 }
 impl Panel {
-    pub(crate) fn with_minimap(enabled: bool) -> Self {
-        let mut panel = Self::default();
-        if enabled {
-            panel.minimap = Some(minimap::Panel::default());
-        }
-        panel
+    pub(crate) fn release_compass(&mut self) {
+        let minimap = self.minimap.take();
+        *self = Self::default();
+        self.minimap = minimap;
     }
-    pub(crate) fn minimap_enabled(&self) -> bool {
-        self.minimap.is_some()
+    pub(crate) fn set_minimap(&mut self, enabled: bool) {
+        if enabled {
+            self.minimap.get_or_insert_with(minimap::Panel::default);
+        } else {
+            self.minimap = None;
+        }
     }
     pub(crate) fn update_minimap(
         &mut self,
         game: HWND,
         sample: Option<Sample>,
         executable: Option<&std::path::Path>,
-    ) {
+        settings: crate::preferences::MinimapSettings,
+    ) -> &'static str {
         if let Some(map) = &mut self.minimap {
             if let Some(path) = executable {
-                if let Err(e) = map.update(game, sample, path) {
+                if let Err(e) = map.update(game, sample, path, settings) {
                     map.hide();
                     eprintln!("Minimap rendering unavailable: {e}");
+                    return "The minimap could not be displayed.";
                 }
-            } else {
-                map.hide();
+                return map.status();
             }
+            map.hide();
         }
+        ""
     }
     pub(crate) fn configure(&mut self, settings: crate::preferences::CompassSettings) {
         if self.settings != settings {
@@ -77,6 +82,9 @@ impl Panel {
         if let Some(map) = &self.minimap {
             map.hide();
         }
+        self.hide_compass();
+    }
+    pub(crate) fn hide_compass(&self) {
         self.arrival.set(Arrival::default());
         if !self.window.is_null() {
             // SAFETY: The retained HWND is owned by this panel on the current UI thread.
@@ -93,7 +101,7 @@ impl Panel {
     }
     fn follow_with_foreground(&self, game: HWND, current: impl Fn() -> HWND) {
         if game.is_null() || game != self.game {
-            self.hide();
+            self.hide_compass();
             return;
         }
         // SAFETY: The UI thread queries its live panel handle; Win32 validates borrowed HWNDs.
@@ -115,7 +123,7 @@ impl Panel {
                 && s.valid(now)
                 && !s.menu_open
         }) else {
-            self.hide();
+            self.hide_compass();
             return Ok(());
         };
         let mut rect = RECT::default();
@@ -135,7 +143,7 @@ impl Panel {
                 && cursor.flags & CURSOR_SHOWING == 0
         };
         if !visible {
-            self.hide();
+            self.hide_compass();
             return Ok(());
         }
         let width = (rect.right * 560 / 2560).clamp(320, 640);
@@ -155,7 +163,7 @@ impl Panel {
         current: impl Fn() -> HWND,
     ) -> Result<()> {
         if game.is_null() || current() != game {
-            self.hide();
+            self.hide_compass();
             return Ok(());
         }
         self.game = game;
@@ -264,12 +272,12 @@ impl Panel {
             self.last = Some((x, y, width, height));
         }
         if current() != game {
-            self.hide();
+            self.hide_compass();
             return Ok(());
         }
         crate::stacking::follow_game(self.window, game);
         if current() != game {
-            self.hide();
+            self.hide_compass();
         }
         Ok(())
     }
@@ -301,6 +309,9 @@ impl Drop for Surface {
 }
 impl Surface {
     fn new(width: i32, height: i32) -> Result<Self> {
+        Self::with_font_height(width, height, (height * 23 / 90).max(13))
+    }
+    fn with_font_height(width: i32, height: i32, font_height: i32) -> Result<Self> {
         let byte_len = width
             .checked_mul(height)
             .and_then(|pixels| pixels.checked_mul(4))
@@ -341,7 +352,7 @@ impl Surface {
             };
             let old = SelectObject(dc, bitmap);
             let font = CreateFontW(
-                -(height * 23 / 90).max(13),
+                -font_height,
                 0,
                 0,
                 0,
@@ -583,7 +594,12 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
         finished_ms: now,
         heading: 0.,
         terrain_layer: None,
+        landmarks: [None; 4],
+        landmark_unlocked: [false; 4],
+        riding_zipline: false,
+        zipline_route: None,
         map_position: None,
+        map_heading: None,
         pin: None,
         pin_known: true,
         map_unlocked: None,
@@ -608,7 +624,7 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
                     bearing,
                     metres,
                 }),
-                ..sample
+                ..sample.clone()
             },
             name == "arrived",
         );
@@ -631,7 +647,7 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
                     bearing: 0.,
                     metres: 420.,
                 }),
-                ..sample
+                ..sample.clone()
             },
             false,
         );
@@ -687,7 +703,7 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
             return Err("Other-app fixture creation failed".into());
         }
         ShowWindow(game.0, SW_SHOWNOACTIVATE);
-        panel.show_with_foreground(game.0, sample, [-29990, -29990, 560, 98], || game.0)?;
+        panel.show_with_foreground(game.0, sample.clone(), [-29990, -29990, 560, 98], || game.0)?;
         if IsWindowVisible(panel.window) == 0 {
             return Err("Compass fixture did not show".into());
         }
@@ -695,37 +711,37 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
             game.0,
             Some(Sample {
                 menu_open: true,
-                ..sample
+                ..sample.clone()
             }),
             true,
         )?;
         if IsWindowVisible(panel.window) != 0 {
             return Err("Paused compass did not hide".into());
         }
-        panel.show_with_foreground(game.0, sample, [-29990, -29990, 560, 98], || game.0)?;
-        panel.update(game.0, Some(sample), false)?;
+        panel.show_with_foreground(game.0, sample.clone(), [-29990, -29990, 560, 98], || game.0)?;
+        panel.update(game.0, Some(sample.clone()), false)?;
         if IsWindowVisible(panel.window) != 0 {
             return Err("Disabled compass did not hide".into());
         }
-        panel.show_with_foreground(game.0, sample, [-29990, -29990, 560, 98], || game.0)?;
+        panel.show_with_foreground(game.0, sample.clone(), [-29990, -29990, 560, 98], || game.0)?;
         panel.update(game.0, None, true)?;
         if IsWindowVisible(panel.window) != 0 {
             return Err("Unavailable compass did not hide".into());
         }
-        panel.show_with_foreground(game.0, sample, [-29990, -29990, 560, 98], || game.0)?;
+        panel.show_with_foreground(game.0, sample.clone(), [-29990, -29990, 560, 98], || game.0)?;
         panel.update(
             game.0,
             Some(Sample {
                 started_ms: 0,
                 finished_ms: 0,
-                ..sample
+                ..sample.clone()
             }),
             true,
         )?;
         if IsWindowVisible(panel.window) != 0 {
             return Err("Stale compass did not hide".into());
         }
-        panel.show_with_foreground(game.0, sample, [-29990, -29990, 560, 98], || game.0)?;
+        panel.show_with_foreground(game.0, sample.clone(), [-29990, -29990, 560, 98], || game.0)?;
         panel.follow_with_foreground(game.0, || other.0);
         if IsWindowVisible(panel.window) == 0 {
             return Err("Compass should follow the unfocused ordinary game window".into());
@@ -746,7 +762,7 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
             game.0,
             Sample {
                 heading: 45.,
-                ..sample
+                ..sample.clone()
             },
             [-29990, -29990, 560, 98],
             || {
@@ -762,7 +778,7 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
         if IsWindowVisible(panel.window) != 0 {
             return Err("Mid-render focus loss exposed compass".into());
         }
-        panel.show_with_foreground(game.0, sample, [-29990, -29990, 560, 98], || game.0)?;
+        panel.show_with_foreground(game.0, sample.clone(), [-29990, -29990, 560, 98], || game.0)?;
         if IsWindowVisible(panel.window) == 0 {
             return Err("Returning focus did not restore compass".into());
         }
@@ -775,7 +791,7 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
         surface.draw(
             Sample {
                 heading: i as f64 * 3.,
-                ..sample
+                ..sample.clone()
             },
             false,
         );

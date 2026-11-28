@@ -58,6 +58,19 @@ BEGIN
     LTEXT "Open shortcut", 188, 24, 75, 101, 10
     CONTROL "", 189, "msctls_hotkey32", WS_BORDER | WS_TABSTOP, 132, 72, 154, 14
     LTEXT "Click the shortcut box, then press a key or key combination.", 190, 24, 94, 272, 12
+    CONTROL "Enable &minimap", 205, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 54, 262, 10
+    LTEXT "View", 203, 24, 75, 96, 10
+    COMBOBOX 204, 132, 72, 154, 52, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Size", 206, 24, 96, 96, 10
+    COMBOBOX 207, 132, 93, 154, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "&Transparency (0-100%)", 214, 24, 117, 101, 10
+    EDITTEXT 215, 132, 114, 72, 14, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    GROUPBOX "Landmarks", 208, 24, 136, 272, 52
+    CONTROL "Habitat", 209, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 34, 151, 120, 10
+    CONTROL "Base Core", 210, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 160, 151, 126, 10
+    CONTROL "Zipline", 211, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 34, 168, 120, 10
+    CONTROL "Teleporter", 212, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 160, 168, 126, 10
+    LTEXT "", 213, 24, 196, 272, 18
     LTEXT "", 114, 16, 245, 288, 20
     PUSHBUTTON "Cancel", IDCANCEL, 197, 245, 50, 14
     DEFPUSHBUTTON "Save", IDOK, 254, 245, 50, 14

@@ -3,6 +3,10 @@ use windows_sys::Win32::{
     Foundation::HANDLE,
     Graphics::Gdi::{AddFontMemResourceEx, RemoveFontMemResourceEx},
 };
+// Tests that inspect process-wide GDI counts share this lock with native renderer tests.
+#[cfg(test)]
+pub(crate) static GDI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub struct Fonts(Vec<HANDLE>);
 impl Fonts {
     pub fn load() -> std::io::Result<Self> {

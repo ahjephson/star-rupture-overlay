@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Enable a minimap in its own Settings tab. Choose North up or Heading up, set its size, and choose which unlocked landmark types to show.
+- The minimap follows your character after the in-game map unlock, shows your personal marker, and marks the nearest Habitat, Base Core, Zipline and Teleporter. The terrain reflects the current radiation layer.
+
 ## 1.2.1 — 2026-11-24
 
 - The overlay now starts quietly in the notification area when Windows launches it at sign-in. When you open it manually, the optional startup notification can still launch StarRupture through Steam.

@@ -10,6 +10,7 @@ use std::{
 
 pub const TILE_SIZE: usize = 512;
 pub const ICON_SIZE: usize = 128;
+pub const ICON_COUNT: usize = 6;
 pub type Tile = (usize, usize);
 
 // Physical offsets of the two contiguous, uncompressed blocks for each 512 px BC1 mip.
@@ -37,15 +38,33 @@ const UCAS_BYTES: u64 = 47_880_120_336;
 const PLAYER_ICON: u64 = 9_212_891_136 + 497;
 const PERSONAL_MARKER_ICON: u64 = 9_083_099_136 + 497;
 
+const HABITAT_ICON: u64 = 9_212_762_609;
+const BASE_CORE_ICON: u64 = 4_494_879_217;
+const ZIPLINE_ICON: u64 = 999_315_945;
+const TELEPORTER_ICON: u64 = 8_630_153_216 + 529;
+
 pub struct Terrain(File);
 
 impl Terrain {
     pub fn open(paks: &Path) -> Result<Self> {
-        let toc = File::open(paks.join("pakchunk0-Windows.utoc"))?;
-        let mut bytes = Vec::new();
-        toc.take(TOC_BYTES + 1).read_to_end(&mut bytes)?;
+        Self::open_cancellable(paks, || false)
+    }
+
+    pub fn open_cancellable(paks: &Path, cancelled: impl Fn() -> bool) -> Result<Self> {
+        let mut toc = File::open(paks.join("pakchunk0-Windows.utoc"))?;
+        ensure!(toc.metadata()?.len() == TOC_BYTES, "Minimap archive TOC size changed");
+        let mut buffer = vec![0; 1024 * 1024];
+        let mut remaining = TOC_BYTES as usize;
+        let mut hash = Sha256::new();
+        while remaining != 0 {
+            ensure!(!cancelled(), "Minimap asset validation cancelled");
+            let count = remaining.min(buffer.len());
+            toc.read_exact(&mut buffer[..count])?;
+            hash.update(&buffer[..count]);
+            remaining -= count;
+        }
         ensure!(
-            bytes.len() as u64 == TOC_BYTES && format!("{:x}", Sha256::digest(&bytes)) == TOC_HASH,
+            toc.metadata()?.len() == TOC_BYTES && format!("{:x}", hash.finalize()) == TOC_HASH,
             "Minimap archive differs from the calibrated test build"
         );
         let file = File::open(paks.join("pakchunk0-Windows.ucas"))?;
@@ -65,10 +84,20 @@ impl Terrain {
         self.decode(offset, TILE_SIZE, false)
     }
 
-    pub fn icons(&mut self) -> Result<[Vec<u8>; 2]> {
+    pub fn icons(&mut self) -> Result<[Vec<u8>; ICON_COUNT]> {
+        let full = self.decode(ZIPLINE_ICON, TILE_SIZE, true)?;
+        let mut zipline = vec![0; ICON_SIZE * ICON_SIZE * 4];
+        for (i, pixel) in zipline.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let source = (i / ICON_SIZE * TILE_SIZE + i % ICON_SIZE) * 16;
+            pixel.copy_from_slice(&full[source..source + 4]);
+        }
         Ok([
             self.decode(PLAYER_ICON, ICON_SIZE, true)?,
             self.decode(PERSONAL_MARKER_ICON, ICON_SIZE, true)?,
+            self.decode(HABITAT_ICON, ICON_SIZE, true)?,
+            self.decode(BASE_CORE_ICON, ICON_SIZE, true)?,
+            zipline,
+            self.decode(TELEPORTER_ICON, ICON_SIZE, true)?,
         ])
     }
 
@@ -119,8 +148,8 @@ pub fn game_paks(executable: &Path) -> Option<std::path::PathBuf> {
 pub fn self_test(paks: &Path, directory: &Path) -> Result<()> {
     fs::create_dir_all(directory)?;
     let mut terrain = Terrain::open(paks)?;
-    let [player, marker] = terrain.icons()?;
-    for (name, icon) in [("player", player), ("marker", marker)] {
+    let names = ["player", "marker", "habitat", "base-core", "zipline", "teleporter"];
+    for (name, icon) in names.into_iter().zip(terrain.icons()?) {
         ensure!(
             icon.as_chunks::<4>().0.iter().any(|p| p[3] == 0)
                 && icon.as_chunks::<4>().0.iter().any(|p| p[3] == 255),

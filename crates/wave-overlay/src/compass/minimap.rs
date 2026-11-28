@@ -1,17 +1,25 @@
-//! Opt-in test minimap. The UI only composites completed tiles.
+//! Minimap backed by a bounded terrain tile worker. The UI only composites completed tiles.
 use super::{Result, Sample, Surface, focused, wide};
-use starrupture_assets::minimap::{ICON_SIZE, TILE_SIZE, Terrain, Tile, game_paks};
-use starrupture_observation_model::compass::TerrainLayer;
+use starrupture_assets::minimap::{ICON_COUNT, ICON_SIZE, TILE_SIZE, Terrain, Tile, game_paks};
+use starrupture_observation_model::compass::{TerrainLayer, ZiplineRoute};
 use std::{
     path::{Path, PathBuf},
     ptr::{null, null_mut},
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
     time::Instant,
 };
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
-const MIN_SIDE: i32 = 224;
+mod landmarks;
+mod ride_path;
+use landmarks::{MARKERS, Marker};
+
+const MIN_SIDE: i32 = 200;
+const MIN_MEDIUM_SIDE: i32 = 224;
 const TILE: i32 = TILE_SIZE as i32;
 const MAX_SIDE: i32 = 432;
 const MAP_PIVOT: [f64; 2] = [-480000., -380000.];
@@ -25,9 +33,10 @@ struct State {
     wanted: Vec<Tile>,
     layer: Option<TerrainLayer>,
     tiles: Vec<Image>,
-    icons: Option<[Pixels; 2]>,
+    icons: Option<[Pixels; ICON_COUNT]>,
     revision: u64,
     stopping: bool,
+    failed: bool,
 }
 
 impl State {
@@ -54,13 +63,21 @@ struct Worker {
     paks: PathBuf,
     shared: Arc<(Mutex<State>, Condvar)>,
     join: Option<JoinHandle<()>>,
+    cancelled: Arc<AtomicBool>,
 }
 impl Worker {
     fn new(paks: PathBuf) -> std::io::Result<Self> {
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel = cancelled.clone();
         let (worker, path) = (shared.clone(), paks.clone());
         let join = thread::Builder::new().name("minimap-tiles".into()).spawn(move || {
-            if let Err(error) = load_tiles(&path, &worker) {
+            if let Err(error) = load_tiles(&path, &worker, &cancel)
+                && !cancel.load(Ordering::Relaxed)
+            {
+                if let Ok(mut state) = worker.0.lock() {
+                    state.failed = true;
+                }
                 eprintln!("Minimap unavailable: {error:#}");
             }
         })?;
@@ -68,11 +85,13 @@ impl Worker {
             paks,
             shared,
             join: Some(join),
+            cancelled,
         })
     }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
         let (state, wake) = &*self.shared;
         if let Ok(mut state) = state.lock() {
             state.stopping = true;
@@ -83,8 +102,15 @@ impl Drop for Worker {
         }
     }
 }
-fn load_tiles(paks: &Path, shared: &(Mutex<State>, Condvar)) -> anyhow::Result<()> {
-    let mut terrain = Terrain::open(paks)?;
+fn load_tiles(
+    paks: &Path,
+    shared: &(Mutex<State>, Condvar),
+    cancelled: &AtomicBool,
+) -> anyhow::Result<()> {
+    let mut terrain = Terrain::open_cancellable(paks, || cancelled.load(Ordering::Relaxed))?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let icons = terrain.icons()?.map(Arc::from);
     let (state, wake) = shared;
     let mut guard = state.lock().map_err(|_| anyhow::anyhow!("Minimap cache unavailable"))?;
@@ -116,13 +142,21 @@ fn missing(state: &State) -> Option<Tile> {
     state.wanted.iter().copied().find(|tile| !state.tiles.iter().any(|(key, _)| key == tile))
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Frame {
     side: i32,
+    alpha: u8,
     center: [i32; 2],
-    heading: i32,
+    heading: Option<i32>,
+    rotation: i32,
     pin: Option<[i32; 2]>,
     revision: u64,
+    markers: [Option<Marker>; 4],
+    landmark_unlocked: [bool; 4],
+    map_height: i32,
+    zipline_visible: bool,
+    riding_zipline: bool,
+    zipline_route: Option<Arc<ZiplineRoute>>,
 }
 
 #[derive(Default)]
@@ -133,6 +167,8 @@ pub(super) struct Panel {
     last: Option<(Frame, POINT)>,
     tile: Option<Tile>,
     max_draw_ms: f64,
+    zipline_visible: bool,
+    status: &'static str,
 }
 impl Drop for Panel {
     fn drop(&mut self) {
@@ -143,6 +179,9 @@ impl Drop for Panel {
     }
 }
 impl Panel {
+    pub(super) fn status(&self) -> &'static str {
+        self.status
+    }
     pub(super) fn hide(&self) {
         if !self.window.is_null() {
             // SAFETY: The window belongs to this UI-thread panel.
@@ -162,7 +201,19 @@ impl Panel {
         game: HWND,
         sample: Option<Sample>,
         executable: &Path,
+        settings: crate::preferences::MinimapSettings,
     ) -> Result<()> {
+        self.status = match sample.as_ref() {
+            Some(s) if s.map_unlocked == Some(false) => "Waiting for the in-game map unlock.",
+            Some(s)
+                if s.map_unlocked == Some(true)
+                    && s.map_position.is_some()
+                    && s.terrain_layer.is_none() =>
+            {
+                "Minimap terrain is unavailable in this game session."
+            }
+            _ => "",
+        };
         let now = starrupture_wave_core::formatting::now_ms().max(0) as u64;
         let Some(sample) =
             sample.filter(|s| s.valid(now) && !s.menu_open && s.map_unlocked == Some(true))
@@ -170,8 +221,9 @@ impl Panel {
             self.hide();
             return Ok(());
         };
-        let (Some(center), Some(layer)) =
-            (sample.map_position.and_then(project), sample.terrain_layer)
+        let Some((player, center, layer)) = sample
+            .map_position
+            .and_then(|player| Some((player, project(player)?, sample.terrain_layer?)))
         else {
             self.hide();
             return Ok(());
@@ -185,7 +237,7 @@ impl Panel {
             self.hide();
             return Ok(());
         }
-        let Some((side, dest)) = layout(rect, origin) else {
+        let Some((side, dest)) = layout(rect, origin, settings.size.percent()) else {
             self.hide();
             return Ok(());
         };
@@ -205,6 +257,11 @@ impl Panel {
         let Ok(mut state) = state.try_lock() else {
             return Ok(());
         };
+        if state.failed {
+            self.status = "The installed game’s map assets could not be loaded.";
+            self.hide();
+            return Ok(());
+        }
         if state.select_layer(layer) {
             eprintln!("Minimap terrain layer: {layer:?}");
         }
@@ -217,12 +274,32 @@ impl Panel {
         let Some(icons) = state.icons.clone() else {
             return Ok(());
         };
+        let unlocked =
+            std::array::from_fn(|i| sample.landmark_unlocked[i] && settings.landmarks[i]);
+        let points =
+            std::array::from_fn(|index| sample.landmarks[index].filter(|_| unlocked[index]));
+        self.zipline_visible =
+            landmarks::show_zipline(self.zipline_visible, player, points[2], sample.riding_zipline);
+        let map_height = side - landmarks::legend_height(side, unlocked);
+        let heading = sample.map_heading.map(|heading| heading.round() as i32 % 360);
+        let rotation = match settings.view {
+            crate::preferences::MinimapView::NorthUp => 0,
+            crate::preferences::MinimapView::HeadingUp => heading.unwrap_or_default(),
+        };
         let frame = Frame {
             side,
+            alpha: settings.alpha(),
+            map_height,
+            landmark_unlocked: unlocked,
+            zipline_visible: self.zipline_visible,
+            riding_zipline: sample.riding_zipline,
+            zipline_route: sample.zipline_route.filter(|_| unlocked[2]),
             center,
-            heading: sample.heading.round() as i32,
+            heading,
+            rotation,
             pin: sample.pin.and_then(|p| project(p.position)),
             revision: state.revision,
+            markers: landmarks::place([side, map_height], player, points, rotation),
         };
         let tiles = state.tiles.clone();
         drop(state);
@@ -232,10 +309,11 @@ impl Panel {
         }
         if self
             .last
-            .is_none_or(|(previous, pos)| previous != frame || pos.x != dest.x || pos.y != dest.y)
+            .as_ref()
+            .is_none_or(|(previous, pos)| *previous != frame || pos.x != dest.x || pos.y != dest.y)
         {
             let started = Instant::now();
-            self.draw(frame, &tiles, &icons, dest)?;
+            self.draw(&frame, &tiles, &icons, dest)?;
             if self.tile != Some(tile) {
                 let ready = tiles.iter().any(|(key, _)| *key == tile);
                 if let Some(previous) = self.tile {
@@ -262,9 +340,9 @@ impl Panel {
 
     fn draw(
         &mut self,
-        frame: Frame,
+        frame: &Frame,
         tiles: &[Image],
-        icons: &[Pixels; 2],
+        icons: &[Pixels; ICON_COUNT],
         dest: POINT,
     ) -> Result<()> {
         if self.window.is_null() {
@@ -290,7 +368,11 @@ impl Panel {
             }
         }
         if self.surface.as_ref().is_none_or(|surface| surface.width != frame.side) {
-            self.surface = Some(Surface::new(frame.side, frame.side)?);
+            self.surface = Some(Surface::with_font_height(
+                frame.side,
+                frame.side,
+                landmarks::legend_font_height(frame.side),
+            )?);
         }
         let Some(surface) = &mut self.surface else {
             return Ok(());
@@ -304,7 +386,7 @@ impl Panel {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: frame.alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         // SAFETY: The selected DIB holds the full disjoint pixel buffer, and GDI is flushed
@@ -316,6 +398,7 @@ impl Panel {
                 surface.bits.as_ptr(),
                 surface.pixels.len(),
             );
+            landmarks::draw_labels(surface, frame);
             UpdateLayeredWindow(
                 self.window,
                 null_mut(),
@@ -335,11 +418,12 @@ impl Panel {
     }
 }
 
-fn layout(rect: RECT, origin: POINT) -> Option<(i32, POINT)> {
-    if rect.right < MIN_SIDE * 2 || rect.bottom < MIN_SIDE * 2 {
+fn layout(rect: RECT, origin: POINT, scale: i32) -> Option<(i32, POINT)> {
+    if rect.right < MIN_MEDIUM_SIDE * 2 || rect.bottom < MIN_MEDIUM_SIDE * 2 {
         return None;
     }
-    let side = (rect.bottom * 18 / 100).clamp(MIN_SIDE, MAX_SIDE);
+    let medium = (rect.bottom * 18 / 100).max(MIN_MEDIUM_SIDE);
+    let side = (medium * scale / 100).clamp(MIN_SIDE, MAX_SIDE);
     // StarRupture anchors the player status at the lower left using height-relative margins.
     let left_inset = rect.bottom * 49 / 1000;
     let status_reserve = rect.bottom * 18 / 100;
@@ -353,12 +437,16 @@ fn layout(rect: RECT, origin: POINT) -> Option<(i32, POINT)> {
 }
 
 fn project(world: [f64; 2]) -> Option<[i32; 2]> {
-    let pixel =
-        std::array::from_fn(|i| (world[i] - MAP_PIVOT[i]) * f64::from(TILE) / WORLD_UNITS_PER_TILE);
-    pixel
-        .iter()
-        .all(|v| (0.0..f64::from(TILE * 6)).contains(v))
-        .then(|| pixel.map(|v| (v.floor() as i32).min(TILE * 6 - 1)))
+    let pixel = map_pixel(world)?;
+    pixel.iter().all(|v| (0..TILE * 6).contains(v)).then_some(pixel)
+}
+
+fn map_pixel(world: [f64; 2]) -> Option<[i32; 2]> {
+    world.iter().all(|v| v.is_finite() && v.abs() < 1e7).then(|| {
+        std::array::from_fn(|i| {
+            ((world[i] - MAP_PIVOT[i]) * f64::from(TILE) / WORLD_UNITS_PER_TILE).floor() as i32
+        })
+    })
 }
 fn tile_at([x, y]: [i32; 2]) -> Tile {
     ((x / TILE) as usize, (y / TILE) as usize)
@@ -376,10 +464,101 @@ fn wanted_tiles(center: [i32; 2]) -> Vec<Tile> {
     }
     tiles
 }
-fn compose(out: &mut [u8], frame: Frame, tiles: &[Image], icons: &[Pixels; 2]) {
+fn compose(out: &mut [u8], frame: &Frame, tiles: &[Image], icons: &[Pixels; ICON_COUNT]) {
     let side = frame.side as usize;
-    let [left, top] = frame.center.map(|v| v - frame.side / 2);
-    for row in 0..side {
+    let height = frame.map_height as usize;
+    let (out, footer) = out.split_at_mut(side * height * 4);
+    if frame.rotation == 0 {
+        paint_north_up(out, frame, tiles);
+    } else {
+        paint_heading_up(out, frame, tiles);
+    }
+    if frame.riding_zipline
+        && let Some(route) = frame.zipline_route.as_deref()
+    {
+        ride_path::paint(out, frame, route);
+    }
+    let player = [frame.side / 2, frame.map_height / 2];
+    if let Some(pin) = frame.pin {
+        let delta = std::array::from_fn(|axis| f64::from(pin[axis] - frame.center[axis]));
+        let offset = rotate_offset(delta, -frame.rotation);
+        let position = std::array::from_fn(|axis| player[axis] + offset[axis].round() as i32);
+        icon(out, frame.side, &icons[1], position, 0, [0, 243, 193]);
+    }
+    for (index, marker) in frame.markers.iter().enumerate() {
+        if let Some(marker) = marker
+            && (index != 2 || frame.zipline_visible)
+        {
+            marker.paint(out, frame.side, &icons[index + 2], MARKERS[index].1);
+        }
+    }
+    if let Some(heading) = frame.heading {
+        icon(out, frame.side, &icons[0], player, heading - frame.rotation, [0xE9, 0xE1, 0x77]);
+    }
+    let border = [124, 116, 105, 255];
+    for (y, row) in out.chunks_exact_mut(side * 4).enumerate() {
+        row[..4].copy_from_slice(&border);
+        row[(side - 1) * 4..].copy_from_slice(&border);
+        if y == 0 || y == height - 1 {
+            row.as_chunks_mut::<4>().0.fill(border);
+        }
+    }
+    landmarks::paint_footer(footer, frame, icons, border);
+}
+
+const MISSING_TERRAIN: [u8; 4] = [31, 26, 21, 255];
+
+fn rotate_offset([x, y]: [f64; 2], degrees: i32) -> [f64; 2] {
+    let (sin, cos) = f64::from(degrees).to_radians().sin_cos();
+    [x * cos - y * sin, x * sin + y * cos]
+}
+
+fn paint_heading_up(out: &mut [u8], frame: &Frame, tiles: &[Image]) {
+    // Every supported rotated viewport fits inside the loaded 3×3 tile neighbourhood.
+    let origin = frame.center.map(|pixel| pixel / TILE - 1);
+    let neighbourhood: [Option<&[u8]>; 9] = std::array::from_fn(|index| {
+        let col = origin[0] + (index % 3) as i32;
+        let row = origin[1] + (index / 3) as i32;
+        tiles
+            .iter()
+            .find(|(key, _)| *key == (col as usize, row as usize))
+            .map(|(_, pixels)| pixels.as_ref())
+    });
+    const SHIFT: i32 = 16;
+    const ONE: i32 = 1 << SHIFT;
+    let fixed = |value: f64| (value * f64::from(ONE)).round() as i32;
+    let [cos, sin] = rotate_offset([1., 0.], frame.rotation).map(fixed);
+    let [x, y] =
+        std::array::from_fn(|axis| (frame.center[axis] - origin[axis] * TILE) * ONE + ONE / 2);
+    let half_width = frame.side / 2;
+    let half_height = frame.map_height / 2;
+    let stride = frame.side as usize * 4;
+    for (row, target) in out.chunks_exact_mut(stride).enumerate() {
+        let dy = row as i32 - half_height;
+        let mut src_x = x - half_width * cos - dy * sin;
+        let mut src_y = y - half_width * sin + dy * cos;
+        for pixel in target.as_chunks_mut::<4>().0 {
+            let ix = (src_x >> SHIFT) as usize;
+            let iy = (src_y >> SHIFT) as usize;
+            let tile_x = ix / TILE_SIZE;
+            let tile_y = iy / TILE_SIZE;
+            if let Some(tile) = neighbourhood[tile_y * 3 + tile_x] {
+                let offset = (iy % TILE_SIZE * TILE_SIZE + ix % TILE_SIZE) * 4;
+                pixel.copy_from_slice(&tile[offset..offset + 4]);
+            } else {
+                *pixel = MISSING_TERRAIN;
+            }
+            src_x += cos;
+            src_y += sin;
+        }
+    }
+}
+
+fn paint_north_up(out: &mut [u8], frame: &Frame, tiles: &[Image]) {
+    let side = frame.side as usize;
+    let height = frame.map_height as usize;
+    let [left, top] = [frame.center[0] - frame.side / 2, frame.center[1] - frame.map_height / 2];
+    for row in 0..height {
         let y = top + row as i32;
         let mut x = left;
         while x < left + frame.side {
@@ -393,36 +572,37 @@ fn compose(out: &mut [u8], frame: Frame, tiles: &[Image], icons: &[Pixels; 2]) {
                 target.copy_from_slice(&pixels[offset..offset + count * 4]);
             } else {
                 for pixel in target.as_chunks_mut::<4>().0 {
-                    *pixel = [31, 26, 21, 255];
+                    *pixel = MISSING_TERRAIN;
                 }
             }
             x += count as i32;
         }
     }
-    if let Some([x, y]) = frame.pin {
-        icon(out, frame.side, &icons[1], [x - left, y - top], 0, [0, 243, 193]);
-    }
-    icon(out, frame.side, &icons[0], [frame.side / 2; 2], frame.heading, [0xE9, 0xE1, 0x77]);
-    let border = [124, 116, 105, 255];
-    for (y, row) in out.chunks_exact_mut(side * 4).enumerate() {
-        row[..4].copy_from_slice(&border);
-        row[(side - 1) * 4..].copy_from_slice(&border);
-        if y == 0 || y == side - 1 {
-            for pixel in row.as_chunks_mut::<4>().0 {
-                *pixel = border;
-            }
-        }
-    }
 }
 fn icon(out: &mut [u8], side: i32, pixels: &[u8], [x, y]: [i32; 2], heading: i32, color: [u8; 3]) {
+    paint_icon(out, side, [x, y], pixels, heading, color, (icon_size(side), 255));
+}
+fn icon_size(side: i32) -> i32 {
+    (side * 9 / 100).clamp(20, 34)
+}
+
+fn paint_icon(
+    out: &mut [u8],
+    stride: i32,
+    [x, y]: [i32; 2],
+    pixels: &[u8],
+    heading: i32,
+    color: [u8; 3],
+    (icon_side, opacity): (i32, u8),
+) {
+    let height = (out.len() / (stride as usize * 4)) as i32;
     let (sin, cos) = f64::from(heading).to_radians().sin_cos();
-    let icon_side = (side * 9 / 100).clamp(20, 34);
     let bound = icon_side * 3 / 4;
     let scale = ICON_SIZE as f64 / f64::from(icon_side);
     for dy in -bound..=bound {
         for dx in -bound..=bound {
             let (px, py) = (x + dx, y + dy);
-            if !(0..side).contains(&px) || !(0..side).contains(&py) {
+            if !(0..stride).contains(&px) || !(0..height).contains(&py) {
                 continue;
             }
 
@@ -431,8 +611,9 @@ fn icon(out: &mut [u8], side: i32, pixels: &[u8], [x, y]: [i32; 2], heading: i32
             if !(0..ICON_SIZE as i32).contains(&sx) || !(0..ICON_SIZE as i32).contains(&sy) {
                 continue;
             }
-            let alpha = u16::from(pixels[(sy as usize * ICON_SIZE + sx as usize) * 4 + 3]);
-            let dest = (py as usize * side as usize + px as usize) * 4;
+            let source_alpha = u16::from(pixels[(sy as usize * ICON_SIZE + sx as usize) * 4 + 3]);
+            let alpha = (source_alpha * u16::from(opacity) + 127) / 255;
+            let dest = (py as usize * stride as usize + px as usize) * 4;
             for (channel, source) in out[dest..dest + 3].iter_mut().zip(color) {
                 *channel = ((u16::from(*channel) * (255 - alpha) + u16::from(source) * alpha + 127)
                     / 255) as u8;
@@ -456,12 +637,16 @@ mod tests {
             x: 800,
             y: 150,
         };
-        let (side, pos) = layout(rect(2560, 1440), origin).unwrap();
+        let (side, pos) = layout(rect(2560, 1440), origin, 100).unwrap();
         assert_eq!((side, pos.x - origin.x, pos.y - origin.y), (259, 70, 922));
-        let (larger, pos) = layout(rect(3840, 2160), origin).unwrap();
+        let (larger, pos) = layout(rect(3840, 2160), origin, 100).unwrap();
         assert_eq!(larger, 388);
         assert_eq!(pos.y + larger - origin.y, 2160 - 388);
-        assert!(layout(rect(640, 400), origin).is_none());
+        assert!(layout(rect(640, 400), origin, 100).is_none());
+        assert_eq!(
+            [85, 100, 120].map(|scale| layout(rect(1920, 1080), origin, scale).unwrap().0),
+            [200, 224, 268]
+        );
     }
 
     #[test]
@@ -492,28 +677,105 @@ mod tests {
     }
 
     #[test]
-    fn seam_and_pin_use_the_same_pixel_grid() {
+    fn hidden_zipline_icon_still_appears_in_the_legend() {
+        let side = 224;
+        let unlocked = [false, false, true, false];
+        let map_height = side - landmarks::legend_height(side, unlocked);
+        let player = [0., 0.];
+        let markers =
+            landmarks::place([side, map_height], player, [None, None, Some(player), None], 0);
+        let icons: [Pixels; ICON_COUNT] = std::array::from_fn(|index| {
+            Arc::from(vec![
+                if index == 4 {
+                    255
+                } else {
+                    0
+                };
+                ICON_SIZE * ICON_SIZE * 4
+            ])
+        });
+        let mut out = vec![0; (side * side * 4) as usize];
+        for riding_zipline in [false, true] {
+            let frame = Frame {
+                side,
+                alpha: 255,
+                center: project(player).unwrap(),
+                heading: Some(0),
+                rotation: 0,
+                pin: None,
+                revision: 0,
+                markers,
+                landmark_unlocked: unlocked,
+                map_height,
+                zipline_visible: false,
+                riding_zipline,
+                zipline_route: None,
+            };
+            compose(&mut out, &frame, &[], &icons);
+            let pixel = |x, y| &out[((y * side + x) * 4) as usize..][..4];
+            assert_eq!(pixel(side / 2, map_height / 2), &[31, 26, 21, 255]);
+            let [icon_x, icon_y] = landmarks::legend_icon_center(side);
+            assert_eq!(pixel(icon_x, map_height + icon_y), &[104, 205, 255, 255]);
+        }
+    }
+
+    #[test]
+    fn terrain_seam_and_pin_stay_aligned_in_both_views() {
         let tiles: Vec<Image> = vec![
             ((2, 3), Arc::from([2, 0, 0, 255].repeat(TILE_SIZE * TILE_SIZE))),
             ((3, 3), Arc::from([3, 0, 0, 255].repeat(TILE_SIZE * TILE_SIZE))),
         ];
-        let icons: [Pixels; 2] = [
-            Arc::from(vec![0; ICON_SIZE * ICON_SIZE * 4]),
-            Arc::from(vec![255; ICON_SIZE * ICON_SIZE * 4]),
-        ];
+        let icons: [Pixels; ICON_COUNT] = std::array::from_fn(|index| {
+            Arc::from(vec![
+                if index == 1 {
+                    255
+                } else {
+                    0
+                };
+                ICON_SIZE * ICON_SIZE * 4
+            ])
+        });
         let side = 224usize;
         let mut out = vec![0; side * side * 4];
         let frame = Frame {
             side: side as i32,
+            alpha: 255,
             center: [1536, 1750],
-            heading: 0,
+            heading: Some(0),
+            rotation: 0,
             pin: Some([1556, 1750]),
             revision: 0,
+            markers: [None; 4],
+            landmark_unlocked: [false; 4],
+            map_height: side as i32,
+            zipline_visible: false,
+            riding_zipline: false,
+            zipline_route: None,
         };
-        compose(&mut out, frame, &tiles, &icons);
-        let pixel = |x| (side / 2 * side + x) * 4;
-        assert_eq!(out[pixel(111usize)], 2);
-        assert_eq!(out[pixel(112usize)], 3);
-        assert_eq!(&out[pixel(132usize)..pixel(132usize) + 4], &[0, 243, 193, 255]);
+        compose(&mut out, &frame, &tiles, &icons);
+        let pixel = |x, y: usize| (y * side + x) * 4;
+        assert_eq!(out[pixel(111usize, 112)], 2);
+        assert_eq!(out[pixel(112usize, 112)], 3);
+        assert_eq!(&out[pixel(132usize, 112)..][..4], &[0, 243, 193, 255]);
+
+        let east_up = Frame {
+            heading: Some(90),
+            rotation: 90,
+            ..frame.clone()
+        };
+        compose(&mut out, &east_up, &tiles, &icons);
+        assert_eq!(out[pixel(112usize, 113)], 2);
+        assert_eq!(out[pixel(112usize, 112)], 3);
+        assert_eq!(&out[pixel(112usize, 92)..][..4], &[0, 243, 193, 255]);
+
+        let diagonal = Frame {
+            heading: Some(45),
+            rotation: 45,
+            ..frame.clone()
+        };
+        compose(&mut out, &diagonal, &tiles, &icons);
+        assert_eq!(out[pixel(98usize, 126)], 2);
+        assert_eq!(out[pixel(112usize, 112)], 3);
+        assert_eq!(&out[pixel(126usize, 98)..][..4], &[0, 243, 193, 255]);
     }
 }

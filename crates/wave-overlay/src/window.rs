@@ -54,8 +54,10 @@ fn rgb(c: [u8; 3]) -> u32 {
 }
 struct Reading {
     compass: Option<starrupture_observation_model::compass::Sample>,
+    minimap_sample: Option<starrupture_observation_model::compass::Sample>,
     navigation: Arc<starrupture_observation_model::compass::Control>,
     no_world: bool,
+    gameplay_ready: bool,
     value: Option<Box<Observation>>,
     menu: Option<(bool, u64)>,
     process: u32,
@@ -183,8 +185,8 @@ unsafe fn tick(window: HWND) {
     let Some(a) = (unsafe { app(window) }) else {
         return;
     };
-    let (frame, pid, wave_available, no_world) = if let Some(phase) = &a.preview {
-        (preview(phase), 0, true, false)
+    let (frame, pid, wave_available, gameplay_ready) = if let Some(phase) = &a.preview {
+        (preview(phase), 0, true, true)
     } else {
         let r = a.shared.lock().unwrap_or_else(|e| e.into_inner());
         let paused = match r.menu {
@@ -218,7 +220,7 @@ unsafe fn tick(window: HWND) {
                 _ => r.process,
             },
             r.value.is_some() && !waves_stopped(r.value.as_deref(), now_ms().max(0) as u64, 5000),
-            r.no_world,
+            r.gameplay_ready && !r.no_world,
         )
     };
     if a.frame != frame {
@@ -246,7 +248,8 @@ unsafe fn tick(window: HWND) {
     a.game = found.1;
     // SAFETY: These Win32 queries use scalar values or borrowed handles, validate native handle
     // identity themselves, and neither dereference Rust memory nor transfer ownership.
-    let visible = !no_world && !a.hidden && !a.game.is_null() && unsafe { IsIconic(a.game) } == 0;
+    let visible =
+        gameplay_ready && !a.hidden && !a.game.is_null() && unsafe { IsIconic(a.game) } == 0;
     a.recipe.tick(
         window,
         a.game,
@@ -1177,7 +1180,7 @@ pub fn run() -> Result<()> {
     }
 
     let preferences_path = preferences::directory()?.join("preferences.json");
-    let preferences = match preferences::load(&preferences_path) {
+    let mut preferences = match preferences::load(&preferences_path) {
         Ok(value) => value,
         Err(error) => {
             show_error(
@@ -1189,20 +1192,24 @@ pub fn run() -> Result<()> {
             Preferences::default()
         }
     };
+    preferences.minimap.enabled |= minimap;
     let dialog_context = dialogs::Context {
         preferences: Rc::new(Cell::new(preferences)),
         connection: Rc::new(RefCell::new(Connection::default())),
         preferences_path,
         config: path,
         diagnostic: false,
+        minimap_status: Rc::new(RefCell::new(String::new())),
         recipe_status: Rc::new(RefCell::new(String::new())),
     };
 
     let stop = Arc::new(StopSignal::default());
     let shared = Arc::new(Mutex::new(Reading {
         compass: None,
+        minimap_sample: None,
         navigation: Arc::new(Default::default()),
         no_world: false,
+        gameplay_ready: false,
         value: None,
         menu: None,
         process: 0,
@@ -1234,7 +1241,7 @@ pub fn run() -> Result<()> {
     }
     let mut app = Box::new(App {
         runtime: None,
-        compass: crate::compass::Panel::with_minimap(minimap),
+        compass: crate::compass::Panel::default(),
         codex: crate::codex::Panel::with_cache(config.cache_directory.clone()),
         recipe: crate::recipe_tracker::Panel::new(),
         dialogs: Dialogs::default(),
@@ -1378,15 +1385,13 @@ unsafe fn compass_tick(window: HWND) {
     };
     let settings = a.dialog_context.preferences.get();
     if let Ok(state) = a.shared.try_lock() {
-        let pid = if settings.codex_enabled && a.preview.is_none() {
-            match state.connection.status {
-                crate::connection::GameStatus::FeaturesDisabled {
-                    pid,
-                    ..
-                } => pid,
-                _ if state.connection.connected && !state.no_world => state.process,
-                _ => 0,
-            }
+        let pid = if settings.codex_enabled
+            && a.preview.is_none()
+            && state.gameplay_ready
+            && state.connection.connected
+            && !state.no_world
+        {
+            state.process
         } else {
             0
         };
@@ -1398,7 +1403,7 @@ unsafe fn compass_tick(window: HWND) {
             window,
             (a.game, pid),
             shortcut,
-            !a.hidden && !a.pause_position,
+            pid != 0 && !a.hidden && !a.pause_position,
             (a.recipe.tracker(), a.recipe.game_cursor()),
         );
         let backdrop = a.codex.backdrop();
@@ -1409,18 +1414,16 @@ unsafe fn compass_tick(window: HWND) {
             a.recipe.follow(a.game, backdrop, a.codex.window_handle());
         }
     }
-    let configured = settings.compass_enabled && !a.hidden && a.preview.is_none();
-    let allowed = configured && !a.pause_position;
-    let focused = crate::compass::focused(a.game);
-    let enabled = allowed && focused && crate::compass::gameplay_cursor();
-    if !allowed || (focused && !enabled) {
-        a.compass.hide();
-    }
+    let configured =
+        (settings.compass_enabled || settings.minimap.enabled) && !a.hidden && a.preview.is_none();
     let Ok(r) = a.shared.try_lock() else {
         return;
     };
+    let allowed = configured && r.gameplay_ready && !a.pause_position;
+    let focused = crate::compass::focused(a.game);
+    let enabled = allowed && focused && crate::compass::gameplay_cursor();
     r.navigation.configure(configured);
-    r.navigation.set_minimap(a.compass.minimap_enabled());
+    r.navigation.set_minimap(settings.minimap.enabled);
     r.navigation.set(enabled);
     if allowed && !focused {
         let retain = !r.no_world && r.connection.connected;
@@ -1433,20 +1436,48 @@ unsafe fn compass_tick(window: HWND) {
         return;
     }
     let sample = if !r.no_world {
-        r.compass
+        r.compass.clone()
     } else {
         None
     };
-    let executable = (enabled && a.compass.minimap_enabled() && r.connection.connected)
+    let minimap_sample = if r.no_world {
+        None
+    } else {
+        r.minimap_sample.clone().or_else(|| sample.clone())
+    };
+    let executable = (enabled && settings.minimap.enabled && r.connection.connected)
         .then(|| PathBuf::from(r.connection.location()));
     drop(r);
     a.compass.configure(a.dialog_context.preferences.get().compass);
-    if let Err(e) = a.compass.update(a.game, sample, enabled) {
-        a.compass.hide();
+    if let Err(e) = a.compass.update(a.game, sample, enabled && settings.compass_enabled) {
+        a.compass.hide_compass();
         eprintln!("Compass rendering unavailable: {e}");
     }
-    a.compass.update_minimap(a.game, sample, executable.as_deref());
+    let minimap_status =
+        a.compass.update_minimap(a.game, minimap_sample, executable.as_deref(), settings.minimap);
+    if a.dialog_context.minimap_status.borrow().as_str() != minimap_status {
+        *a.dialog_context.minimap_status.borrow_mut() = minimap_status.into();
+        a.dialogs.minimap_status_changed();
+    }
 }
+fn minimap_sample_after_read(
+    prior: Option<starrupture_observation_model::compass::Sample>,
+    reading: Option<&starrupture_observation_model::compass::Sample>,
+) -> Option<starrupture_observation_model::compass::Sample> {
+    match reading {
+        Some(sample) if sample.menu_open || sample.map_unlocked == Some(false) => None,
+        Some(sample)
+            if sample.map_position.is_some()
+                && sample.terrain_layer.is_some()
+                && sample.map_unlocked == Some(true) =>
+        {
+            Some(sample.clone())
+        }
+        // Rendering still enforces the original 250 ms freshness limit on the stored sample.
+        _ => prior,
+    }
+}
+
 fn reader(
     config: Config,
     shared: Arc<Mutex<Reading>>,
@@ -1463,7 +1494,11 @@ fn reader(
             let compass_only = matches!(event, Update::Compass(_));
             let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
             match event {
-                Update::Compass(value) => r.compass = value,
+                Update::Compass(value) => {
+                    r.minimap_sample =
+                        minimap_sample_after_read(r.minimap_sample.take(), value.as_ref());
+                    r.compass = value;
+                }
                 Update::Status(status) => r.connection.update(status),
                 Update::Reset(pid) => {
                     r.no_world = false;
@@ -1472,8 +1507,16 @@ fn reader(
                     r.menu = None;
                     r.value = None;
                     r.compass = None;
+                    r.minimap_sample = None;
+                    r.gameplay_ready = false;
                 }
-                Update::Menu(menu, at) => r.menu = Some((menu, at)),
+                Update::Menu(menu, at, ready) => {
+                    r.gameplay_ready = ready;
+                    if menu {
+                        r.minimap_sample = None;
+                    }
+                    r.menu = Some((menu, at));
+                }
                 Update::World(value) => {
                     r.no_world = false;
                     r.value = Some(value);
@@ -1481,19 +1524,23 @@ fn reader(
                 Update::WaveUnavailable => r.value = None,
                 Update::NoWorld => {
                     r.no_world = true;
+                    r.gameplay_ready = false;
                     r.connection.unavailable();
                     r.menu = None;
                     r.value = None;
                     r.compass = None;
+                    r.minimap_sample = None;
                     eprintln!("No local gameplay world loaded; overlay hidden.");
                 }
                 Update::Unavailable(reason) => {
                     r.no_world = false;
+                    r.gameplay_ready = false;
                     r.connection.unavailable();
                     eprintln!("Live observation unavailable: {reason}");
                     r.menu = None;
                     r.value = None;
                     r.compass = None;
+                    r.minimap_sample = None;
                 }
             }
             drop(r);
@@ -1523,7 +1570,7 @@ fn reader(
                     wave: features.wave,
                     tracker,
                     setup,
-                    navigation: features.compass.then_some(navigation),
+                    navigation: (features.compass || features.minimap).then_some(navigation),
                 },
             )
         }));

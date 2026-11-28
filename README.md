@@ -10,6 +10,7 @@ This unofficial Windows companion adds a rupture countdown, compass and optional
 
 ## What it does
 
+- Offers a minimap after the in-game map unlock. Enable it in **Settings → Minimap** and choose the orientation, size and landmarks.
 - Adds a floating compass showing the direction and distance to your personal map pin, with a visual arrival cue.
 - Shows the current rupture stage and time remaining, with a countdown that follows the game's simulation and pauses with it.
 - Pins up to three recipes in compact panels, remembers your choices per local world, and shows fresh research progress.
