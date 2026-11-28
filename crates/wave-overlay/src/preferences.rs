@@ -29,6 +29,7 @@ pub struct Preferences {
     pub wave_stages: WaveStages,
     pub startup_notification: bool,
     pub compass: CompassSettings,
+    pub minimap: MinimapSettings,
     pub countdown_format: starrupture_observation_model::wave::CountdownFormat,
     pub game_exit: GameExit,
     pub recipe_tracker: RecipeSettings,
@@ -75,14 +76,75 @@ impl WaveStages {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct CompassSettings {
+    #[serde(skip_serializing)]
+    pub minimap_view: Option<MinimapView>,
     pub wait_for_map: bool,
     pub arrival_enabled: bool,
     pub arrival_metres: u16,
     pub departure_metres: u16,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MinimapView {
+    #[default]
+    NorthUp,
+    HeadingUp,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MinimapSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+impl MinimapSize {
+    pub fn percent(self) -> i32 {
+        match self {
+            Self::Small => 85,
+            Self::Medium => 100,
+            Self::Large => 120,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct MinimapSettings {
+    pub enabled: bool,
+    pub view: MinimapView,
+    pub size: MinimapSize,
+    pub transparency: u16,
+    pub landmarks: [bool; 4],
+}
+impl Default for MinimapSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            view: MinimapView::NorthUp,
+            size: MinimapSize::Medium,
+            transparency: 0,
+            landmarks: [true; 4],
+        }
+    }
+}
+
+impl MinimapSettings {
+    pub fn validate(self) -> Result<()> {
+        ensure!(self.transparency <= 100, "Enter a minimap transparency between 0 and 100.");
+        Ok(())
+    }
+
+    pub fn alpha(self) -> u8 {
+        ((100u16.saturating_sub(self.transparency) * 255 + 50) / 100) as u8
+    }
+}
+
 impl Default for CompassSettings {
     fn default() -> Self {
         Self {
+            minimap_view: None,
             wait_for_map: true,
             arrival_enabled: true,
             arrival_metres: 25,
@@ -166,6 +228,7 @@ impl Default for Preferences {
             wave_stages: WaveStages::default(),
             startup_notification: true,
             compass: CompassSettings::default(),
+            minimap: MinimapSettings::default(),
             countdown_format: Default::default(),
             game_exit: Default::default(),
             recipe_tracker: Default::default(),
@@ -266,16 +329,21 @@ pub fn load(path: &Path) -> Result<Preferences> {
     let mut bytes = Vec::new();
     file.take(4097).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 4096, "Preferences file exceeds its size limit");
-    let preferences: Preferences =
+    let mut preferences: Preferences =
         serde_json::from_slice(&bytes).context("Could not read preferences")?;
+    if let Some(view) = preferences.compass.minimap_view.take() {
+        preferences.minimap.view = view;
+    }
     preferences.recipe_tracker.validate()?;
     preferences.compass.validate()?;
+    preferences.minimap.validate()?;
     preferences.codex_shortcut.validate()?;
     Ok(preferences)
 }
 pub fn save(path: &Path, preferences: Preferences) -> Result<()> {
     preferences.recipe_tracker.validate()?;
     preferences.compass.validate()?;
+    preferences.minimap.validate()?;
     preferences.codex_shortcut.validate()?;
     let parent = path.parent().context("Preferences directory unavailable")?;
     fs::create_dir_all(parent)?;
@@ -421,10 +489,18 @@ mod feature_preferences_tests {
                 ..old.wave_stages
             },
             compass: CompassSettings {
+                minimap_view: None,
                 wait_for_map: false,
                 arrival_enabled: false,
                 arrival_metres: 50,
                 departure_metres: 65,
+            },
+            minimap: MinimapSettings {
+                enabled: true,
+                view: MinimapView::HeadingUp,
+                size: MinimapSize::Large,
+                transparency: 35,
+                landmarks: [true, false, true, false],
             },
             ..old
         };

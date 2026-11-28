@@ -153,6 +153,29 @@ impl MapUnlock {
     }
 }
 
+pub(super) async fn character_yaw(ctx: &Ctx, base: &RuntimeCache) -> Result<u64> {
+    let character: u64 = ctx.read(base.controller.address + base.fields.character).await?;
+    let root: u64 = ctx.read(character + base.fields.root_component).await?;
+    let root_stamp = recipe::allocation(ctx, root).await?;
+    let scene = native(ctx, root_stamp.0.class, "/Script/Engine.SceneComponent").await?;
+    let rotation = property(&scene, "RelativeRotation").await?;
+    ensure!(rotation.element_size().read().await? == 24, "Character rotation field width");
+    let rotator = structure(ctx, rotation.clone(), "/Script/CoreUObject.Rotator").await?;
+    let yaw = property(&rotator, "Yaw").await?;
+    let yaw_offset = yaw.offset_internal().read().await?;
+    ensure!(
+        yaw.element_size().read().await? == 8 && (0..=16).contains(&yaw_offset),
+        "Character yaw field bounds"
+    );
+    ensure!(
+        recipe::allocation(ctx, root).await? == root_stamp
+            && ctx.read::<u64>(character + base.fields.root_component).await? == root
+            && ctx.read::<u64>(base.controller.address + base.fields.character).await? == character,
+        "Character rotation owner changed"
+    );
+    Ok(rotation.offset_internal().read().await? as u64 + yaw_offset as u64)
+}
+
 pub(super) async fn objects(
     ctx: &Ctx,
     base: &RuntimeCache,

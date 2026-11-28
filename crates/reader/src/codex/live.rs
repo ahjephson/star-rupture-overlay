@@ -18,6 +18,47 @@ pub struct Progress {
     pub highest_unlocked_core_tier: Option<u32>,
 }
 
+/// The same world-owned building list used by the Codex.
+pub(crate) struct LandmarkUnlocks {
+    technology: Reference,
+    buildings: Array,
+    hints: BTreeMap<u64, ((crate::ObjectStamp, i32), String)>,
+}
+
+impl LandmarkUnlocks {
+    pub(crate) async fn bind(ctx: &Ctx, state: u64) -> Result<Self> {
+        let technology = Reference::bind(ctx, state, "TechnologyKeeper").await?;
+        let buildings = Array::bind(
+            ctx,
+            technology.target(),
+            technology.target.0.class,
+            "AvailableBuildings",
+            None,
+        )
+        .await?;
+        Ok(Self {
+            technology,
+            buildings,
+            hints: BTreeMap::new(),
+        })
+    }
+
+    pub(crate) async fn read(&mut self, ctx: &Ctx) -> Result<[bool; 4]> {
+        self.technology.check(ctx).await?;
+        let buildings = self.buildings.read(ctx, &mut self.hints, true).await?;
+        self.technology.check(ctx).await?;
+        Ok([
+            buildings
+                .contains("/Game/Chimera/Buildings/Modular/Habitats/HabitatSmall/BD_HabitatSmall")
+                || buildings
+                    .contains("/Game/Chimera/Buildings/Modular/Habitats/HabitatBig/BD_HabitatBig"),
+            buildings.contains("/Game/Chimera/Buildings/BaseCore/BD_BaseCore"),
+            buildings.contains("/Game/Chimera/Buildings/Zipline/ZipRail/BD_ZipRail"),
+            buildings.contains("/Game/Chimera/Buildings/Teleporter/BD_Teleporter"),
+        ])
+    }
+}
+
 pub(super) struct Reference {
     pub(super) address: u64,
     pub(super) target: (crate::ObjectStamp, i32),

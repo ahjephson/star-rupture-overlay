@@ -13,12 +13,16 @@ pub(super) struct Seed {
     pub live: Arc<live_context::Bindings>,
     pub proof: Arc<[(crate::ObjectStamp, i32, u64)]>,
 }
+type PublishedLandmarks = (Instant, Arc<live_context::resident::LandmarkSnapshot>);
+
 struct State {
     epoch: u64,
     revision: u64,
     seed: Option<Arc<Seed>>,
     slots: [Option<Payload>; 3],
     invalid: Option<String>,
+    landmark_requested: bool,
+    landmarks: Option<PublishedLandmarks>,
     no_world: bool,
     status: Option<GameStatus>,
     remembered: crate::recipe_pins::Remembered,
@@ -62,6 +66,8 @@ impl Hub {
                 seed: None,
                 slots: [None, None, None],
                 invalid: None,
+                landmark_requested: false,
+                landmarks: None,
                 no_world: false,
                 status: None,
                 remembered: crate::recipe_pins::Remembered::new(directory),
@@ -91,6 +97,8 @@ impl Hub {
         s.invalid = None;
         s.no_world = false;
         s.slots = [None, None, None];
+        s.landmark_requested = false;
+        s.landmarks = None;
         Ok(s.epoch)
     }
     pub fn seed(&self) -> Option<Arc<Seed>> {
@@ -144,6 +152,8 @@ impl Hub {
                 s.reset_recipes();
                 s.seed = None;
                 s.slots = [None, None, None];
+                s.landmark_requested = false;
+                s.landmarks = None;
                 s.invalid = Some(reason);
                 s.no_world = false;
                 s.revision = s.revision.checked_add(1).context("Worker revision exhausted")?;
@@ -152,6 +162,8 @@ impl Hub {
                 s.reset_recipes();
                 s.seed = None;
                 s.slots = [None, None, None];
+                s.landmark_requested = false;
+                s.landmarks = None;
                 s.invalid = None;
                 s.no_world = true;
                 s.revision = s.revision.checked_add(1).context("Worker revision exhausted")?;
@@ -160,7 +172,12 @@ impl Hub {
                 let slot = match (&role, &payload) {
                     (Role::Connection, Payload::Menu(_)) => 0,
                     (Role::Connection, Payload::World(_) | Payload::WaveUnavailable) => 1,
-                    (Role::Compass, Payload::Compass(_)) => 2,
+                    (Role::Compass, Payload::Compass(sample)) => {
+                        if sample.as_ref().is_some_and(|sample| sample.map_position.is_some()) {
+                            s.landmark_requested = true;
+                        }
+                        2
+                    }
                     _ => return Ok(()),
                 };
                 s.slots[slot] = Some(payload);
@@ -168,6 +185,28 @@ impl Hub {
             _ => {}
         }
         Ok(())
+    }
+    pub fn requested_landmarks(&self) -> Option<u64> {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.seed.as_ref().filter(|_| s.landmark_requested).map(|seed| seed.epoch)
+    }
+    pub fn publish_landmarks(
+        &self,
+        epoch: u64,
+        snapshot: live_context::resident::LandmarkSnapshot,
+    ) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.seed.as_ref().is_some_and(|seed| seed.epoch == epoch) {
+            s.landmarks = Some((Instant::now(), Arc::new(snapshot)));
+        }
+    }
+    pub fn landmarks(&self, epoch: u64) -> Option<Arc<live_context::resident::LandmarkSnapshot>> {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.seed.as_ref().is_none_or(|seed| seed.epoch != epoch) {
+            return None;
+        }
+        let (at, snapshot) = s.landmarks.as_ref()?;
+        (at.elapsed() <= Duration::from_secs(3)).then(|| snapshot.clone())
     }
     pub fn status(&self, value: GameStatus) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).status = Some(value);
@@ -328,6 +367,16 @@ pub(super) fn run(
     group.wave = wave;
     group.spawn(Role::Connection, directory, hub.clone(), None, None, None)?;
     if navigation.is_some() {
+        if let Some(control) = navigation.as_ref().filter(|control| control.minimap_enabled()) {
+            let hub = hub.clone();
+            let stop = stop.clone();
+            let control = control.clone();
+            group.handles.push(
+                std::thread::Builder::new()
+                    .name("overlay-landmarks".into())
+                    .spawn(move || super::run_landmarks(hub, stop, control))?,
+            );
+        }
         group.spawn(Role::Compass, directory, hub.clone(), None, None, navigation)?;
     }
     if tracker.is_some() || setup.is_some() {
@@ -437,6 +486,13 @@ mod tests {
             heading,
             started_ms: clock_ms(),
             finished_ms: clock_ms(),
+            terrain_layer: None,
+            landmarks: [None; 4],
+            landmark_unlocked: [false; 4],
+            riding_zipline: false,
+            zipline_route: None,
+            map_position: None,
+            map_heading: None,
             pin: None,
             pin_known: true,
             map_unlocked: None,
@@ -456,7 +512,7 @@ mod tests {
         let batch = hub.batch();
         assert_eq!(batch.slots.iter().flatten().count(), 1);
         assert!(
-            matches!(batch.slots[2], Some(Payload::Compass(Some(s))) if s.heading == (9999%360) as f64)
+            matches!(&batch.slots[2], Some(Payload::Compass(Some(s))) if s.heading == (9999%360) as f64)
         );
         let next = hub.activate(base, live, Vec::new()).unwrap();
         hub.emit(Role::Compass, message(epoch, compass(20.))).unwrap();
@@ -528,6 +584,7 @@ mod tests {
                 epoch,
                 Payload::Menu(MenuSample {
                     menu_open: false,
+                    gameplay_ready: true,
                     started_ms: clock_ms(),
                     finished_ms: clock_ms(),
                     guards_validated: true,

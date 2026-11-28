@@ -76,6 +76,23 @@ pub fn self_test(directory: &Path) -> Result<()> {
     }
     let state = &dialogs.windows[0].0;
     ensure!(
+        selected(state).minimap.view == preferences::MinimapView::NorthUp,
+        "Minimap should default to North up"
+    );
+    // SAFETY: Model the owned Minimap dropdown's scalar selection and change notification.
+    unsafe {
+        SendDlgItemMessageW(window, 204, CB_SETCURSEL, 1, 0);
+        SendMessageW(window, WM_COMMAND, 204 | ((CBN_SELCHANGE as usize) << 16), 0);
+    }
+    // SAFETY: The query targets the diagnostic-owned Save button.
+    let can_save = unsafe { IsWindowEnabled(GetDlgItem(window, IDOK)) } != 0;
+    ensure!(
+        selected(state).minimap.view == preferences::MinimapView::HeadingUp && can_save,
+        "Heading up did not enable Save"
+    );
+    // SAFETY: Restore the owned dropdown before exercising the remaining preferences.
+    unsafe { SendDlgItemMessageW(window, 204, CB_SETCURSEL, 0, 0) };
+    ensure!(
         captured_codex_shortcut(state) == preferences::CodexShortcut::default(),
         "Codex should default to plain K"
     );
@@ -777,8 +794,8 @@ fn check_feature_tabs(state: &State, directory: &Path) -> Result<()> {
     // SAFETY: Only the diagnostic-owned tab and checkbox controls are synchronously queried/changed.
     unsafe {
         ensure!(
-            SendDlgItemMessageW(window, 155, TCM_GETITEMCOUNT, 0, 0) == 5,
-            "Expected five settings tabs"
+            SendDlgItemMessageW(window, 155, TCM_GETITEMCOUNT, 0, 0) == 6,
+            "Expected six settings tabs"
         );
         let tooltips = state.wave_tooltips.get();
         ensure!(
@@ -821,6 +838,72 @@ fn check_feature_tabs(state: &State, directory: &Path) -> Result<()> {
                 );
             }
         }
+    }
+    // SAFETY: The diagnostic owns these tab, dropdown and button handles and their geometry queries.
+    unsafe {
+        let layout = |id| -> Result<RECT> {
+            let mut rect = RECT::default();
+            ensure!(GetWindowRect(GetDlgItem(window, id), &mut rect) != 0, "Missing control {id}");
+            Ok(rect)
+        };
+        // The diagnostic leaves the parent hidden, so inspect each child's own visibility style.
+        let visible =
+            |id| GetWindowLongW(GetDlgItem(window, id), GWL_STYLE) as u32 & WS_VISIBLE != 0;
+        SendDlgItemMessageW(window, 155, TCM_SETCURSEL, 2, 0);
+        settings_tab(state);
+        ensure!(!visible(204) && !visible(215), "Minimap controls leaked onto the Compass tab");
+        SendDlgItemMessageW(window, 174, BM_SETCHECK, BST_UNCHECKED as usize, 0);
+        SendDlgItemMessageW(window, 155, TCM_SETCURSEL, 5, 0);
+        settings_tab(state);
+        ensure!(
+            !visible(174) && visible(204) && IsWindowEnabled(GetDlgItem(window, 204)) != 0,
+            "Minimap view should be selectable on its own tab"
+        );
+        let pane = layout(155)?;
+        let mut transparency_label = [0u16; 32];
+        let count = GetDlgItemTextW(
+            window,
+            214,
+            transparency_label.as_mut_ptr(),
+            transparency_label.len() as i32,
+        );
+        ensure!(
+            String::from_utf16_lossy(&transparency_label[..count as usize])
+                == "&Transparency (0-100%)",
+            "Minimap transparency label is incorrect"
+        );
+        let dropdown = layout(204)?;
+        let save = layout(IDOK)?;
+        ensure!(
+            dropdown.top > pane.top
+                && dropdown.bottom < pane.bottom
+                && dropdown.left > pane.left
+                && dropdown.right < pane.right
+                && dropdown.bottom < save.top,
+            "Minimap view does not fit inside its tab"
+        );
+        capture(window, &directory.join("settings-minimap.bmp"))?;
+        SendDlgItemMessageW(window, 205, BM_SETCHECK, BST_CHECKED as usize, 0);
+        SendDlgItemMessageW(window, 207, CB_SETCURSEL, 2, 0);
+        text(window, 215, "35");
+        SendDlgItemMessageW(window, 211, BM_SETCHECK, BST_UNCHECKED as usize, 0);
+        let choices = selected(state);
+        ensure!(
+            !choices.compass_enabled
+                && choices.minimap.enabled
+                && choices.minimap.size == preferences::MinimapSize::Large
+                && choices.minimap.landmarks == [true, true, false, true]
+                && choices.minimap.transparency == 35
+                && choices.minimap.alpha() == 166,
+            "Minimap settings must work independently of Compass"
+        );
+        text(window, 215, "101");
+        ensure!(selected(state).minimap.validate().is_err(), "Accepted out-of-range transparency");
+        text(window, 215, "0");
+        SendDlgItemMessageW(window, 205, BM_SETCHECK, BST_UNCHECKED as usize, 0);
+        SendDlgItemMessageW(window, 207, CB_SETCURSEL, 1, 0);
+        SendDlgItemMessageW(window, 211, BM_SETCHECK, BST_CHECKED as usize, 0);
+        SendDlgItemMessageW(window, 174, BM_SETCHECK, BST_CHECKED as usize, 0);
     }
     // SAFETY: The diagnostic owns the checkboxes; all message parameters are scalars.
     unsafe {

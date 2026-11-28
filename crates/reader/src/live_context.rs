@@ -60,10 +60,20 @@ pub(crate) struct Bindings {
     world: ObjectStamp,
     timer_subsystem: Option<ObjectStamp>,
     wave_subsystem: Option<ObjectStamp>,
+    radiation_subsystem: Option<ObjectStamp>,
+    zipline_subsystem: Option<ObjectStamp>,
+    core_positions: Option<CorePositions>,
     offsets: BTreeMap<String, u64>,
     masks: BTreeMap<String, u8>,
     getters: BTreeMap<String, u64>,
 }
+#[derive(Serialize, Deserialize)]
+struct CorePositions {
+    mass: ObjectStamp,
+    persistent: ObjectStamp,
+    transform: ObjectStamp,
+}
+
 fn property_key(class: &str, field: &str) -> String {
     format!("/Script/{class}:{field}")
 }
@@ -72,7 +82,7 @@ impl Bindings {
         self.offsets.get(&property_key(c, f)).copied().context("Missing live field")
     }
     fn validate(&self, id: &Identity) -> Result<()> {
-        ensure!(self.version == 2 && self.identity == *id, "Stale live-context cache");
+        ensure!(self.version == 6 && self.identity == *id, "Stale live-context cache");
         self.validate_fields(FIELDS)?;
         for g in GETTERS {
             ensure!(
@@ -117,6 +127,7 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
     .await?;
     let array = Ptr::<FUObjectArray>::new(ctx.uobjectarray, ctx.clone())?;
     let count = array.num_elements().await?;
+    let started = std::time::Instant::now();
     ensure!((1..=2_000_000).contains(&count), "Invalid registry size");
     let fields = || FIELDS.iter().chain(WAVE_FIELDS);
     let wanted: HashSet<&str> = fields()
@@ -128,6 +139,8 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
     let mut masks = BTreeMap::new();
     let mut getters = BTreeMap::new();
     let mut subsystems = vec![];
+    let mut core_objects = Vec::new();
+    let core_build = process.identity.executable_sha256 == resident::LANDMARK_BUILD;
     for index in 0..count as usize {
         let Some(obj) = array.read_item_ptr(index).await? else {
             continue;
@@ -136,9 +149,19 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
             continue;
         }
         let name = obj.name_private().read().await?;
+        if core_build
+            && (name == "TransformFragment"
+                || name.starts_with("MassEntitySubsystem_")
+                || name.starts_with("CrMassPersistentIDSubsystem_"))
+        {
+            core_objects.push(obj.address());
+            continue;
+        }
         if !wanted.contains(name.as_str())
             && !name.starts_with("CrEnviroWaveTimerSubsystem_")
             && !name.starts_with("CrEnviroWaveSubsystem_")
+            && !name.starts_with("CrRadiationBordersSubsystem_")
+            && !name.starts_with("CrZiplineActorsManagerWorldSubsystem_")
         {
             continue;
         }
@@ -198,18 +221,23 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
             }
         }
         if (name.starts_with("CrEnviroWaveTimerSubsystem_")
-            || name.starts_with("CrEnviroWaveSubsystem_"))
+            || name.starts_with("CrEnviroWaveSubsystem_")
+            || name.starts_with("CrRadiationBordersSubsystem_")
+            || name.starts_with("CrZiplineActorsManagerWorldSubsystem_"))
             && obj.object_flags().read().await?.bits() & (0x10 | 0x20 | 0x8000 | 0x10000) == 0
         {
             subsystems.push(obj.address());
         }
     }
     let mut b = Bindings {
-        version: 2,
+        version: 6,
         identity: process.identity.clone(),
         world: base.controller.clone(),
         timer_subsystem: None,
         wave_subsystem: None,
+        radiation_subsystem: None,
+        zipline_subsystem: None,
+        core_positions: None,
         offsets,
         masks,
         getters,
@@ -218,6 +246,7 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
     let (world, _) = world(&ctx, base, &RuntimeBindings::new(&b)?).await?;
     b.world = stamp(&ctx, world).await?;
     let mut selected = vec![];
+    let mut ziplines = vec![];
     for address in subsystems {
         if Ptr::<UObject>::new(address, ctx.clone())?
             .outer_private()
@@ -225,14 +254,82 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
             .await?
             .is_some_and(|o| o.address() == world)
         {
-            selected.push(stamp(&ctx, address).await?);
+            let candidate = stamp(&ctx, address).await?;
+            if candidate.name.starts_with("CrZiplineActorsManagerWorldSubsystem_") {
+                if path(&ctx, candidate.class).await?
+                    == "/Script/Chimera.CrZiplineActorsManagerWorldSubsystem"
+                {
+                    ziplines.push(candidate);
+                }
+                continue;
+            }
+            if !candidate.name.starts_with("CrRadiationBordersSubsystem_")
+                || path(&ctx, candidate.class).await?
+                    == "/Script/Chimera.CrRadiationBordersSubsystem"
+            {
+                selected.push(candidate);
+            }
         }
     }
+    let mut radiation = Vec::new();
+    selected.retain(|stamp| {
+        if stamp.name.starts_with("CrRadiationBordersSubsystem_") {
+            radiation.push(stamp.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if radiation.len() == 1 {
+        b.radiation_subsystem = radiation.pop();
+    }
+    if ziplines.len() == 1 {
+        b.zipline_subsystem = ziplines.pop();
+    }
+    b.core_positions = discover_core_positions(&ctx, core_objects, world).await.ok();
     let (timer, phase) = select_wave_subsystems(selected);
     b.timer_subsystem = timer;
     b.wave_subsystem = phase;
+    eprintln!(
+        "Live context setup inspected {count} registry slots in {} ms.",
+        started.elapsed().as_millis()
+    );
     Ok(b)
 }
+async fn discover_core_positions(
+    ctx: &Ctx,
+    candidates: Vec<u64>,
+    world: u64,
+) -> Result<CorePositions> {
+    let mut mass = None;
+    let mut persistent = None;
+    let mut transform = None;
+    for address in candidates {
+        let outer: u64 = ctx.read(address + 32).await?;
+        let object = stamp(ctx, address).await?;
+        let slot = if object.name == "TransformFragment" {
+            if path(ctx, address).await? != "/Script/MassCommon.TransformFragment" {
+                continue;
+            }
+            &mut transform
+        } else if outer == world {
+            match path(ctx, object.class).await?.as_str() {
+                "/Script/MassEntity.MassEntitySubsystem" => &mut mass,
+                "/Script/ChimeraMassCommon.CrMassPersistentIDSubsystem" => &mut persistent,
+                _ => continue,
+            }
+        } else {
+            continue;
+        };
+        ensure!(slot.replace(object).is_none(), "Ambiguous Core position binding");
+    }
+    Ok(CorePositions {
+        mass: mass.context("Mass entity subsystem unavailable")?,
+        persistent: persistent.context("Persistent entity subsystem unavailable")?,
+        transform: transform.context("Transform fragment unavailable")?,
+    })
+}
+
 fn select_wave_subsystems(
     mut selected: Vec<ObjectStamp>,
 ) -> (Option<ObjectStamp>, Option<ObjectStamp>) {

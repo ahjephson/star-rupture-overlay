@@ -14,6 +14,7 @@ pub struct GameIdentity {
 #[derive(Clone, Copy, Debug)]
 pub struct MenuSample {
     pub menu_open: bool,
+    pub gameplay_ready: bool,
     pub started_ms: u64,
     pub finished_ms: u64,
     pub guards_validated: bool,
@@ -65,6 +66,9 @@ impl Message {
                 .heap_bytes()
                 .and_then(|n| n.checked_add(std::mem::size_of::<WorldSample>())),
             Payload::Unavailable(reason) => Some(reason.capacity()),
+            Payload::Compass(Some(sample)) => {
+                Some(sample.zipline_route.as_ref().map_or(0, |route| route.heap_bytes()))
+            }
             _ => Some(0),
         };
         heap.and_then(|n| {
@@ -164,6 +168,7 @@ mod tests {
             } else {
                 Payload::Menu(MenuSample {
                     menu_open: true,
+                    gameplay_ready: true,
                     started_ms: 1000,
                     finished_ms: 1000,
                     guards_validated: true,

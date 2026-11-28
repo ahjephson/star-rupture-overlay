@@ -17,7 +17,11 @@ pub(super) fn follow_game(overlay: HWND, game: HWND) -> bool {
 
 // A foreground provider lets the owned-window diagnostic exercise focus transitions
 // without stealing the user's actual foreground window.
-fn follow_game_with_foreground(overlay: HWND, game: HWND, foreground: impl Fn() -> HWND) -> bool {
+pub(super) fn follow_game_with_foreground(
+    overlay: HWND,
+    game: HWND,
+    foreground: impl Fn() -> HWND,
+) -> bool {
     // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles; native
     // position/style values are scalar, and referenced menu/state objects remain alive through
     // synchronous dispatch.

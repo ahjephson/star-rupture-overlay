@@ -8,6 +8,11 @@ use jmap_dumper::{
 };
 use starrupture_observation_model::observation::LiveContext;
 use std::path::Path as FilePath;
+#[path = "landmarks.rs"]
+mod landmarks;
+#[path = "zipline_path.rs"]
+mod zipline_path;
+pub(super) use landmarks::BUILD as LANDMARK_BUILD;
 
 #[derive(PartialEq)]
 struct StrongStamp {
@@ -30,6 +35,55 @@ async fn strong_stamp(ctx: &Ctx, address: u64) -> Result<StrongStamp> {
         name_bits: ctx.read::<u64>(address + 24).await?,
     })
 }
+type FirstPersonSince = ([StrongStamp; 2], f32);
+const GAMEPLAY_SETTLE_SECONDS: f64 = 1.0;
+
+#[derive(Default)]
+struct GameplayReadiness {
+    since: Option<([StrongStamp; 2], f64)>,
+    ready: bool,
+}
+
+impl GameplayReadiness {
+    fn observe(&mut self, camera: Option<[StrongStamp; 2]>, simulation: f64) -> bool {
+        if self.ready {
+            return true;
+        }
+        let Some(camera) = camera else {
+            self.since = None;
+            return false;
+        };
+        let since = self
+            .since
+            .as_ref()
+            .filter(|(previous, since)| *previous == camera && *since <= simulation)
+            .map_or(simulation, |(_, since)| *since);
+        self.since = Some((camera, since));
+        self.ready = simulation - since >= GAMEPLAY_SETTLE_SECONDS;
+        self.ready
+    }
+}
+
+fn first_person_frame(
+    previous: Option<FirstPersonSince>,
+    verified: Option<[StrongStamp; 2]>,
+    timestamp: f32,
+) -> (Option<FirstPersonSince>, bool) {
+    let Some(camera) = verified else {
+        return (None, false);
+    };
+    let since = previous
+        .filter(|(prior_camera, since)| *prior_camera == camera && *since <= timestamp)
+        .map_or(timestamp, |(_, since)| since);
+    (Some((camera, since)), timestamp > since)
+}
+
+#[derive(Clone)]
+pub(crate) struct LandmarkSnapshot {
+    positions: landmarks::Cache,
+    unlocked: [bool; 4],
+}
+
 pub(crate) struct Resident {
     bindings: RuntimeBindings,
     record: std::sync::Arc<Bindings>,
@@ -42,6 +96,14 @@ pub(crate) struct Resident {
     player: u64,
     state: u64,
     last_sim: f64,
+    first_person_since: Option<FirstPersonSince>,
+    gameplay: GameplayReadiness,
+    landmarks: landmarks::Cache,
+    locked_zipline: Option<[f64; 2]>,
+    zipline_path: zipline_path::Cache,
+    habitat_candidates: Option<landmarks::HabitatCandidates>,
+    landmark_unlocks: Option<crate::codex::LandmarkUnlocks>,
+    landmark_unlocked: ([bool; 4], Option<std::time::Instant>),
 }
 impl Resident {
     pub(crate) fn record(&self) -> std::sync::Arc<Bindings> {
@@ -74,6 +136,7 @@ impl Resident {
             && let Ok(resident) =
                 Self::from_record(process, base, std::sync::Arc::new(record)).await
         {
+            eprintln!("Live context reused validated session bindings.");
             return Ok(resident);
         }
         let record = std::sync::Arc::new(discover(process, base).await?);
@@ -123,6 +186,14 @@ impl Resident {
             player,
             state,
             last_sim,
+            first_person_since: None,
+            gameplay: GameplayReadiness::default(),
+            landmarks: landmarks::Cache::default(),
+            locked_zipline: None,
+            zipline_path: Default::default(),
+            habitat_candidates: None,
+            landmark_unlocks: None,
+            landmark_unlocked: Default::default(),
         };
         resident.menu(process, base).await?;
         Ok(resident)
@@ -170,13 +241,49 @@ impl Resident {
         self.last_sim = sim;
         Ok(Some(before))
     }
+    pub(crate) async fn gameplay_ready(
+        &mut self,
+        process: &platform::Process,
+        base: &RuntimeCache,
+        menu: bool,
+    ) -> bool {
+        if self.gameplay.ready {
+            return true;
+        }
+        let camera = if !menu {
+            async {
+                let camera = self.first_person_camera(base).await?;
+                self.guard(process, base).await?;
+                ensure!(
+                    !self
+                        .bindings
+                        .fields
+                        .menu_open
+                        .read(&self.ctx, base.controller.address)
+                        .await?
+                        && self.first_person_camera(base).await? == camera,
+                    "Gameplay camera changed"
+                );
+                Ok::<_, anyhow::Error>(camera)
+            }
+            .await
+            .ok()
+        } else {
+            None
+        };
+        self.gameplay.observe(camera, self.last_sim)
+    }
+
     pub(crate) async fn compass(
         &mut self,
         process: &platform::Process,
         base: &RuntimeCache,
         binding: &mut crate::compass::Binding,
+        minimap: bool,
+        landmarks: Option<&LandmarkSnapshot>,
     ) -> Result<starrupture_observation_model::compass::Sample> {
         let started = crate::overlay_stream::clock_ms();
+        let previous_camera = self.first_person_since.take();
         let menu = self.menu(process, base).await?.context("Navigation menu changed")?;
         let sim = self
             .ctx
@@ -187,7 +294,12 @@ impl Resident {
             self.bindings.world.address + self.bindings.clocks.world_origin,
         )
         .await?;
-        let sample = binding
+        let first_person = if minimap && !menu {
+            self.first_person_camera(base).await.ok()
+        } else {
+            None
+        };
+        let (mut sample, camera_timestamp) = binding
             .sample(
                 &self.ctx,
                 base,
@@ -211,7 +323,123 @@ impl Resident {
                 == origin,
             "Navigation world origin changed"
         );
+        if minimap && !menu && sample.map_unlocked == Some(true) {
+            // Reuse the validated main-character path. An unavailable position leaves the compass usable.
+            if let Ok((player, heading)) = crate::sample_context_with_rotation(
+                process,
+                base,
+                self.ctx.clone(),
+                binding.character_yaw,
+            )
+            .await
+            {
+                let first_person = if let Some(before) = first_person {
+                    self.first_person_camera(base).await.ok().filter(|after| *after == before)
+                } else {
+                    None
+                };
+                let (camera_since, fresh_first_person) =
+                    first_person_frame(previous_camera, first_person, camera_timestamp);
+                // The capsule can wait for movement before turning. Use the responsive camera
+                // only after observing a new frame in the verified first-person view.
+                self.first_person_since = camera_since;
+                sample.map_position = Some([player.position.x, player.position.y]);
+                sample.map_heading = fresh_first_person.then_some(sample.heading).or(heading);
+                sample.terrain_layer = self.terrain_layer().await.ok();
+            }
+            if let Some(position) = sample.map_position {
+                (sample.riding_zipline, sample.zipline_route) = self
+                    .zipline_path
+                    .sample(
+                        &self.ctx,
+                        base,
+                        &self.record.identity,
+                        position,
+                        landmarks.map(|snapshot| &snapshot.positions.tracks),
+                    )
+                    .await;
+
+                if let Some(landmarks) = landmarks {
+                    sample.landmarks = landmarks.positions.nearest(
+                        position,
+                        sample.riding_zipline,
+                        &mut self.locked_zipline,
+                    );
+                    sample.landmark_unlocked = landmarks.unlocked;
+                } else {
+                    self.locked_zipline = None;
+                }
+            }
+            sample.finished_ms = crate::overlay_stream::clock_ms();
+        }
         Ok(sample)
+    }
+    pub(crate) async fn landmark_snapshot(
+        &mut self,
+        process: &platform::Process,
+        base: &RuntimeCache,
+    ) -> Result<LandmarkSnapshot> {
+        self.guard(process, base).await?;
+        self.refresh_landmarks().await;
+        self.guard(process, base).await?;
+        Ok(LandmarkSnapshot {
+            positions: self.landmarks.clone(),
+            unlocked: self.landmark_unlocked.0,
+        })
+    }
+    async fn first_person_camera(&self, base: &RuntimeCache) -> Result<[StrongStamp; 2]> {
+        let ctx = &self.ctx;
+        let fields = &self.bindings.fields;
+        let controller = base.controller.address;
+        let character: u64 = ctx.read(controller + fields.main_character).await?;
+        ensure!(
+            character != 0
+                && ctx.read::<u64>(controller + base.fields.character).await? == character
+                && ctx.read::<u64>(character + fields.building_drone).await? == 0
+                && !fields.player_dead.read(ctx, character).await?,
+            "First-person character view unavailable"
+        );
+        let camera: u64 = ctx.read(character + fields.first_person_camera).await?;
+        let drone_camera: u64 = ctx.read(character + fields.drone_camera).await?;
+        ensure!(
+            camera != 0
+                && drone_camera != 0
+                && camera != drone_camera
+                && fields.camera_active.read(ctx, camera).await?
+                && !fields.camera_active.read(ctx, drone_camera).await?,
+            "First-person camera is not the active view"
+        );
+        Ok([strong_stamp(ctx, character).await?, strong_stamp(ctx, camera).await?])
+    }
+    async fn terrain_layer(&self) -> Result<starrupture_observation_model::compass::TerrainLayer> {
+        use starrupture_observation_model::compass::TerrainLayer;
+        // The public Update 3 setter writes the settled radiation level as an i32 at +0x50.
+        const BUILD: &str = "8ecafcc75568571a62bd0d9aa51a3b10c89141f21bd75c5a3d59f2f3003f9e47";
+        ensure!(
+            self.record.identity.executable_sha256 == BUILD,
+            "Terrain radiation layout unavailable"
+        );
+        let target =
+            self.record.radiation_subsystem.as_ref().context("Radiation subsystem unavailable")?;
+        let address = target.address;
+        let allocation = strong_stamp(&self.ctx, address).await?;
+        ensure!(
+            allocation.basic == *target
+                && self.ctx.read::<u64>(address + 32).await? == self.world_address(),
+            "Radiation subsystem ownership changed"
+        );
+        let level: i32 = self.ctx.read(address + 0x50).await?;
+        ensure!(
+            strong_stamp(&self.ctx, address).await? == allocation
+                && self.ctx.read::<u64>(address + 32).await? == self.world_address()
+                && self.ctx.read::<i32>(address + 0x50).await? == level,
+            "Radiation subsystem changed during sampling"
+        );
+        match level {
+            0 => Ok(TerrainLayer::Initial),
+            1 => Ok(TerrainLayer::Expanded),
+            _ => anyhow::bail!("Unsupported radiation level"),
+        }
     }
     pub(crate) fn has_wave_bindings(&self) -> bool {
         self.bindings.wave.is_some()
@@ -255,5 +483,128 @@ impl Resident {
         self.guard_wave(anchors).await?;
         self.menu(process, base).await?;
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod landmark_probe {
+    use super::*;
+    #[test]
+    #[ignore = "read-only live landmark calibration"]
+    fn live_landmark_probe() -> Result<()> {
+        use std::{path::PathBuf, sync::Arc};
+        let directory = PathBuf::from(std::env::var_os("LANDMARK_PROBE_DIR").context("probe dir")?);
+        std::fs::create_dir_all(&directory)?;
+        let budget = platform::ReadBudget::new(Arc::new(Default::default()));
+        budget.renew(90000);
+        let process = platform::find_game(budget.clone())?;
+        smol::block_on(async {
+            let base = crate::overlay_stream::load_base(&process, &directory).await?;
+            let resident = Resident::open(&process, &base, &directory).await?;
+            let started = std::time::Instant::now();
+            budget.renew(100);
+            let [habitats, cores, map_teleporters] = resident.map_buildings().await?;
+            let teleporters =
+                resident.teleporter_positions().await.context("Live teleporter lookup")?;
+            println!(
+                "{} live Teleporter positions and {} map Teleporter markers",
+                teleporters.len(),
+                map_teleporters.len()
+            );
+            let endpoints = resident.zipline_endpoints().await?;
+            let positions =
+                resident.live_core_positions().await.context("Live Base Core lookup")?;
+            let live_habitats =
+                resident.live_habitat_positions(&mut None).await.context("Live Habitat lookup")?;
+            ensure!(!live_habitats.is_empty(), "No live Habitats");
+            println!(
+                "{} live Habitat positions and {} map Habitat markers",
+                live_habitats.len(),
+                habitats.len()
+            );
+            if !habitats.is_empty() {
+                ensure!(habitats.len() == live_habitats.len(), "Habitat marker count differs");
+                for point in &habitats {
+                    ensure!(
+                        live_habitats.iter().any(|p| (p[0] - point[0]).hypot(p[1] - point[1]) < 1.),
+                        "Habitat position differs"
+                    );
+                }
+            }
+            ensure!(!positions.is_empty(), "No live Base Cores");
+            if std::env::var_os("LANDMARK_REQUIRE_UNOPENED_MAP").is_some() {
+                ensure!(
+                    cores.is_empty() && habitats.is_empty() && map_teleporters.is_empty(),
+                    "Map markers were already populated"
+                );
+                ensure!(!teleporters.is_empty(), "No live Teleporters");
+            }
+            let max_delta = cores
+                .iter()
+                .map(|p| {
+                    positions
+                        .iter()
+                        .map(|q| (p[0] - q[0]).hypot(p[1] - q[1]))
+                        .fold(f64::INFINITY, f64::min)
+                })
+                .fold(0., f64::max);
+            println!(
+                "{} live Core positions and {} map Core markers, maximum difference {max_delta:.2} world units",
+                positions.len(),
+                cores.len()
+            );
+            println!(
+                "{} habitats, {} base cores, {} zipline endpoints in {:.2} ms",
+                habitats.len(),
+                cores.len(),
+                endpoints.len(),
+                started.elapsed().as_secs_f64() * 1000.
+            );
+            ensure!(max_delta <= 100., "Live Core positions do not match map markers");
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod heading_tests {
+    use super::*;
+
+    #[test]
+    fn minimap_heading_waits_for_a_first_person_frame_after_drone_use() {
+        let camera = |serial| {
+            [1, 2].map(|index| StrongStamp {
+                basic: ObjectStamp {
+                    address: index * 16,
+                    index: index as i32,
+                    class: 128,
+                    name: format!("fixture-{index}"),
+                },
+                serial,
+                name_bits: index,
+            })
+        };
+        let (proof, ready) = first_person_frame(None, Some(camera(1)), 10.);
+        assert!(!ready);
+        let mut startup = GameplayReadiness::default();
+        assert!(!startup.observe(Some(camera(1)), 10.));
+        assert!(!startup.observe(Some(camera(1)), 10.9));
+        assert!(!startup.observe(Some(camera(2)), 11.));
+        assert!(!startup.observe(None, 11.8));
+        assert!(!startup.observe(Some(camera(2)), 12.));
+        assert!(startup.observe(Some(camera(2)), 13.));
+        assert!(startup.observe(None, 13.));
+        let (proof, ready) = first_person_frame(proof, Some(camera(1)), 10.1);
+        assert!(ready);
+        let (proof, ready) = first_person_frame(proof, None, 10.2);
+        assert!(proof.is_none() && !ready);
+        let (proof, ready) = first_person_frame(proof, Some(camera(1)), 10.2);
+        assert!(!ready);
+        let (proof, ready) = first_person_frame(proof, Some(camera(1)), 10.2);
+        assert!(!ready);
+        let (proof, ready) = first_person_frame(proof, Some(camera(1)), 10.3);
+        assert!(ready);
+        let (_, ready) = first_person_frame(proof, Some(camera(2)), 10.4);
+        assert!(!ready);
     }
 }

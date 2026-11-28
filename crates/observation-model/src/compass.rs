@@ -5,8 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct Control {
     configured: AtomicBool,
     sampling: AtomicBool,
+    minimap: AtomicBool,
 }
 impl Control {
+    pub fn set_minimap(&self, enabled: bool) {
+        self.minimap.store(enabled, Ordering::Relaxed);
+    }
+    pub fn minimap_enabled(&self) -> bool {
+        self.minimap.load(Ordering::Relaxed)
+    }
     /// Prepare metadata while configured, independently of gameplay visibility.
     pub fn configure(&self, enabled: bool) {
         self.configured.store(enabled, Ordering::Relaxed);
@@ -21,11 +28,50 @@ impl Control {
         self.sampling.load(Ordering::Relaxed)
     }
 }
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub enum TerrainLayer {
+    Initial,
+    Expanded,
+}
+
+pub const MAX_ZIPLINE_POINTS_PER_SPAN: usize = 64;
+pub const MAX_ZIPLINE_ADJACENT_SPANS: usize = 35;
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct ZiplineRoute {
+    pub current: Vec<[f32; 2]>,
+    pub adjacent: Vec<Vec<[f32; 2]>>,
+}
+
+impl ZiplineRoute {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + 2 * std::mem::size_of::<usize>()
+            + self.adjacent.capacity() * std::mem::size_of::<Vec<[f32; 2]>>()
+            + self
+                .spans()
+                .map(|span| span.capacity() * std::mem::size_of::<[f32; 2]>())
+                .sum::<usize>()
+    }
+
+    fn spans(&self) -> impl Iterator<Item = &Vec<[f32; 2]>> {
+        std::iter::once(&self.current).chain(self.adjacent.iter())
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct Sample {
+    pub riding_zipline: bool,
+    pub zipline_route: Option<std::sync::Arc<ZiplineRoute>>,
+    pub landmark_unlocked: [bool; 4],
+    pub landmarks: [Option<[f64; 2]>; 4],
+    pub terrain_layer: Option<TerrainLayer>,
     pub started_ms: u64,
     pub finished_ms: u64,
     pub heading: f64,
+    /// Bearing of the local character, independent of the active camera.
+    pub map_heading: Option<f64>,
+    pub map_position: Option<[f64; 2]>,
     pub pin: Option<Pin>,
     pub pin_known: bool,
     pub map_unlocked: Option<bool>,
@@ -45,6 +91,16 @@ impl Sample {
             && now - self.finished_ms <= 250
             && self.heading.is_finite()
             && (0.0..360.0).contains(&self.heading)
+            && self.map_heading.is_none_or(|heading| (0.0..360.0).contains(&heading))
+            && self.map_position.is_none_or(|p| p.iter().all(|v| v.is_finite() && v.abs() < 1e7))
+            && self.zipline_route.as_ref().is_none_or(|route| {
+                self.riding_zipline
+                    && route.adjacent.len() <= MAX_ZIPLINE_ADJACENT_SPANS
+                    && route.spans().all(|points| {
+                        (2..=MAX_ZIPLINE_POINTS_PER_SPAN).contains(&points.len())
+                            && points.iter().flatten().all(|v| v.is_finite() && v.abs() < 1e7)
+                    })
+            })
             && (self.pin_known || self.pin.is_none())
             && self.pin.is_none_or(|p| {
                 p.position.iter().all(|v| v.is_finite() && v.abs() < 1e7)
@@ -155,6 +211,13 @@ mod tests {
     #[test]
     fn navigation_rejects_stale_torn_and_nonfinite_evidence() {
         let s = Sample {
+            terrain_layer: None,
+            landmarks: [None; 4],
+            landmark_unlocked: [false; 4],
+            riding_zipline: false,
+            zipline_route: None,
+            map_position: None,
+            map_heading: None,
             started_ms: 1000,
             finished_ms: 1005,
             heading: 0.,
@@ -169,14 +232,14 @@ mod tests {
         assert!(
             !Sample {
                 heading: f64::NAN,
-                ..s
+                ..s.clone()
             }
             .valid(1010)
         );
         assert!(
             !Sample {
                 started_ms: 800,
-                ..s
+                ..s.clone()
             }
             .valid(1010)
         );
@@ -187,7 +250,7 @@ mod tests {
                     bearing: 0.,
                     metres: -1.
                 }),
-                ..s
+                ..s.clone()
             }
             .valid(1010)
         );

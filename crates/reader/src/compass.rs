@@ -40,6 +40,7 @@ struct CachedPin {
     known: bool,
 }
 pub(crate) struct Binding {
+    pub(crate) character_yaw: Option<u64>,
     pin_cache: Option<CachedPin>,
     map_unlock: Option<lookup::MapUnlock>,
     map_cache: Option<(Instant, Option<bool>)>,
@@ -151,6 +152,7 @@ impl Binding {
         );
         let b = Self {
             fields,
+            character_yaw: lookup::character_yaw(ctx, base).await.ok(),
             custom_mask,
             custom_flag,
             pin_cache: None,
@@ -189,7 +191,7 @@ impl Binding {
         ctx: &Ctx,
         base: &RuntimeCache,
         view: View,
-    ) -> Result<Sample> {
+    ) -> Result<(Sample, f32)> {
         let View {
             world,
             state,
@@ -215,11 +217,10 @@ impl Binding {
         let pov = cache + self.off("Engine.CameraCacheEntry", "POV");
         let rotation = vector(ctx, pov + self.off("Engine.MinimalViewInfo", "Rotation")).await?;
         let location = vector(ctx, pov + self.off("Engine.MinimalViewInfo", "Location")).await?;
+        let heading = camera_heading(rotation)?;
         ensure!(
-            rotation.iter().all(|v| v.is_finite() && v.abs() < 360000.)
-                && rotation[0].to_radians().cos().abs() > 0.001
-                && location.iter().all(|v| v.is_finite() && v.abs() < 1e9),
-            "Navigation camera values"
+            location.iter().all(|v| v.is_finite() && v.abs() < 1e9),
+            "Navigation camera location"
         );
         let current_player_state: u64 = ctx
             .read(base.controller.address + self.off("Engine.Controller", "PlayerState"))
@@ -266,15 +267,25 @@ impl Binding {
                 && stamp(ctx, world).await?.address == world,
             "Navigation camera allocation changed"
         );
-        Ok(Sample {
-            started_ms: started,
-            finished_ms: super::overlay_stream::clock_ms(),
-            heading: (rotation[1] + 90.).rem_euclid(360.),
-            pin,
-            pin_known,
-            map_unlocked,
-            menu_open: menu,
-        })
+        Ok((
+            Sample {
+                started_ms: started,
+                finished_ms: super::overlay_stream::clock_ms(),
+                heading,
+                terrain_layer: None,
+                landmarks: [None; 4],
+                landmark_unlocked: [false; 4],
+                riding_zipline: false,
+                zipline_route: None,
+                map_position: None,
+                map_heading: None,
+                pin,
+                pin_known,
+                map_unlocked,
+                menu_open: menu,
+            },
+            at,
+        ))
     }
     async fn pin(&self, ctx: &Ctx, base: &RuntimeCache, state: u64) -> Result<Option<[f64; 2]>> {
         let state_stamp = recipe::allocation(ctx, state).await?;
@@ -379,6 +390,15 @@ async fn read_header(ctx: &Ctx, at: u64) -> Result<[u64; 2]> {
     ctx.read_buf(at, &mut b).await?;
     Ok([u64::from_le_bytes(b[..8].try_into()?), u64::from_le_bytes(b[8..].try_into()?)])
 }
+fn camera_heading(rotation: [f64; 3]) -> Result<f64> {
+    ensure!(
+        rotation.iter().all(|v| v.is_finite() && v.abs() < 360000.),
+        "Navigation camera rotation"
+    );
+    // The rotator carries yaw directly, even when a horizontal projection would be zero.
+    Ok((rotation[1] + 90.).rem_euclid(360.))
+}
+
 async fn vector(ctx: &Ctx, at: u64) -> Result<[f64; 3]> {
     let mut b = [0; 24];
     ctx.read_buf(at, &mut b).await?;
@@ -495,6 +515,163 @@ fn name_guard(code: &[u8]) -> Option<(u64, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vertical_camera_keeps_valid_yaw() {
+        for pitch in [-90., -89.99, 0., 89.99, 90.] {
+            assert_eq!(camera_heading([pitch, -120., 0.]).unwrap(), 330.);
+            assert_eq!(camera_heading([pitch, 15., 0.]).unwrap(), 105.);
+        }
+        assert!(camera_heading([90., f64::NAN, 0.]).is_err());
+        assert!(camera_heading([f64::INFINITY, 15., 0.]).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a running supported world with the map unlocked"]
+    fn live_minimap_reports_the_active_terrain_layer() -> Result<()> {
+        use starrupture_observation_model::{
+            compass::Control, overlay_stream::Payload, shutdown::StopSignal,
+        };
+        use std::{path::PathBuf, sync::Arc};
+
+        let directory = PathBuf::from(
+            std::env::var_os("OVERLAY_MINIMAP_LIVE_TEST")
+                .context("Private test directory required")?,
+        );
+        ensure!(directory.is_absolute(), "Absolute test directory required");
+        std::fs::create_dir_all(&directory)?;
+        let ride = std::env::var_os("OVERLAY_MINIMAP_REQUIRE_RIDE").is_some();
+        let require_path = std::env::var_os("OVERLAY_MINIMAP_REQUIRE_ZIPLINE_PATH").is_some();
+        let all_landmarks = std::env::var_os("OVERLAY_MINIMAP_REQUIRE_LANDMARKS").is_some();
+        let begin = Instant::now();
+        let mut first_map = None;
+        let mut first_landmarks = None;
+        let sample_count = if all_landmarks || require_path {
+            120
+        } else {
+            12
+        };
+        let stop = Arc::new(StopSignal::default());
+        let deadline = stop.clone();
+        let timeout = std::thread::spawn(move || {
+            deadline.wait_until(
+                Instant::now()
+                    + Duration::from_secs(if ride {
+                        75
+                    } else {
+                        40
+                    }),
+            );
+            deadline.request();
+        });
+        let navigation = Arc::new(Control::default());
+        navigation.configure(true);
+        navigation.set(true);
+        navigation.set_minimap(true);
+        let mut samples = Vec::new();
+        let result = crate::overlay_stream::run_with_navigation(
+            &directory,
+            stop.clone(),
+            |message| {
+                if let Payload::Compass(Some(ref sample)) = message.payload
+                    && sample.map_position.is_some()
+                    && sample.terrain_layer.is_some()
+                {
+                    first_map.get_or_insert(begin.elapsed());
+                    if sample.landmarks.iter().all(Option::is_some) {
+                        first_landmarks.get_or_insert(begin.elapsed());
+                    }
+                }
+                if let Payload::Compass(Some(sample)) = message.payload
+                    && sample.map_position.is_some()
+                    && (!ride || sample.riding_zipline)
+                    && (!require_path || sample.zipline_route.is_some())
+                    && (!all_landmarks || sample.landmarks.iter().all(Option::is_some))
+                {
+                    samples.push(sample);
+                    if samples.len() == sample_count
+                        || (require_path
+                            && samples.iter().any(|s| {
+                                s.zipline_route.as_ref().is_some_and(|r| r.adjacent.len() >= 2)
+                            }))
+                    {
+                        stop.request();
+                    }
+                }
+                Ok(())
+            },
+            |_| {},
+            None,
+            None,
+            Some(navigation),
+        );
+        stop.request();
+        let _ = timeout.join();
+        result?;
+        if all_landmarks {
+            let complete = samples
+                .iter()
+                .filter(|sample| sample.landmarks.iter().all(Option::is_some))
+                .count();
+            println!(
+                "Landmark availability by type: {:?}",
+                std::array::from_fn::<_, 4, _>(|kind| samples
+                    .iter()
+                    .filter(|s| s.landmarks[kind].is_some())
+                    .count())
+            );
+            ensure!(
+                complete == sample_count,
+                "Landmark coverage was {complete}/{} (expected {sample_count})",
+                samples.len()
+            );
+            println!("All four landmarks present in {complete} consecutive samples");
+        }
+        if require_path {
+            let most_adjacent = samples
+                .iter()
+                .filter_map(|s| s.zipline_route.as_ref())
+                .map(|route| route.adjacent.len())
+                .max()
+                .unwrap_or(0);
+            println!("Ride samples: {}, most adjoining spans: {most_adjacent}", samples.len());
+        }
+        if ride && !require_path {
+            ensure!(
+                !samples.is_empty()
+                    && samples.iter().all(|sample| sample.landmarks[2] == sample.map_position),
+                "A centered zipline sample was not observed during the ride"
+            );
+            println!("Centered zipline samples while riding: {}", samples.len());
+        }
+        std::fs::write(
+            directory.join("minimap-samples.json"),
+            serde_json::to_vec_pretty(&samples)?,
+        )?;
+        ensure!(
+            (require_path && !samples.is_empty()) || samples.len() == sample_count,
+            "No grounded live navigation sample"
+        );
+        ensure!(
+            samples.iter().all(|sample| sample.terrain_layer.is_some()),
+            "Live radiation level unavailable"
+        );
+        let mut read_times: Vec<_> =
+            samples.iter().map(|sample| sample.finished_ms - sample.started_ms).collect();
+        read_times.sort_unstable();
+        let rank = |percent| read_times[(read_times.len() - 1) * percent / 100];
+        println!(
+            "First terrain sample: {first_map:?}; first complete landmarks: {first_landmarks:?}"
+        );
+        println!(
+            "Minimap live terrain layer: {:?}; heading reads p50={} ms, p95={} ms, max={} ms",
+            samples[0].terrain_layer,
+            rank(50),
+            rank(95),
+            rank(100)
+        );
+        Ok(())
+    }
+
     #[test]
     fn private_owner_flag_requires_reviewed_native_getter_shape() {
         let mut code = vec![

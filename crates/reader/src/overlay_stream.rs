@@ -243,6 +243,59 @@ async fn attach_shared(hub: &Hub, budget: Arc<platform::ReadBudget>) -> Result<S
         epoch: seed.epoch,
     })
 }
+fn run_landmarks(
+    hub: Arc<Hub>,
+    stop: Arc<StopSignal>,
+    control: Arc<starrupture_observation_model::compass::Control>,
+) {
+    let budget = platform::ReadBudget::new(stop.clone());
+    smol::block_on(async {
+        let mut session: Option<Session> = None;
+        let mut due = Instant::now();
+        let mut last_error = None;
+        while !stop.is_requested() {
+            let requested = hub.requested_landmarks().filter(|_| control.enabled());
+            if session.as_ref().is_some_and(|session| !hub.current(session.epoch)) {
+                session = None;
+                due = Instant::now();
+            }
+            if let Some(epoch) = requested
+                && Instant::now() >= due
+            {
+                budget.renew(250);
+                if session.as_ref().is_none_or(|session| session.epoch != epoch) {
+                    session = attach_shared(&hub, budget.clone()).await.ok();
+                }
+                if let Some(session) = session.as_mut() {
+                    let started = Instant::now();
+                    match session.live.landmark_snapshot(&session.process, &session.base).await {
+                        Ok(snapshot) => {
+                            let elapsed = started.elapsed();
+                            if elapsed >= Duration::from_millis(50) {
+                                eprintln!(
+                                    "Minimap landmark refresh took {:.1} ms",
+                                    elapsed.as_secs_f64() * 1000.
+                                );
+                            }
+                            hub.publish_landmarks(session.epoch, snapshot);
+                            last_error = None;
+                        }
+                        Err(error) => {
+                            let reason = format!("{error:#}");
+                            if last_error.as_ref() != Some(&reason) {
+                                eprintln!("Minimap landmark observation unavailable: {reason}");
+                                last_error = Some(reason);
+                            }
+                        }
+                    }
+                }
+                due = Instant::now() + Duration::from_secs(1);
+            }
+            stop.wait_until(Instant::now() + Duration::from_millis(100));
+        }
+    });
+}
+
 struct Feature {
     wave: bool,
     role: Role,
@@ -432,10 +485,20 @@ fn run_feature(
             }
             if Instant::now() >= compass_due {
                 budget.renew(100);
-                let value = if navigation.as_ref().is_some_and(|c| c.enabled()) {
+                let value = if let Some(control) = navigation.as_ref().filter(|c| c.enabled()) {
                     if let Some(binding) = &mut compass_binding {
                         let s = session.as_mut().unwrap();
-                        match s.live.compass(&s.process, &s.base, binding).await {
+                        match s
+                            .live
+                            .compass(
+                                &s.process,
+                                &s.base,
+                                binding,
+                                control.minimap_enabled(),
+                                hub.landmarks(s.epoch).as_deref(),
+                            )
+                            .await
+                        {
                             Ok(value) if value.valid(clock_ms()) => {
                                 compass_error = None;
                                 Some(value)
@@ -472,16 +535,18 @@ fn run_feature(
                         let clock = Instant::now();
                         if let Some(menu) = s.live.menu(&s.process, &s.base).await? {
                             menu_reads += 1;
-                            if last_menu != Some(menu)
+                            let ready = s.live.gameplay_ready(&s.process, &s.base, menu).await;
+                            if last_menu != Some((menu, ready))
                                 || menu_sent.elapsed() >= Duration::from_millis(250)
                             {
                                 output.send(Payload::Menu(MenuSample {
                                     menu_open: menu,
+                                    gameplay_ready: ready,
                                     started_ms: started,
                                     finished_ms: clock_ms(),
                                     guards_validated: true,
                                 }))?;
-                                last_menu = Some(menu);
+                                last_menu = Some((menu, ready));
                                 menu_sent = Instant::now();
                             }
                         }

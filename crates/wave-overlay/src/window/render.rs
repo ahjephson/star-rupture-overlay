@@ -494,6 +494,7 @@ mod tests {
         use windows_sys::Win32::System::Threading::{
             GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources,
         };
+        let _gdi = crate::fonts::GDI_TEST_LOCK.lock().unwrap();
         let _fonts = crate::fonts::Fonts::load().unwrap();
         // SAFETY: The HWND is borrowed (or null for the screen); each acquired DC is released with
         // the same target and is not deleted as an owned compatible DC.

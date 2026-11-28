@@ -148,6 +148,15 @@ async fn sample_context(
     cache: &RuntimeCache,
     ctx: Ctx,
 ) -> Result<PlayerSample> {
+    Ok(sample_context_with_rotation(process, cache, ctx, None).await?.0)
+}
+
+async fn sample_context_with_rotation(
+    process: &platform::Process,
+    cache: &RuntimeCache,
+    ctx: Ctx,
+    yaw_offset: Option<u64>,
+) -> Result<(PlayerSample, Option<f64>)> {
     ensure!(cache.matches(&process.identity), "Stale session cache");
     ensure!(
         stamp(&ctx, cache.controller.address).await? == cache.controller,
@@ -186,6 +195,16 @@ async fn sample_context(
     );
     ctx.read_buf(root + cache.fields.relative_location, &mut bytes).await?;
     let position = decode_position(&bytes)?;
+    // The root is unattached and owned by the local character. Camera rotation can belong to the drone.
+    let heading = if let Some(offset) = yaw_offset {
+        ctx.read::<f64>(root + offset)
+            .await
+            .ok()
+            .filter(|yaw| yaw.is_finite() && yaw.abs() < 360000.)
+            .map(|yaw| (yaw + 90.).rem_euclid(360.))
+    } else {
+        None
+    };
     ensure!(
         ((first.x - position.x).powi(2)
             + (first.y - position.y).powi(2)
@@ -196,17 +215,21 @@ async fn sample_context(
     );
     ensure!(
         ctx.read::<u64>(controller + cache.fields.pawn).await? == pawn
+            && ctx.read::<u64>(root + cache.fields.attach_parent).await? == 0
             && ctx.read::<u64>(character + cache.fields.root_component).await? == root
             && stamp(&ctx, character).await? == char_stamp
             && stamp(&ctx, root).await? == root_stamp,
         "References changed during sample"
     );
     process.ensure_alive()?;
-    Ok(PlayerSample {
-        position,
-        observed_at_ms: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
-        reader_is_elevated: platform::is_elevated()?,
-    })
+    Ok((
+        PlayerSample {
+            position,
+            observed_at_ms: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
+            reader_is_elevated: platform::is_elevated()?,
+        },
+        heading,
+    ))
 }
 /// Capture bounded native wave-layout evidence without invoking game code.
 pub fn self_test_wave_layout(directory: &std::path::Path) -> Result<()> {

@@ -35,6 +35,7 @@ pub struct Context {
     pub preferences_path: PathBuf,
     pub config: Option<PathBuf>,
     pub diagnostic: bool,
+    pub minimap_status: Rc<RefCell<String>>,
     pub recipe_status: Rc<RefCell<String>>,
 }
 impl Context {
@@ -45,6 +46,7 @@ impl Context {
             preferences_path: path,
             config: None,
             diagnostic: true,
+            minimap_status: Rc::new(RefCell::new(String::new())),
             recipe_status: Rc::new(RefCell::new(String::new())),
         }
     }
@@ -154,6 +156,13 @@ impl Dialogs {
         }
         Ok(())
     }
+    pub fn minimap_status_changed(&self) {
+        for dialog in &self.windows {
+            if dialog.0.kind == SETTINGS {
+                text(dialog.0.window.get(), 213, &dialog.0.context.minimap_status.borrow());
+            }
+        }
+    }
     pub fn prune(&mut self) {
         self.windows.retain(|dialog| !dialog.0.window.get().is_null());
     }
@@ -211,11 +220,11 @@ fn settings_message(state: &State, value: &str) {
     text(state.window.get(), 114, value);
     settings_tab(state);
 }
-fn distance_value(window: HWND, id: i32) -> u16 {
+fn number_value(window: HWND, id: i32) -> Option<u16> {
     let mut value = [0u16; 16];
     // SAFETY: The owned edit control writes at most the declared UTF-16 buffer length.
     let count = unsafe { GetDlgItemTextW(window, id, value.as_mut_ptr(), value.len() as i32) };
-    String::from_utf16_lossy(&value[..count as usize]).parse().unwrap_or(0)
+    String::from_utf16_lossy(&value[..count as usize]).parse().ok()
 }
 fn checked(window: HWND, id: i32) -> bool {
     // SAFETY: The owned checkbox is queried synchronously with scalar parameters.
@@ -267,9 +276,30 @@ fn selected(state: &State) -> Preferences {
             wait_for_map: unsafe {
                 SendDlgItemMessageW(state.window.get(), 193, CB_GETCURSEL, 0, 0)
             } == 1,
+            minimap_view: None,
             arrival_enabled: checked(state.window.get(), 181),
-            arrival_metres: distance_value(state.window.get(), 183),
-            departure_metres: distance_value(state.window.get(), 185),
+            arrival_metres: number_value(state.window.get(), 183).unwrap_or(0),
+            departure_metres: number_value(state.window.get(), 185).unwrap_or(0),
+        },
+        minimap: preferences::MinimapSettings {
+            enabled: checked(state.window.get(), 205),
+            // SAFETY: These scalar selection queries target the owned Minimap dropdowns.
+            view: if unsafe { SendDlgItemMessageW(state.window.get(), 204, CB_GETCURSEL, 0, 0) }
+                == 1
+            {
+                preferences::MinimapView::HeadingUp
+            } else {
+                preferences::MinimapView::NorthUp
+            },
+            // SAFETY: The size dropdown belongs to this live dialog.
+            size: match unsafe { SendDlgItemMessageW(state.window.get(), 207, CB_GETCURSEL, 0, 0) }
+            {
+                0 => preferences::MinimapSize::Small,
+                2 => preferences::MinimapSize::Large,
+                _ => preferences::MinimapSize::Medium,
+            },
+            transparency: number_value(state.window.get(), 215).unwrap_or(u16::MAX),
+            landmarks: [209, 210, 211, 212].map(|id| checked(state.window.get(), id)),
         },
         // SAFETY: These synchronous messages target owned UI controls/windows; scalar parameters or
         // initialized text/message buffers remain live until the call returns, with no retained
@@ -444,8 +474,9 @@ fn settings_init(state: &State) {
     unsafe {
         EnableThemeDialogTexture(window, ETDT_ENABLE | ETDT_USETABTEXTURE);
     }
-    for (index, label) in
-        ["General", "Wave timer", "Compass", "Recipe tracker", "Codex"].iter().enumerate()
+    for (index, label) in ["General", "Wave timer", "Compass", "Recipe tracker", "Codex", "Minimap"]
+        .into_iter()
+        .enumerate()
     {
         let mut label = desktop::wide(label);
         let item = TCITEMW {
@@ -532,6 +563,47 @@ fn settings_init(state: &State) {
             );
         }
         SendDlgItemMessageW(window, 193, CB_SETCURSEL, usize::from(values.compass.wait_for_map), 0);
+        for label in ["North up", "Heading up"] {
+            SendDlgItemMessageW(
+                window,
+                204,
+                CB_ADDSTRING,
+                0,
+                desktop::wide(label).as_ptr() as isize,
+            );
+        }
+        SendDlgItemMessageW(
+            window,
+            204,
+            CB_SETCURSEL,
+            usize::from(values.minimap.view == preferences::MinimapView::HeadingUp),
+            0,
+        );
+        for label in ["Small", "Medium", "Large"] {
+            SendDlgItemMessageW(
+                window,
+                207,
+                CB_ADDSTRING,
+                0,
+                desktop::wide(label).as_ptr() as isize,
+            );
+        }
+        SendDlgItemMessageW(
+            window,
+            207,
+            CB_SETCURSEL,
+            match values.minimap.size {
+                preferences::MinimapSize::Small => 0,
+                preferences::MinimapSize::Medium => 1,
+                preferences::MinimapSize::Large => 2,
+            },
+            0,
+        );
+        SendDlgItemMessageW(window, 205, BM_SETCHECK, usize::from(values.minimap.enabled), 0);
+        SendDlgItemMessageW(window, 215, EM_SETLIMITTEXT, 3, 0);
+        for (id, enabled) in [209, 210, 211, 212].into_iter().zip(values.minimap.landmarks) {
+            SendDlgItemMessageW(window, id, BM_SETCHECK, usize::from(enabled), 0);
+        }
         SendDlgItemMessageW(window, 180, BM_SETCHECK, usize::from(values.wave_enabled), 0);
         SendDlgItemMessageW(window, 191, BM_SETCHECK, usize::from(values.startup_notification), 0);
         SendDlgItemMessageW(window, 187, BM_SETCHECK, usize::from(values.codex_enabled), 0);
@@ -545,6 +617,7 @@ fn settings_init(state: &State) {
         SendDlgItemMessageW(window, 183, EM_SETLIMITTEXT, 4, 0);
         SendDlgItemMessageW(window, 185, EM_SETLIMITTEXT, 4, 0);
     }
+    text(window, 215, &values.minimap.transparency.to_string());
     text(window, 183, &values.compass.arrival_metres.to_string());
     text(window, 185, &values.compass.departure_metres.to_string());
     let recipe = values.recipe_tracker;
@@ -696,6 +769,7 @@ fn settings_tab(state: &State) {
         vec![174, 192, 193, 175, 181, 182, 183, 184, 185, 186],
         std::iter::once(150).chain(RECIPE_FIELDS).collect(),
         vec![187, 188, 189, 190],
+        vec![203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215],
     ];
     for (index, ids) in groups.into_iter().enumerate() {
         for id in ids {
@@ -723,6 +797,7 @@ fn settings_tab(state: &State) {
             }
         }
     }
+    text(window, 213, &state.context.minimap_status.borrow());
     let recipe = tab == 3;
     let has_status = !state.context.recipe_status.borrow().is_empty();
     let base_height = match tab {
@@ -730,6 +805,7 @@ fn settings_tab(state: &State) {
         1 => 237,
         2 => 230,
         4 => 162,
+        5 => 224,
         _ if has_status => 264,
         _ => 232,
     };
@@ -839,6 +915,7 @@ fn save_settings(state: &State) -> Result<()> {
     );
     preferences.recipe_tracker.validate()?;
     preferences.compass.validate()?;
+    preferences.minimap.validate()?;
     let desired = checked_startup(state);
     let previous = if state.context.diagnostic {
         None
@@ -1215,7 +1292,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 (
                     SETTINGS,
                     110 | 111 | 150 | 151 | 152 | 153 | 156 | 157 | 174 | 180 | 181 | 183 | 185
-                    | 187 | 189 | 191 | 193,
+                    | 187 | 189 | 191 | 193 | 204 | 205 | 207 | 209 | 210 | 211 | 212 | 215,
                 ) if notification == BN_CLICKED
                     || notification == CBN_SELCHANGE
                     || notification == EN_CHANGE =>
