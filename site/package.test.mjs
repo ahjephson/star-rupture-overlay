@@ -47,29 +47,29 @@ test('display screenshots stay within the image budget and full-size originals r
 });
 
 test('recipe demo uses on-demand playback and a fast-start MP4 within the video budget', async () => {
-  const home = await readFile(new URL('website/index.html', import.meta.url), 'utf8');
-  const player = home.match(/<video\b[\s\S]*?<\/video>/)[0];
+  const guide = await readFile(new URL('website/guides/features.html', import.meta.url), 'utf8');
+  const player = guide.match(/<video\b[\s\S]*?<\/video>/)[0];
   assert.match(player, /\bcontrols\b/);
   assert.match(player, /\bplaysinline\b/);
   assert.match(player, /preload="none"/);
   assert.doesNotMatch(player, /autoplay/);
-  assert.match(player, /poster="assets\/video\/recipe-tracking-poster.webp"/);
-  assert.match(player, /src="assets\/video\/recipe-tracking-demo.mp4" type="video\/mp4"/);
+  assert.match(player, /poster="\.\.\/assets\/video\/recipe-tracking-poster.webp"/);
+  assert.match(player, /src="\.\.\/assets\/video\/recipe-tracking-demo.mp4" type="video\/mp4"/);
   const video = await readFile(new URL('website/assets/video/recipe-tracking-demo.mp4', import.meta.url));
   assert.ok(video.length < 8_000_000, 'Keep the short demo below 8 MB');
   assert.ok(video.indexOf(Buffer.from('moov')) < video.indexOf(Buffer.from('mdat')), 'Metadata precedes media for progressive playback');
 });
 
 test('Personal Marker demo has an accessible on-demand player and a fast-start MP4', async () => {
-  const home = await readFile(new URL('website/index.html', import.meta.url), 'utf8');
-  const players = [...home.matchAll(/<video\b[\s\S]*?<\/video>/g)].map(match => match[0]);
+  const guide = await readFile(new URL('website/guides/features.html', import.meta.url), 'utf8');
+  const players = [...guide.matchAll(/<video\b[\s\S]*?<\/video>/g)].map(match => match[0]);
   assert.equal(players.length, 2);
   const player = players.find(value => value.includes('personal-marker-demo.mp4'));
   assert.match(player, /\bcontrols\b/);
   assert.match(player, /\bplaysinline\b/);
   assert.match(player, /preload="none"/);
   assert.doesNotMatch(player, /autoplay/);
-  assert.match(player, /poster="assets\/video\/personal-marker-poster.webp"/);
+  assert.match(player, /poster="\.\.\/assets\/video\/personal-marker-poster.webp"/);
   assert.match(player, /aria-describedby="marker-demo-caption"/);
   const video = await readFile(new URL('website/assets/video/personal-marker-demo.mp4', import.meta.url));
   assert.ok(video.length < 10_000_000, 'Keep the marker demo below 10 MB');

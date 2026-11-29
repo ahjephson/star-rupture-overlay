@@ -38,12 +38,23 @@ for (const path of ['index.html', ...pages.map(page => `guides/${page.slug}.html
   }
 }
 const home = await readFile(new URL('index.html', root), 'utf8');
-assert.match(home, /Update 2:<\/strong> one pinned recipe, controlled by keyboard shortcut/);
-assert.match(home, /Update 3:<\/strong> up to three pins/);
+const groupIds = ['wave', 'gameplay-info', 'navigation'];
+assert.deepEqual([...home.matchAll(/class="feature-group" href="#([^"]+)"/g)].map(match => match[1]), groupIds);
+assert.deepEqual([...home.matchAll(/class="wrap section feature-group-detail" id="([^"]+)"/g)].map(match => match[1]), groupIds);
+assert.ok(home.indexOf('id="features"') < home.indexOf('id="get-started"'));
+assert.ok(home.indexOf('id="get-started"') < home.indexOf('id="wave"'));
+assert.ok(home.indexOf('id="rail-tooltip"') < home.indexOf('id="navigation"'));
+assert.ok(home.indexOf('id="minimap"') > home.indexOf('id="navigation"'));
+assert.match(home, /Pin up to three sets of requirements to your HUD from the Codex and Recipe Station/);
 const publicSite = 'https://ahjephson.dev/star-rupture-overlay/';
 const latestNotes = publicSite + 'releases/latest';
-assert.ok(home.includes('href="' + publicSite + 'downloads/starrupture-overlay-v1.0.0-windows-x64.zip">Download for Update 2'));
-assert.ok(home.includes('href="https://github.com/ahjephson/star-rupture-overlay/releases/tag/v1.0.0">See what’s changed in 1.0.0'));
+const downloads = await readFile(new URL('guides/downloads.html', root), 'utf8');
+assert.ok(home.includes('href="guides/downloads.html#update-2"'));
+assert.doesNotMatch(home, /starrupture-overlay-v1\.0\.0-windows-x64\.zip/);
+assert.ok(downloads.includes('href="' + publicSite + 'downloads/starrupture-overlay-v1.0.0-windows-x64.zip">Download for Update 2'));
+assert.ok(downloads.includes('href="https://github.com/ahjephson/star-rupture-overlay/releases/tag/v1.0.0">See what’s changed in 1.0.0'));
+assert.ok(downloads.includes('href="' + publicSite + 'downloads/latest.zip">Download for Update 3'));
+assert.ok(downloads.includes('href="https://github.com/ahjephson/star-rupture-overlay/releases">Browse the full release history'));
 assert.ok(home.includes('href="' + publicSite + 'downloads/latest.zip">Download for Update 3'));
 assert.ok(home.includes('href="' + latestNotes + '">See what’s changed ↗'));
 const install = await readFile(new URL('guides/install.html', root), 'utf8');
@@ -58,14 +69,14 @@ for (const [, tab] of codexTabs) {
   assert.ok(home.includes(`id="codex-slide-${tab}"`));
   assert.ok(home.includes(`src="assets/codex/${tab}.webp"`));
 }
-assert.match(home, /restores your recipe pins after restarts/);
+assert.match(home, /restores your pins after restarts/);
 assert.match(home, /Compass close-up with a Personal Marker flag and a distance of 41 metres/);
 assert.match(home, /Separate close-up of the cyan ARRIVED cue/);
-assert.match(home, /CURRENT \/ FACTORY BACKGROUND/);
-assert.match(home, /ALTERNATIVE \/ CLEAR BACKGROUND/);
+assert.match(home, /src="assets\/compass-factory.png"/);
+assert.match(home, /src="assets\/v1-3-0\/minimap-zipline.png"/);
 assert.match(home, /src="assets\/compass-clear.png"/);
 assert.equal((home.match(/class="timer-stage"/g) || []).length, 6, 'Show all six captured timer stages');
 for (const stage of ['STABLE','PRE-WAVE','APPROACHING','INCINERATING','COOLING','GROWBACK']) {
   assert.ok(home.includes(`alt="${stage} timer stage,`), `Missing actual timer capture: ${stage}`);
 }
-console.log(`Checked 5 pages and ${links} local links/assets: headings, IDs, anchors, noindex, version distinctions and Codex carousel passed.`);
+console.log(`Checked ${pages.length + 1} pages and ${links} local links/assets: headings, IDs, anchors, noindex, version distinctions and Codex carousel passed.`);
