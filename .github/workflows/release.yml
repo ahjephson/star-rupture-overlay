@@ -55,6 +55,9 @@ jobs:
       - name: Build and test release archive
         env:
           OVERLAY_RELEASE_TAG: ${{ inputs.tag }}
+          # Older protected tags create an annotated fixture without a local Git identity.
+          GIT_COMMITTER_NAME: Release policy fixture
+          GIT_COMMITTER_EMAIL: release-fixture@example.invalid
         run: |
           $buildLabel = if ($env:OVERLAY_RELEASE_TAG -match '-update3\.') { 'Pre-release build' } else { 'Release build' }
           ./scripts/Build.ps1 -OutputDirectory local/release-build
