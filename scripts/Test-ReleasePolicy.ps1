@@ -38,7 +38,8 @@ try{
     & git branch -M main
     & git update-ref refs/remotes/origin/main HEAD
     & git update-ref refs/remotes/origin/update3 HEAD
-    & git -c tag.gpgsign=false tag -a v1.0.0 -m 'Stable fixture'
+    & git -c tag.gpgsign=false -c user.name='Release policy fixture' -c user.email='release-fixture@example.invalid' tag -a v1.0.0 -m 'Stable fixture'
+    if ($LASTEXITCODE -ne 0) { throw 'Fixture tag failed.' }
     & git -c tag.gpgsign=false tag v1.1.0-update3.1
     $stable=Confirm-ReleaseTag -Tag v1.0.0 -Branch main -Version 1.0.0
     $preview=Confirm-ReleaseTag -Tag v1.1.0-update3.1 -Branch update3 -Version 1.1.0-update3.1
