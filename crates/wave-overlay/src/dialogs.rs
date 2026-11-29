@@ -1022,7 +1022,7 @@ fn refresh_about(state: &State) {
 fn support_details(connection: &Connection) -> String {
     format!(
         "StarRupture Overlay {}\r\nSource revision: {}\r\nConnection: {}\r\nSupported game: {} - {}\r\nWindows x64",
-        env!("CARGO_PKG_VERSION"),
+        env!("OVERLAY_APP_VERSION"),
         env!("OVERLAY_REVISION"),
         connection.label(),
         SUPPORTED_GAME,
@@ -1177,7 +1177,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     120,
                     concat!(
                         "Version ",
-                        env!("CARGO_PKG_VERSION"),
+                        env!("OVERLAY_APP_VERSION"),
                         " · ",
                         env!("OVERLAY_BUILD_LABEL")
                     ),

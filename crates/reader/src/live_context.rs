@@ -19,6 +19,9 @@ use std::{
 };
 mod runtime;
 use runtime::RuntimeBindings;
+const BINDINGS_VERSION: u32 = 7;
+const LOADING_MANAGER_CLASS: &str = "/Script/CommonLoadingScreen.LoadingScreenManager";
+const LOADING_OWNER_FIELD: (&str, &str, usize) = ("Engine.World", "OwningGameInstance", 8);
 const FIELDS: &[(&str, &str, usize)] = &[
     ("Engine.Level", "OwningWorld", 8),
     ("Engine.Level", "WorldSettings", 8),
@@ -62,6 +65,7 @@ pub(crate) struct Bindings {
     wave_subsystem: Option<ObjectStamp>,
     radiation_subsystem: Option<ObjectStamp>,
     zipline_subsystem: Option<ObjectStamp>,
+    loading_manager: Option<ObjectStamp>,
     core_positions: Option<CorePositions>,
     offsets: BTreeMap<String, u64>,
     masks: BTreeMap<String, u8>,
@@ -82,7 +86,10 @@ impl Bindings {
         self.offsets.get(&property_key(c, f)).copied().context("Missing live field")
     }
     fn validate(&self, id: &Identity) -> Result<()> {
-        ensure!(self.version == 6 && self.identity == *id, "Stale live-context cache");
+        ensure!(
+            self.version == BINDINGS_VERSION && self.identity == *id,
+            "Stale live-context cache"
+        );
         self.validate_fields(FIELDS)?;
         for g in GETTERS {
             ensure!(
@@ -129,7 +136,7 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
     let count = array.num_elements().await?;
     let started = std::time::Instant::now();
     ensure!((1..=2_000_000).contains(&count), "Invalid registry size");
-    let fields = || FIELDS.iter().chain(WAVE_FIELDS);
+    let fields = || FIELDS.iter().chain(WAVE_FIELDS).chain(std::iter::once(&LOADING_OWNER_FIELD));
     let wanted: HashSet<&str> = fields()
         .map(|(c, _, _)| c.rsplit('.').next().unwrap())
         .chain(GETTERS.iter().copied())
@@ -140,6 +147,7 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
     let mut getters = BTreeMap::new();
     let mut subsystems = vec![];
     let mut core_objects = Vec::new();
+    let mut loading_managers = Vec::new();
     let core_build = process.identity.executable_sha256 == resident::LANDMARK_BUILD;
     for index in 0..count as usize {
         let Some(obj) = array.read_item_ptr(index).await? else {
@@ -149,6 +157,13 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
             continue;
         }
         let name = obj.name_private().read().await?;
+        if core_build
+            && name.starts_with("LoadingScreenManager_")
+            && obj.object_flags().read().await?.bits() & (0x10 | 0x20 | 0x8000 | 0x10000) == 0
+        {
+            loading_managers.push(obj.address());
+            continue;
+        }
         if core_build
             && (name == "TransformFragment"
                 || name.starts_with("MassEntitySubsystem_")
@@ -230,13 +245,14 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
         }
     }
     let mut b = Bindings {
-        version: 6,
+        version: BINDINGS_VERSION,
         identity: process.identity.clone(),
         world: base.controller.clone(),
         timer_subsystem: None,
         wave_subsystem: None,
         radiation_subsystem: None,
         zipline_subsystem: None,
+        loading_manager: None,
         core_positions: None,
         offsets,
         masks,
@@ -245,6 +261,21 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
     b.validate(&process.identity)?;
     let (world, _) = world(&ctx, base, &RuntimeBindings::new(&b)?).await?;
     b.world = stamp(&ctx, world).await?;
+    if let Ok(offset) = b.offset(LOADING_OWNER_FIELD.0, LOADING_OWNER_FIELD.1) {
+        let game = ctx.read::<u64>(world + offset).await?;
+        let mut owned = Vec::new();
+        for address in loading_managers {
+            if ctx.read::<u64>(address + 32).await? == game {
+                let candidate = stamp(&ctx, address).await?;
+                if path(&ctx, candidate.class).await? == LOADING_MANAGER_CLASS {
+                    owned.push(candidate);
+                }
+            }
+        }
+        if owned.len() == 1 {
+            b.loading_manager = owned.pop();
+        }
+    }
     let mut selected = vec![];
     let mut ziplines = vec![];
     for address in subsystems {

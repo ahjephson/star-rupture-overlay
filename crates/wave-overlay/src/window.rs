@@ -250,6 +250,10 @@ unsafe fn tick(window: HWND) {
     // identity themselves, and neither dereference Rust memory nor transfer ownership.
     let visible =
         gameplay_ready && !a.hidden && !a.game.is_null() && unsafe { IsIconic(a.game) } == 0;
+    if !gameplay_ready {
+        a.codex.close();
+        a.compass.hide();
+    }
     a.recipe.tick(
         window,
         a.game,
@@ -1497,9 +1501,11 @@ fn reader(
             let mut r = shared.lock().unwrap_or_else(|e| e.into_inner());
             match event {
                 Update::Compass(value) => {
-                    r.minimap_sample =
-                        minimap_sample_after_read(r.minimap_sample.take(), value.as_ref());
-                    r.compass = value;
+                    if r.gameplay_ready {
+                        r.minimap_sample =
+                            minimap_sample_after_read(r.minimap_sample.take(), value.as_ref());
+                        r.compass = value;
+                    }
                 }
                 Update::Status(status) => r.connection.update(status),
                 Update::Reset(pid) => {
@@ -1514,7 +1520,10 @@ fn reader(
                 }
                 Update::Menu(menu, at, ready) => {
                     r.gameplay_ready = ready;
-                    if menu {
+                    if !ready {
+                        r.compass = None;
+                    }
+                    if menu || !ready {
                         r.minimap_sample = None;
                     }
                     r.menu = Some((menu, at));

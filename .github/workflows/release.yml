@@ -48,16 +48,8 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal --component clippy --component rustfmt
           if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed.' }
           ./scripts/Install-QualityTools.ps1
-      - name: Verify version and release inputs
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          RELEASE_BRANCH: ${{ github.ref_name }}
+      - name: Verify release inputs
         run: |
-          . ./scripts/Release-Policy.ps1
-          $metadata = cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw 'Metadata failed.' }
-          $version = ($metadata.packages | Where-Object name -eq 'starrupture-overlay').version
-          $null = Confirm-ReleaseTag -Tag $env:RELEASE_TAG -Branch $env:RELEASE_BRANCH -Version $version
           ./scripts/Test-PublicContent.ps1
           ./scripts/Test-Dependencies.ps1
       - name: Build and test release archive
@@ -66,6 +58,8 @@ jobs:
         run: |
           $buildLabel = if ($env:OVERLAY_RELEASE_TAG -match '-update3\.') { 'Pre-release build' } else { 'Release build' }
           ./scripts/Build.ps1 -OutputDirectory local/release-build
+          $manifest = Get-Content local/release-build/manifest.json -Raw | ConvertFrom-Json
+          if ("v$($manifest.version)" -cne $env:OVERLAY_RELEASE_TAG) { throw 'Tag and app version differ.' }
           ./scripts/Package-Release.ps1 -BuildDirectory local/release-build -OutputDirectory local/release-package
           $archive = Get-ChildItem local/release-package/*.zip
           ./scripts/Test-Release.ps1 -ArchivePath $archive.FullName -ExpectedBuildLabel $buildLabel

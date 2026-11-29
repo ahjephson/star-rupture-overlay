@@ -6,7 +6,7 @@ Routine Windows CI checks development builds. Run **Windows package verification
 
 ## Candidate checks
 
-1. Update CHANGELOG.md and the workspace version shared by all application crates. Preserve the observation schema and contract identifiers unless the observation format changes deliberately.
+1. Update CHANGELOG.md and choose the release version. The reviewed Git tag supplies the app version for the draft build. Preserve the observation schema and contract identifiers unless the observation format changes deliberately.
 2. Use a clean checkout with the pinned Rust toolchain. Run Install-QualityTools.ps1, Test-Dependencies.ps1 and Test-PublicContent.ps1.
 3. Run Build.ps1 into a new output folder. This checks formatting, Clippy with warnings denied, all first-party tests and vendor hashes before the release build.
 4. Run Package-Release.ps1 and Test-Release.ps1. Verify the executable, eight native stage renders (including both FADEOUT display substages and unknown timing), native icon extraction/loading/window assignment, dialog defaults/Save/Cancel/error handling, licence inventory, extraction guards and install/upgrade/rollback regressions.
@@ -38,7 +38,7 @@ After reviewing and committing the candidate, create an annotated version tag on
 | Stable | main | vMAJOR.MINOR.PATCH |
 | Update 3 preview | update3 | vMAJOR.MINOR.PATCH-update3.N |
 
-Manually dispatch **Prepare draft release** from the appropriate branch with the existing tag and the release checks confirmation. The workflow rejects missing tags, tags outside that branch's history and mismatched app versions. It builds and tests the tagged source and creates an **unpublished draft**. Update 3 drafts are marked **Pre-release** and cannot replace the latest stable release. The branch and tag rules are covered by the offline Test-ReleasePolicy.ps1 check.
+Manually dispatch **Prepare draft release** from the appropriate branch with the existing tag and the release checks confirmation. The workflow rejects missing tags, tags outside that branch's history and packages whose app version differs from the selected tag. It builds and tests the tagged source and creates an **unpublished draft**. Update 3 drafts are marked **Pre-release** and cannot replace the latest stable release. The branch and tag rules are covered by the offline Test-ReleasePolicy.ps1 check.
 
 Repeated creation fails when a release already exists. The ordinary CI workflow has read-only repository permissions; only the final draft job gets contents:write.
 

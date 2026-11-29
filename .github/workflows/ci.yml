@@ -23,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Install pinned Rust components
         run: |
@@ -65,6 +66,8 @@ jobs:
         run: |
           . ./scripts/Common.ps1
           Initialize-Toolchain
+          . ./scripts/Version.ps1
+          $env:OVERLAY_APP_VERSION = Get-OverlayVersion
           Invoke-Cargo @('build', '--workspace', '--locked')
       - name: Save Cargo and development build cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'

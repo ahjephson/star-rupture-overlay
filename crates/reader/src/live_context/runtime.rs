@@ -158,7 +158,10 @@ impl RuntimeBindings {
         Ok(())
     }
     pub fn validate(&self, identity: &Identity) -> Result<()> {
-        ensure!(self.version == 6 && self.identity == *identity, "Stale live-context cache");
+        ensure!(
+            self.version == super::BINDINGS_VERSION && self.identity == *identity,
+            "Stale live-context cache"
+        );
         ensure!(
             [
                 self.fields.owning_world,
@@ -212,7 +215,7 @@ impl RuntimeBindings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live_context::{FIELDS, GETTERS, WAVE_FIELDS, property_key};
+    use crate::live_context::{BINDINGS_VERSION, FIELDS, GETTERS, WAVE_FIELDS, property_key};
     fn record() -> Bindings {
         let identity = Identity {
             pid: 123,
@@ -227,13 +230,14 @@ mod tests {
             name: "Synthetic object".into(),
         };
         Bindings {
-            version: 6,
+            version: BINDINGS_VERSION,
             identity,
             world: stamp.clone(),
             timer_subsystem: Some(stamp.clone()),
             wave_subsystem: Some(stamp),
             radiation_subsystem: None,
             zipline_subsystem: None,
+            loading_manager: None,
             core_positions: None,
             offsets: FIELDS
                 .iter()

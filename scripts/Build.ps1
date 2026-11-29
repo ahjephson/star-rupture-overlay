@@ -1,5 +1,11 @@
-param([string]$ToolchainDirectory, [switch]$Offline, [string]$OutputDirectory = 'dist')
+param(
+    [string]$ToolchainDirectory,
+    [switch]$Offline,
+    [string]$OutputDirectory = 'dist',
+    [ValidateSet('Minor', 'Patch', 'Major')][string]$VersionIncrement = 'Minor'
+)
 . (Join-Path $PSScriptRoot 'Common.ps1')
+. (Join-Path $PSScriptRoot 'Version.ps1')
 Initialize-Toolchain $ToolchainDirectory
 $output = Get-ProjectOutputPath $OutputDirectory
 # Do not overwrite the running installation or mingle releases with old/generated data.
@@ -7,7 +13,13 @@ if ((Test-Path -LiteralPath $output) -and @(Get-ChildItem -LiteralPath $output -
     throw 'Build output must be empty. Choose a new OutputDirectory; deploy separately.'
 }
 Push-Location $script:ProjectRoot
+$previousVersion = $env:OVERLAY_APP_VERSION
 try {
+    $revision = git rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'A Git checkout is required for release provenance.' }
+    $version = Get-OverlayVersion -VersionIncrement $VersionIncrement -ReleaseTag $env:OVERLAY_RELEASE_TAG
+    $env:OVERLAY_APP_VERSION = $version
+    Write-Output "Building overlay $version from $revision."
     & (Join-Path $PSScriptRoot 'Test.ps1') -Offline:$Offline
     $locked = @('--locked'); if ($Offline) { $locked += '--offline' }
     Invoke-Cargo (@('build', '--release', '--target', 'x86_64-pc-windows-msvc', '-p', 'starrupture-overlay') + $locked)
@@ -20,11 +32,8 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $script:ProjectRoot 'docs/PORTABLE-README.md') -Destination (Join-Path $output 'README.md')
     & (Join-Path $PSScriptRoot 'Export-Notices.ps1') -OutputDirectory $output -Offline:$Offline
-    $metadata = (& cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json)
-    if ($LASTEXITCODE -ne 0) { throw 'Could not read version metadata.' }
-    $version = ($metadata.packages | Where-Object name -eq 'starrupture-overlay').version
-    $revision = & git rev-parse HEAD
-    if ($LASTEXITCODE -ne 0) { throw 'A Git checkout is required for release provenance.' }
+    $builtRevision = git rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $builtRevision -ne $revision) { throw 'The source commit changed during the build.' }
     $dirty = [bool](& git status --porcelain)
     $manifest = [ordered]@{
         schemaVersion = 1; version = $version; executable = 'starrupture-overlay.exe'; revision = $revision; uncommittedChanges = $dirty
@@ -32,4 +41,7 @@ try {
     }
     Write-JsonFile $manifest (Join-Path $output 'manifest.json')
     Write-Output "Candidate built at $output. The running overlay was not replaced."
-} finally { Pop-Location }
+} finally {
+    $env:OVERLAY_APP_VERSION = $previousVersion
+    Pop-Location
+}

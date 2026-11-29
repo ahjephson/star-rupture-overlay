@@ -35,11 +35,15 @@ fn resource_compiler() -> PathBuf {
 }
 
 fn main() {
-    let version = env::var("CARGO_PKG_VERSION").expect("Cargo package version");
+    let version = env!("CARGO_PKG_VERSION");
+    let version = env::var("OVERLAY_APP_VERSION").unwrap_or_else(|_| version.to_owned());
+    println!("cargo:rerun-if-env-changed=OVERLAY_APP_VERSION");
+    assert!(version.bytes().all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c)));
+    println!("cargo:rustc-env=OVERLAY_APP_VERSION={version}");
     println!("cargo:rerun-if-env-changed=OVERLAY_RELEASE_TAG");
     let label = match env::var("OVERLAY_RELEASE_TAG") {
         Ok(tag) => {
-            assert_eq!(tag, format!("v{version}"), "Release tag and Cargo package version differ");
+            assert_eq!(tag, format!("v{version}"), "Release tag and overlay version differ");
             if version.split('+').next().is_some_and(|value| value.contains('-')) {
                 "Pre-release build"
             } else {
@@ -91,13 +95,15 @@ fn main() {
     );
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
     let output_directory = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
-    assert!(version.bytes().all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c)));
-    let components = ["MAJOR", "MINOR", "PATCH"].map(|part| {
-        env::var(format!("CARGO_PKG_VERSION_{part}"))
-            .expect("Cargo version component")
-            .parse::<u16>()
+
+    let mut parts = version.split(['-', '+']).next().expect("Version core").split('.');
+    let components = [(); 3].map(|()| {
+        parts
+            .next()
+            .and_then(|part| part.parse::<u16>().ok())
             .expect("Windows version components must fit in 16 bits")
     });
+    assert!(parts.next().is_none(), "Expected three Windows version components");
     std::fs::write(
         output_directory.join("overlay-version.h"),
         format!(

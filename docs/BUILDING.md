@@ -18,6 +18,8 @@ Use Windows with the Rust toolchain pinned in [rust-toolchain.toml](../rust-tool
 
 Build.ps1 checks formatting, strict Clippy, workspace tests and vendor hashes. It requires a fresh output directory and leaves the running app unchanged. Use `-Offline` with cached dependencies, or `-ToolchainDirectory PATH` for the pinned local toolchain. Packaging requires a clean checkout by default; `-AllowUncommitted` marks development archives. [Release preparation](RELEASING.md) and [deployment](DEPLOYMENT.md) describe the separate packaging and activation steps.
 
+Build.ps1 uses the highest stable tag reachable from the checkout. A commit at that tag uses its version. Later commits use the next minor with a commit-count suffix, such as `1.3.0-dev.16`. Use `-VersionIncrement Patch` or `-VersionIncrement Major` to test a different release increment. Fetch tags and use a full Git checkout to match CI. Direct Cargo invocations use the Cargo package version as a fallback.
+
 Recipe setup uses built-in Rust code to prepare assets offline from the supported installed game. A loaded world supplies the native type schema; the app discovers the archives and maintains its local asset cache. The recipe diagnostics below cover finite setup, cancellation, rendering and live reader checks. All generated data belongs in ignored local storage.
 
 ## Rust conventions

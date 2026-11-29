@@ -1,5 +1,8 @@
 //! Persistent read-only context with live allocation and ownership guards.
-use super::{Bindings, RuntimeBindings, discover, finite, read_context, world, write_bindings};
+use super::{
+    Bindings, LOADING_MANAGER_CLASS, LOADING_OWNER_FIELD, RuntimeBindings, discover, finite,
+    read_context, world, write_bindings,
+};
 use crate::{ObjectStamp, RuntimeCache, platform, stamp};
 use anyhow::{Context, Result, ensure};
 use jmap_dumper::{
@@ -50,7 +53,16 @@ struct GameplayReadiness {
 }
 
 impl GameplayReadiness {
-    fn observe(&mut self, camera: Option<[StrongStamp; 2]>, simulation: f64) -> bool {
+    fn observe(
+        &mut self,
+        camera: Option<[StrongStamp; 2]>,
+        simulation: f64,
+        loading: bool,
+    ) -> bool {
+        if loading {
+            self.since = None;
+            return false;
+        }
         if self.ready {
             return true;
         }
@@ -66,6 +78,59 @@ impl GameplayReadiness {
         self.since = Some((camera, since));
         self.ready = simulation - since >= GAMEPLAY_SETTLE_SECONDS;
         self.ready
+    }
+}
+
+struct LoadingScreen {
+    manager: StrongStamp,
+    game_instance: u64,
+    owner_offset: u64,
+}
+
+impl LoadingScreen {
+    // On public Update 3 this byte follows the lifetime of the active loading-screen widget.
+    // The manager is 200 bytes and has this same transition during an in-world teleport.
+    const VISIBLE: u64 = 177;
+
+    async fn bind(ctx: &Ctx, record: &Bindings, world: u64) -> Result<Option<Self>> {
+        let Some(target) = record.loading_manager.as_ref() else {
+            return Ok(None);
+        };
+        let manager = strong_stamp(ctx, target.address).await?;
+        let owner_offset = record.offset(LOADING_OWNER_FIELD.0, LOADING_OWNER_FIELD.1)?;
+        let game_instance: u64 = ctx.read(world + owner_offset).await?;
+        ensure!(
+            record.identity.executable_sha256 == LANDMARK_BUILD
+                && manager.basic == *target
+                && crate::path(ctx, target.class).await? == LOADING_MANAGER_CLASS
+                && Ptr::<jmap_dumper::objects::UStruct>::new(target.class, ctx.clone())?
+                    .properties_size()
+                    .read()
+                    .await?
+                    == 200
+                && game_instance != 0
+                && ctx.read::<u64>(target.address + 32).await? == game_instance,
+            "Loading-screen manager binding changed"
+        );
+        Ok(Some(Self {
+            manager,
+            game_instance,
+            owner_offset,
+        }))
+    }
+
+    async fn visible(&self, ctx: &Ctx, world: u64) -> Result<bool> {
+        let address = self.manager.basic.address;
+        let flag: u8 = ctx.read(address + Self::VISIBLE).await?;
+        ensure!(
+            flag <= 1
+                && strong_stamp(ctx, address).await? == self.manager
+                && ctx.read::<u64>(address + 32).await? == self.game_instance
+                && ctx.read::<u64>(world + self.owner_offset).await? == self.game_instance
+                && ctx.read::<u8>(address + Self::VISIBLE).await? == flag,
+            "Loading-screen state changed during the read"
+        );
+        Ok(flag == 1)
     }
 }
 
@@ -103,6 +168,7 @@ pub(crate) struct Resident {
     last_sim: f64,
     first_person_since: Option<FirstPersonSince>,
     gameplay: GameplayReadiness,
+    loading_screen: Option<LoadingScreen>,
     landmarks: landmarks::Cache,
     locked_zipline: Option<[f64; 2]>,
     zipline_path: zipline_path::Cache,
@@ -179,6 +245,7 @@ impl Resident {
             anchors.push(strong_stamp(&ctx, address).await?);
         }
         let last_sim = finite(ctx.read::<f64>(world + b.clocks.simulation_seconds).await?)?;
+        let loading_screen = LoadingScreen::bind(&ctx, &record, world).await?;
         let mut resident = Self {
             bindings: b,
             record,
@@ -193,6 +260,7 @@ impl Resident {
             last_sim,
             first_person_since: None,
             gameplay: GameplayReadiness::default(),
+            loading_screen,
             landmarks: landmarks::Cache::default(),
             locked_zipline: None,
             zipline_path: Default::default(),
@@ -252,8 +320,12 @@ impl Resident {
         base: &RuntimeCache,
         menu: bool,
     ) -> bool {
-        if self.gameplay.ready {
-            return true;
+        let loading = match &self.loading_screen {
+            Some(screen) => screen.visible(&self.ctx, self.world_address()).await.unwrap_or(true),
+            None => false,
+        };
+        if loading || self.gameplay.ready {
+            return self.gameplay.observe(None, self.last_sim, loading);
         }
         let camera = if !menu {
             async {
@@ -276,7 +348,7 @@ impl Resident {
         } else {
             None
         };
-        self.gameplay.observe(camera, self.last_sim)
+        self.gameplay.observe(camera, self.last_sim, false)
     }
 
     pub(crate) async fn compass(
@@ -592,13 +664,17 @@ mod heading_tests {
         let (proof, ready) = first_person_frame(None, Some(camera(1)), 10.);
         assert!(!ready);
         let mut startup = GameplayReadiness::default();
-        assert!(!startup.observe(Some(camera(1)), 10.));
-        assert!(!startup.observe(Some(camera(1)), 10.9));
-        assert!(!startup.observe(Some(camera(2)), 11.));
-        assert!(!startup.observe(None, 11.8));
-        assert!(!startup.observe(Some(camera(2)), 12.));
-        assert!(startup.observe(Some(camera(2)), 13.));
-        assert!(startup.observe(None, 13.));
+        assert!(!startup.observe(Some(camera(1)), 10., false));
+        assert!(!startup.observe(Some(camera(1)), 10.9, false));
+        assert!(!startup.observe(Some(camera(2)), 11., false));
+        assert!(!startup.observe(None, 11.8, false));
+        assert!(!startup.observe(Some(camera(2)), 12., false));
+        assert!(!startup.observe(Some(camera(2)), 12.8, true));
+        assert!(!startup.observe(Some(camera(2)), 13., false));
+        assert!(startup.observe(Some(camera(2)), 14., false));
+        assert!(startup.observe(None, 14., false));
+        assert!(!startup.observe(Some(camera(2)), 14.5, true));
+        assert!(startup.observe(None, 15., false));
         let (proof, ready) = first_person_frame(proof, Some(camera(1)), 10.1);
         assert!(ready);
         let (proof, ready) = first_person_frame(proof, None, 10.2);
