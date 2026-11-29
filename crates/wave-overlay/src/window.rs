@@ -1385,7 +1385,7 @@ unsafe fn compass_tick(window: HWND) {
     };
     let settings = a.dialog_context.preferences.get();
     if let Ok(state) = a.shared.try_lock() {
-        let pid = if settings.codex_enabled
+        let pid = if (settings.codex_enabled || settings.rail_tooltip.enabled)
             && a.preview.is_none()
             && state.gameplay_ready
             && state.connection.connected
@@ -1405,6 +1405,7 @@ unsafe fn compass_tick(window: HWND) {
             shortcut,
             pid != 0 && !a.hidden && !a.pause_position,
             (a.recipe.tracker(), a.recipe.game_cursor()),
+            settings.rail_tooltip,
         );
         let backdrop = a.codex.backdrop();
         if previous_backdrop != backdrop {

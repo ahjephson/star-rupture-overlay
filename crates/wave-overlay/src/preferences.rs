@@ -30,6 +30,7 @@ pub struct Preferences {
     pub startup_notification: bool,
     pub compass: CompassSettings,
     pub minimap: MinimapSettings,
+    pub rail_tooltip: RailTooltipSettings,
     pub countdown_format: starrupture_observation_model::wave::CountdownFormat,
     pub game_exit: GameExit,
     pub recipe_tracker: RecipeSettings,
@@ -141,6 +142,55 @@ impl MinimapSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RailTooltipSize {
+    Small,
+    #[default]
+    Standard,
+    Large,
+}
+
+impl RailTooltipSize {
+    pub fn scale(self) -> f64 {
+        match self {
+            Self::Small => 0.85,
+            Self::Standard => 1.0,
+            Self::Large => 1.2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct RailTooltipSettings {
+    pub enabled: bool,
+    pub aim_delay_ms: u16,
+    pub size: RailTooltipSize,
+    pub show_diagnostics: bool,
+}
+
+impl Default for RailTooltipSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            aim_delay_ms: 250,
+            size: RailTooltipSize::Standard,
+            show_diagnostics: true,
+        }
+    }
+}
+
+impl RailTooltipSettings {
+    pub fn validate(self) -> Result<()> {
+        ensure!(
+            (150..=750).contains(&self.aim_delay_ms),
+            "Enter a rail tooltip aim delay between 150 and 750 ms."
+        );
+        Ok(())
+    }
+}
+
 impl Default for CompassSettings {
     fn default() -> Self {
         Self {
@@ -229,6 +279,7 @@ impl Default for Preferences {
             startup_notification: true,
             compass: CompassSettings::default(),
             minimap: MinimapSettings::default(),
+            rail_tooltip: RailTooltipSettings::default(),
             countdown_format: Default::default(),
             game_exit: Default::default(),
             recipe_tracker: Default::default(),
@@ -337,6 +388,7 @@ pub fn load(path: &Path) -> Result<Preferences> {
     preferences.recipe_tracker.validate()?;
     preferences.compass.validate()?;
     preferences.minimap.validate()?;
+    preferences.rail_tooltip.validate()?;
     preferences.codex_shortcut.validate()?;
     Ok(preferences)
 }
@@ -344,6 +396,7 @@ pub fn save(path: &Path, preferences: Preferences) -> Result<()> {
     preferences.recipe_tracker.validate()?;
     preferences.compass.validate()?;
     preferences.minimap.validate()?;
+    preferences.rail_tooltip.validate()?;
     preferences.codex_shortcut.validate()?;
     let parent = path.parent().context("Preferences directory unavailable")?;
     fs::create_dir_all(parent)?;
@@ -481,6 +534,7 @@ mod feature_preferences_tests {
         assert!(old.wave_enabled);
         assert_eq!(old.wave_stages, WaveStages::default());
         assert_eq!(old.compass, CompassSettings::default());
+        assert_eq!(old.rail_tooltip, RailTooltipSettings::default());
         let configured = Preferences {
             wave_enabled: false,
             wave_stages: WaveStages {
@@ -501,6 +555,12 @@ mod feature_preferences_tests {
                 size: MinimapSize::Large,
                 transparency: 35,
                 landmarks: [true, false, true, false],
+            },
+            rail_tooltip: RailTooltipSettings {
+                enabled: false,
+                aim_delay_ms: 650,
+                size: RailTooltipSize::Large,
+                show_diagnostics: false,
             },
             ..old
         };

@@ -301,6 +301,18 @@ fn selected(state: &State) -> Preferences {
             transparency: number_value(state.window.get(), 215).unwrap_or(u16::MAX),
             landmarks: [209, 210, 211, 212].map(|id| checked(state.window.get(), id)),
         },
+        rail_tooltip: preferences::RailTooltipSettings {
+            enabled: checked(state.window.get(), 216),
+            aim_delay_ms: number_value(state.window.get(), 218).unwrap_or(0),
+            // SAFETY: The size dropdown belongs to this live dialog.
+            size: match unsafe { SendDlgItemMessageW(state.window.get(), 220, CB_GETCURSEL, 0, 0) }
+            {
+                0 => preferences::RailTooltipSize::Small,
+                2 => preferences::RailTooltipSize::Large,
+                _ => preferences::RailTooltipSize::Standard,
+            },
+            show_diagnostics: checked(state.window.get(), 221),
+        },
         // SAFETY: These synchronous messages target owned UI controls/windows; scalar parameters or
         // initialized text/message buffers remain live until the call returns, with no retained
         // Rust pointers.
@@ -474,9 +486,10 @@ fn settings_init(state: &State) {
     unsafe {
         EnableThemeDialogTexture(window, ETDT_ENABLE | ETDT_USETABTEXTURE);
     }
-    for (index, label) in ["General", "Wave timer", "Compass", "Recipe tracker", "Codex", "Minimap"]
-        .into_iter()
-        .enumerate()
+    for (index, label) in
+        ["General", "Wave timer", "Compass", "Recipe tracker", "Codex", "Minimap", "Rail tooltip"]
+            .into_iter()
+            .enumerate()
     {
         let mut label = desktop::wide(label);
         let item = TCITEMW {
@@ -601,6 +614,25 @@ fn settings_init(state: &State) {
         );
         SendDlgItemMessageW(window, 205, BM_SETCHECK, usize::from(values.minimap.enabled), 0);
         SendDlgItemMessageW(window, 215, EM_SETLIMITTEXT, 3, 0);
+        let rail = values.rail_tooltip;
+        for label in ["Small", "Standard", "Large"] {
+            SendDlgItemMessageW(
+                window,
+                220,
+                CB_ADDSTRING,
+                0,
+                desktop::wide(label).as_ptr() as isize,
+            );
+        }
+        let size = match rail.size {
+            preferences::RailTooltipSize::Small => 0,
+            preferences::RailTooltipSize::Standard => 1,
+            preferences::RailTooltipSize::Large => 2,
+        };
+        SendDlgItemMessageW(window, 220, CB_SETCURSEL, size, 0);
+        SendDlgItemMessageW(window, 216, BM_SETCHECK, usize::from(rail.enabled), 0);
+        SendDlgItemMessageW(window, 221, BM_SETCHECK, usize::from(rail.show_diagnostics), 0);
+        SendDlgItemMessageW(window, 218, EM_SETLIMITTEXT, 3, 0);
         for (id, enabled) in [209, 210, 211, 212].into_iter().zip(values.minimap.landmarks) {
             SendDlgItemMessageW(window, id, BM_SETCHECK, usize::from(enabled), 0);
         }
@@ -618,6 +650,7 @@ fn settings_init(state: &State) {
         SendDlgItemMessageW(window, 185, EM_SETLIMITTEXT, 4, 0);
     }
     text(window, 215, &values.minimap.transparency.to_string());
+    text(window, 218, &values.rail_tooltip.aim_delay_ms.to_string());
     text(window, 183, &values.compass.arrival_metres.to_string());
     text(window, 185, &values.compass.departure_metres.to_string());
     let recipe = values.recipe_tracker;
@@ -770,6 +803,7 @@ fn settings_tab(state: &State) {
         std::iter::once(150).chain(RECIPE_FIELDS).collect(),
         vec![187, 188, 189, 190],
         vec![203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215],
+        (216..=222).collect(),
     ];
     for (index, ids) in groups.into_iter().enumerate() {
         for id in ids {
@@ -794,6 +828,9 @@ fn settings_tab(state: &State) {
                         && (matches!(id, 175 | 181 | 192 | 193) || checked(window, 181));
                     EnableWindow(GetDlgItem(window, id), i32::from(enabled));
                 }
+                if index == 6 && id != 216 {
+                    EnableWindow(GetDlgItem(window, id), i32::from(checked(window, 216)));
+                }
             }
         }
     }
@@ -806,6 +843,7 @@ fn settings_tab(state: &State) {
         2 => 230,
         4 => 162,
         5 => 224,
+        6 => 182,
         _ if has_status => 264,
         _ => 232,
     };
@@ -916,6 +954,7 @@ fn save_settings(state: &State) -> Result<()> {
     preferences.recipe_tracker.validate()?;
     preferences.compass.validate()?;
     preferences.minimap.validate()?;
+    preferences.rail_tooltip.validate()?;
     let desired = checked_startup(state);
     let previous = if state.context.diagnostic {
         None
@@ -1292,12 +1331,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 (
                     SETTINGS,
                     110 | 111 | 150 | 151 | 152 | 153 | 156 | 157 | 174 | 180 | 181 | 183 | 185
-                    | 187 | 189 | 191 | 193 | 204 | 205 | 207 | 209 | 210 | 211 | 212 | 215,
+                    | 187 | 189 | 191 | 193 | 204 | 205 | 207 | 209 | 210 | 211 | 212 | 215 | 216
+                    | 218 | 220 | 221,
                 ) if notification == BN_CLICKED
                     || notification == CBN_SELCHANGE
                     || notification == EN_CHANGE =>
                 {
-                    if matches!(id, 150 | 174 | 180 | 181 | 187) {
+                    if matches!(id, 150 | 174 | 180 | 181 | 187 | 216) {
                         settings_tab(state);
                     }
                     dirty(state);

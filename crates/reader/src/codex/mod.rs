@@ -3,6 +3,9 @@ mod core;
 mod corporations;
 pub use core::Core;
 mod live;
+pub use crate::live_context::resident::rail::{
+    Source as RailSource, Status as RailStatus, Trace as RailTrace,
+};
 use anyhow::{Context, Result, ensure};
 use jmap::EClassCastFlags as K;
 use jmap_dumper::{
@@ -26,7 +29,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
-async fn stamp(ctx: &Ctx, at: u64) -> Result<Value> {
+pub(crate) async fn stamp(ctx: &Ctx, at: u64) -> Result<Value> {
     let obj = Ptr::<UObject>::new(at, ctx.clone())?;
     let index = obj.internal_index().read().await?;
     ensure!(
@@ -53,7 +56,7 @@ async fn stamp(ctx: &Ctx, at: u64) -> Result<Value> {
         json!({"address":at,"index":index,"serial":serial,"class":obj.class_private().read().await?.address(),"flags":obj.object_flags().read().await?.bits(),"path":obj.path().await?}),
     )
 }
-async fn field(ctx: &Ctx, class: u64, name: &str) -> Result<Ptr<ZProperty>> {
+pub(crate) async fn field(ctx: &Ctx, class: u64, name: &str) -> Result<Ptr<ZProperty>> {
     let mut current = Some(Ptr::<UStruct>::new(class, ctx.clone())?);
     let mut seen = BTreeSet::new();
     while let Some(c) = current {

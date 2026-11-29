@@ -71,6 +71,13 @@ BEGIN
     CONTROL "Zipline", 211, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 34, 168, 120, 10
     CONTROL "Teleporter", 212, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 160, 168, 126, 10
     LTEXT "", 213, 24, 196, 272, 18
+    CONTROL "Enable rail &tooltip", 216, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 54, 262, 10
+    LTEXT "Aim delay (150-750 ms)", 217, 24, 75, 106, 10
+    EDITTEXT 218, 132, 72, 72, 14, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT "Tooltip size", 219, 24, 96, 106, 10
+    COMBOBOX 220, 132, 93, 154, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL "Show diagnostic messages", 221, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 116, 262, 10
+    LTEXT "Show disconnected rails, missing items and trace errors.", 222, 37, 132, 249, 18
     LTEXT "", 114, 16, 245, 288, 20
     PUSHBUTTON "Cancel", IDCANCEL, 197, 245, 50, 14
     DEFPUSHBUTTON "Save", IDOK, 254, 245, 50, 14

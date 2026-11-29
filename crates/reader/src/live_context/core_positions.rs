@@ -171,7 +171,12 @@ fn pointer_hash(pointer: u64) -> u32 {
 }
 
 /// Follow one native hash bucket and verify the sparse allocation and matching entry.
-async fn lookup<const N: usize>(ctx: &Ctx, map: u64, key: &[u8], hash: u32) -> Result<[u8; N]> {
+pub(in crate::live_context) async fn lookup<const N: usize>(
+    ctx: &Ctx,
+    map: u64,
+    key: &[u8],
+    hash: u32,
+) -> Result<[u8; N]> {
     let header = bytes::<80>(ctx, map).await?;
     let count = u32_at(&header, 8);
     let capacity = u32_at(&header, 12);

@@ -13,7 +13,7 @@ use std::{
 };
 
 #[path = "core_positions.rs"]
-mod core_positions;
+pub(super) mod core_positions;
 pub(super) use core_positions::HabitatCandidates;
 
 pub(in crate::live_context) const BUILD: &str =

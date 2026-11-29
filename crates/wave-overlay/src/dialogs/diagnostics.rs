@@ -794,8 +794,8 @@ fn check_feature_tabs(state: &State, directory: &Path) -> Result<()> {
     // SAFETY: Only the diagnostic-owned tab and checkbox controls are synchronously queried/changed.
     unsafe {
         ensure!(
-            SendDlgItemMessageW(window, 155, TCM_GETITEMCOUNT, 0, 0) == 6,
-            "Expected six settings tabs"
+            SendDlgItemMessageW(window, 155, TCM_GETITEMCOUNT, 0, 0) == 7,
+            "Expected seven settings tabs"
         );
         let tooltips = state.wave_tooltips.get();
         ensure!(
@@ -813,6 +813,7 @@ fn check_feature_tabs(state: &State, directory: &Path) -> Result<()> {
             ),
             (2, 174, &[175, 181, 182, 183, 184, 185, 186, 192, 193][..], "compass"),
             (4, 187, &[188, 189, 190][..], "codex"),
+            (6, 216, &[217, 218, 219, 220, 221, 222][..], "rail-tooltip"),
         ] {
             SendDlgItemMessageW(window, 155, TCM_SETCURSEL, tab, 0);
             settings_tab(state);
@@ -904,6 +905,42 @@ fn check_feature_tabs(state: &State, directory: &Path) -> Result<()> {
         SendDlgItemMessageW(window, 207, CB_SETCURSEL, 1, 0);
         SendDlgItemMessageW(window, 211, BM_SETCHECK, BST_CHECKED as usize, 0);
         SendDlgItemMessageW(window, 174, BM_SETCHECK, BST_CHECKED as usize, 0);
+
+        ensure!(!visible(216) && !visible(221), "Rail controls leaked onto the Minimap tab");
+        SendDlgItemMessageW(window, 155, TCM_SETCURSEL, 6, 0);
+        settings_tab(state);
+        ensure!(visible(216) && visible(221) && !visible(204), "Wrong Rail tooltip controls");
+        ensure!(
+            selected(state).rail_tooltip
+                == preferences::RailTooltipSettings {
+                    enabled: true,
+                    aim_delay_ms: 250,
+                    size: preferences::RailTooltipSize::Standard,
+                    show_diagnostics: true,
+                },
+            "Rail tooltip defaults changed"
+        );
+        text(window, 218, "149");
+        ensure!(save_settings(state).is_err(), "Accepted a rail aim delay below the minimum");
+        text(window, 218, "751");
+        ensure!(save_settings(state).is_err(), "Accepted a rail aim delay above the maximum");
+        text(window, 218, "750");
+        SendDlgItemMessageW(window, 220, CB_SETCURSEL, 2, 0);
+        SendMessageW(window, WM_COMMAND, 220 | ((CBN_SELCHANGE as usize) << 16), 0);
+        SendDlgItemMessageW(window, 221, BM_CLICK, 0, 0);
+        let rail = selected(state).rail_tooltip;
+        ensure!(
+            rail.enabled
+                && rail.aim_delay_ms == 750
+                && !rail.show_diagnostics
+                && rail.size == preferences::RailTooltipSize::Large
+                && rail.validate().is_ok()
+                && IsWindowEnabled(GetDlgItem(window, IDOK)) != 0,
+            "Rail tooltip edits did not update settings"
+        );
+        text(window, 218, "250");
+        SendDlgItemMessageW(window, 220, CB_SETCURSEL, 1, 0);
+        SendDlgItemMessageW(window, 221, BM_CLICK, 0, 0);
     }
     // SAFETY: The diagnostic owns the checkboxes; all message parameters are scalars.
     unsafe {

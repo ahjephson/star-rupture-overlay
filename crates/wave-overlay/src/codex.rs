@@ -3,6 +3,7 @@ mod backdrop;
 mod banner;
 mod panel;
 pub(crate) mod pins;
+mod rail_tip;
 mod view;
 mod window;
 use anyhow::{Context, Result, ensure};
@@ -89,7 +90,8 @@ pub fn self_test(directory: &Path, live: bool) -> Result<()> {
                 None,
                 &result.catalogue.context,
                 &pins::upgrade_recipes(&result.catalogue),
-                |_, value| {
+                || None,
+                |_, value, _| {
                     if value.is_some() {
                         sample = value;
                         stop.request();

@@ -1,16 +1,23 @@
 use super::{
     backdrop::{Backdrop, Cursor},
     banner::Banner,
+    rail_tip,
     window::Window,
 };
-use crate::preferences::CodexShortcut;
+use crate::preferences::{CodexShortcut, RailTooltipSettings};
 use anyhow::{Result, ensure};
 use starrupture_assets::codex::{Prepared, Store};
 use starrupture_observation_model::shutdown::StopSignal;
-use starrupture_overlay_reader::{codex::Progress, recipe::Tracker};
+use starrupture_overlay_reader::{
+    codex::{Progress, RailStatus},
+    recipe::Tracker,
+};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU16, Ordering},
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -28,6 +35,7 @@ struct Observation {
     gameplay: bool,
     catalogue: Arc<Prepared>,
     progress: Option<Arc<Progress>>,
+    rail: Option<(Duration, RailStatus)>,
 }
 
 struct Worker {
@@ -35,16 +43,20 @@ struct Worker {
     stop: Arc<StopSignal>,
     thread: Option<JoinHandle<()>>,
     latest: Arc<Mutex<Option<Observation>>>,
+    rail_delay_ms: Arc<AtomicU16>,
 }
 
 impl Worker {
-    fn start(directory: PathBuf, pid: u32) -> Result<Self> {
+    fn start(directory: PathBuf, pid: u32, rail_delay_ms: u16) -> Result<Self> {
         let stop = Arc::new(StopSignal::default());
         let latest = Arc::new(Mutex::new(None));
         let worker_stop = stop.clone();
         let worker_latest = latest.clone();
+        let rail_delay_ms = Arc::new(AtomicU16::new(rail_delay_ms));
+        let worker_rail_delay = rail_delay_ms.clone();
         let thread = std::thread::Builder::new().name("codex".into()).spawn(move || {
-            if let Err(error) = run(&directory, pid, &worker_stop, &worker_latest)
+            if let Err(error) =
+                run(&directory, pid, &worker_stop, &worker_latest, &worker_rail_delay)
                 && !worker_stop.is_requested()
             {
                 eprintln!("Codex: {error:#}");
@@ -55,6 +67,7 @@ impl Worker {
             stop,
             thread: Some(thread),
             latest,
+            rail_delay_ms,
         })
     }
 
@@ -68,6 +81,7 @@ fn run(
     pid: u32,
     stop: &Arc<StopSignal>,
     latest: &Mutex<Option<Observation>>,
+    rail_delay_ms: &AtomicU16,
 ) -> Result<()> {
     let started = Instant::now();
     let store = Store::new(directory.join("catalogue"));
@@ -90,7 +104,11 @@ fn run(
         Some(pid),
         &catalogue.catalogue.context,
         &super::pins::upgrade_recipes(&catalogue.catalogue),
-        |gameplay, sample| {
+        || {
+            let millis = rail_delay_ms.load(Ordering::Relaxed);
+            (millis != 0).then(|| Duration::from_millis(u64::from(millis)))
+        },
+        |gameplay, sample, rail| {
             if !gameplay && previous {
                 blocked = blocked.wrapping_add(1);
             }
@@ -106,6 +124,7 @@ fn run(
                 gameplay,
                 catalogue: catalogue.clone(),
                 progress: progress.clone(),
+                rail,
             };
             *latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(observation);
         },
@@ -127,6 +146,7 @@ pub(crate) struct Panel {
     worker: Option<Worker>,
     window: Option<Window>,
     banner: Option<Banner>,
+    rail_tip: Option<rail_tip::Window>,
     backdrop: Option<Backdrop>,
     requested: Option<Instant>,
     open: bool,
@@ -171,6 +191,7 @@ impl Panel {
     }
 
     pub fn close(&mut self) {
+        self.rail_tip = None;
         self.backdrop = None;
         self.banner = None;
         self.requested = None;
@@ -206,7 +227,7 @@ impl Panel {
         }
     }
 
-    fn session(&mut self, game: HWND, pid: u32) {
+    fn session(&mut self, game: HWND, pid: u32, rail_delay_ms: u16) {
         if self.game != game || self.pid != pid {
             self.close();
             self.window = None;
@@ -240,7 +261,7 @@ impl Panel {
             && let Some(cache) = self.cache.clone()
         {
             self.attempts += 1;
-            match Worker::start(cache, pid) {
+            match Worker::start(cache, pid, rail_delay_ms) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
                     eprintln!("Codex: {error:#}");
@@ -257,11 +278,22 @@ impl Panel {
         shortcut: Option<CodexShortcut>,
         visible: bool,
         inputs: (Option<Tracker>, Cursor),
+        rail_settings: RailTooltipSettings,
     ) {
         let (game, pid) = session;
         let (tracker, cursor) = inputs;
-        self.session(game, pid);
-        if self.open && self.window.as_ref().is_some_and(Window::close_requested) {
+        let rail_delay_ms = if rail_settings.enabled {
+            rail_settings.aim_delay_ms
+        } else {
+            0
+        };
+        self.session(game, pid, rail_delay_ms);
+        if let Some(worker) = &self.worker {
+            worker.rail_delay_ms.store(rail_delay_ms, Ordering::Relaxed);
+        }
+        if self.open
+            && (shortcut.is_none() || self.window.as_ref().is_some_and(Window::close_requested))
+        {
             self.close();
         }
         let in_game = visible && crate::compass::focused(game) && crate::compass::gameplay_cursor();
@@ -283,6 +315,7 @@ impl Panel {
                 .flatten()
         });
         let Some(reading) = reading else {
+            self.rail_tip = None;
             if self.open {
                 self.close();
             }
@@ -294,6 +327,25 @@ impl Panel {
         if !reading.gameplay || entered_screen || reading.at.elapsed() > Duration::from_secs(2) {
             self.close();
             return;
+        }
+        if in_game
+            && rail_settings.enabled
+            && !self.open
+            && !entered_screen
+            && reading.at.elapsed() <= Duration::from_millis(350)
+            && let Some((delay, source)) = reading.rail
+            && delay == Duration::from_millis(u64::from(rail_delay_ms))
+            && (rail_settings.show_diagnostics || matches!(&source, RailStatus::Supply(_)))
+        {
+            rail_tip::update(
+                &mut self.rail_tip,
+                game,
+                reading.catalogue.clone(),
+                source,
+                rail_settings,
+            );
+        } else {
+            self.rail_tip = None;
         }
         let Some(progress) = reading.progress else {
             return;

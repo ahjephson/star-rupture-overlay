@@ -28,10 +28,10 @@ use windows_sys::Win32::{
 pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
-const INK: u32 = rgb(249, 248, 244);
+pub(super) const INK: u32 = rgb(249, 248, 244);
 pub(super) const DIM: u32 = rgb(164, 161, 157);
 pub(super) const CYAN: u32 = rgb(125, 225, 232);
-const ORANGE: u32 = rgb(252, 159, 62);
+pub(super) const ORANGE: u32 = rgb(252, 159, 62);
 const BROWSER_BACK_COMMAND: u32 = 1; // APPCOMMAND_BROWSER_BACKWARD
 const BROWSER_FORWARD_COMMAND: u32 = 2; // APPCOMMAND_BROWSER_FORWARD
 const HISTORY_LIMIT: usize = 64;
@@ -768,14 +768,14 @@ pub(super) fn outline(x: i32, y: i32, r: i32, b: i32) -> [POINT; 7] {
 type ThumbnailKey = (String, i32, bool, bool);
 
 #[derive(Clone, Copy, Default)]
-struct TileStyle {
+pub(super) struct TileStyle {
     locked: bool,
     warm: bool,
     hovered: bool,
 }
 
 #[derive(Default)]
-struct Thumbnails(BTreeMap<ThumbnailKey, Option<Vec<u8>>>);
+pub(super) struct Thumbnails(BTreeMap<ThumbnailKey, Option<Vec<u8>>>);
 impl Thumbnails {
     fn get(&mut self, prepared: &Prepared, id: &str, size: i32, style: TileStyle) -> Option<&[u8]> {
         let key = (id.to_owned(), size, style.locked, style.warm);
@@ -854,7 +854,10 @@ fn thumbnail(icon: &Icon, size: usize, style: TileStyle) -> Vec<u8> {
 pub(super) struct Drawing(HDC, Scale);
 impl Drawing {
     pub(super) fn unscaled(dc: HDC) -> Self {
-        Self(dc, Scale(1.0))
+        Self::scaled(dc, 1.0)
+    }
+    pub(super) fn scaled(dc: HDC, scale: f64) -> Self {
+        Self(dc, Scale(scale))
     }
     fn fill(&self, r: RECT, colour: u32) {
         let r = self.1.rect(r);
@@ -961,7 +964,7 @@ impl Drawing {
         }
     }
 
-    fn icon(
+    pub(super) fn icon(
         &self,
         cache: &mut Thumbnails,
         prepared: &Prepared,

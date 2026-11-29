@@ -233,7 +233,8 @@ pub fn observe(
     pid: Option<u32>,
     context: &NativeContext,
     upgrade_recipes: &BTreeSet<String>,
-    mut publish: impl FnMut(bool, Option<Progress>),
+    rail_delay: impl Fn() -> Option<Duration>,
+    mut publish: impl FnMut(bool, Option<Progress>, Option<(Duration, super::RailStatus)>),
 ) -> Result<()> {
     let budget = crate::platform::ReadBudget::new(stop.clone());
     let process = crate::platform::find_game(budget.clone())?;
@@ -331,6 +332,8 @@ pub fn observe(
 
         let mut hints = BTreeMap::new();
         let mut next_progress = Instant::now();
+        let mut next_rail_bind = Instant::now();
+        let mut rail = None;
         while !stop.is_requested() {
             budget.renew(750);
             process.ensure_alive()?;
@@ -343,8 +346,40 @@ pub fn observe(
             }
             let gameplay = ctx.read::<u8>(pause_address).await? & pause_mask == 0
                 && ui.gameplay(&ctx, &base).await.unwrap_or(false);
+            let aim_delay = rail_delay();
+            if gameplay
+                && aim_delay.is_some()
+                && rail.is_none()
+                && Instant::now() >= next_rail_bind
+                && crate::live_context::resident::rail::supports(&context.game_hash)
+            {
+                rail = crate::live_context::resident::rail::Reader::bind(
+                    &ctx,
+                    &base,
+                    directory,
+                    world.target(),
+                    &process.identity,
+                )
+                .await
+                .ok();
+                next_rail_bind = Instant::now() + Duration::from_secs(2);
+            }
+            let rail_source = if gameplay
+                && let Some(delay) = aim_delay
+                && crate::recipe::foreground_matches(process.identity.pid).is_ok()
+                && let Some(reader) = &mut rail
+            {
+                budget.renew(140);
+                reader.sample(&ctx, &base, delay).await.ok().flatten().map(|status| (delay, status))
+            } else {
+                if let Some(reader) = &mut rail {
+                    reader.clear_target();
+                }
+                None
+            };
+            budget.renew(750);
             if !gameplay {
-                publish(false, None);
+                publish(false, None, None);
                 next_progress = Instant::now();
             } else if Instant::now() >= next_progress {
                 let owned_equipment = if let Some((proof, entries)) = &quest {
@@ -388,10 +423,10 @@ pub fn observe(
                 };
                 let gameplay = ctx.read::<u8>(pause_address).await? & pause_mask == 0
                     && ui.gameplay(&ctx, &base).await.unwrap_or(false);
-                publish(gameplay, gameplay.then_some(progress));
+                publish(gameplay, gameplay.then_some(progress), rail_source.filter(|_| gameplay));
                 next_progress = Instant::now() + Duration::from_secs(1);
             } else {
-                publish(true, None);
+                publish(true, None, rail_source);
             }
             stop.wait_until(Instant::now() + Duration::from_millis(80));
         }

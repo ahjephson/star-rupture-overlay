@@ -13,6 +13,11 @@ mod landmarks;
 #[path = "zipline_path.rs"]
 mod zipline_path;
 pub(super) use landmarks::BUILD as LANDMARK_BUILD;
+#[path = "rail.rs"]
+pub(crate) mod rail;
+#[cfg(test)]
+#[path = "rail_probe.rs"]
+mod rail_probe;
 
 #[derive(PartialEq)]
 struct StrongStamp {
