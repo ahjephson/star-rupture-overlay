@@ -9,7 +9,7 @@ use anyhow::{Result, ensure};
 use starrupture_assets::codex::{Prepared, Store};
 use starrupture_observation_model::shutdown::StopSignal;
 use starrupture_overlay_reader::{
-    codex::{Progress, RailStatus},
+    codex::{Progress, RailObservation, RailStatus},
     recipe::Tracker,
 };
 use std::{
@@ -35,7 +35,7 @@ struct Observation {
     gameplay: bool,
     catalogue: Arc<Prepared>,
     progress: Option<Arc<Progress>>,
-    rail: Option<(Duration, RailStatus)>,
+    rail: Option<RailObservation>,
 }
 
 struct Worker {
@@ -271,6 +271,12 @@ impl Panel {
         }
     }
 
+    pub fn follow_rail(&self, game: HWND) {
+        if let Some(rail) = &self.rail_tip {
+            rail.follow(game);
+        }
+    }
+
     pub fn tick(
         &mut self,
         owner: HWND,
@@ -296,7 +302,8 @@ impl Panel {
         {
             self.close();
         }
-        let in_game = visible && crate::compass::focused(game) && crate::compass::gameplay_cursor();
+        let focused = crate::compass::focused(game);
+        let in_game = visible && focused && crate::compass::gameplay_cursor();
         self.register(
             owner,
             if in_game && !self.open {
@@ -328,24 +335,33 @@ impl Panel {
             self.close();
             return;
         }
-        if in_game
-            && rail_settings.enabled
-            && !self.open
-            && !entered_screen
-            && reading.at.elapsed() <= Duration::from_millis(350)
-            && let Some((delay, source)) = reading.rail
-            && delay == Duration::from_millis(u64::from(rail_delay_ms))
-            && (rail_settings.show_diagnostics || matches!(&source, RailStatus::Supply(_)))
+        if !rail_settings.enabled
+            || self.open
+            || (focused && !in_game)
+            || (!rail_settings.show_diagnostics
+                && self.rail_tip.as_ref().is_some_and(rail_tip::Window::is_diagnostic))
         {
-            rail_tip::update(
-                &mut self.rail_tip,
-                game,
-                reading.catalogue.clone(),
-                source,
-                rail_settings,
-            );
-        } else {
             self.rail_tip = None;
+        } else if focused
+            && reading.at.elapsed() <= Duration::from_millis(350)
+            && let Some(sample) = reading.rail
+        {
+            // Keep an already shown result through a missed refresh. The gameplay observation
+            // above still expires after two seconds, and a fresh miss closes the tooltip.
+            if sample.delay == Duration::from_millis(u64::from(rail_delay_ms))
+                && let Some(source) = sample.status
+                && (rail_settings.show_diagnostics || matches!(&source, RailStatus::Trace(_)))
+            {
+                rail_tip::update(
+                    &mut self.rail_tip,
+                    game,
+                    reading.catalogue.clone(),
+                    source,
+                    rail_settings,
+                );
+            } else {
+                self.rail_tip = None;
+            }
         }
         let Some(progress) = reading.progress else {
             return;

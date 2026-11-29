@@ -234,7 +234,7 @@ pub fn observe(
     context: &NativeContext,
     upgrade_recipes: &BTreeSet<String>,
     rail_delay: impl Fn() -> Option<Duration>,
-    mut publish: impl FnMut(bool, Option<Progress>, Option<(Duration, super::RailStatus)>),
+    mut publish: impl FnMut(bool, Option<Progress>, Option<super::RailObservation>),
 ) -> Result<()> {
     let budget = crate::platform::ReadBudget::new(stop.clone());
     let process = crate::platform::find_game(budget.clone())?;
@@ -370,10 +370,17 @@ pub fn observe(
                 && let Some(reader) = &mut rail
             {
                 budget.renew(140);
-                reader.sample(&ctx, &base, delay).await.ok().flatten().map(|status| (delay, status))
+                Some(super::RailObservation {
+                    delay,
+                    status: reader.sample(&ctx, &base, delay).await.ok().flatten(),
+                })
             } else {
                 if let Some(reader) = &mut rail {
-                    reader.clear_target();
+                    if gameplay && aim_delay.is_some() {
+                        reader.suspend();
+                    } else {
+                        reader.clear_target();
+                    }
                 }
                 None
             };
@@ -382,6 +389,9 @@ pub fn observe(
                 publish(false, None, None);
                 next_progress = Instant::now();
             } else if Instant::now() >= next_progress {
+                if rail_source.is_some() {
+                    publish(true, None, rail_source.clone());
+                }
                 let owned_equipment = if let Some((proof, entries)) = &quest {
                     let address = proof.0.address;
                     ensure!(

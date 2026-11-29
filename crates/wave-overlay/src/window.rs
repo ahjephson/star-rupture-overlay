@@ -748,6 +748,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 );
                 a.recipe.follow(a.game, a.codex.backdrop(), a.codex.window_handle());
                 a.compass.follow(a.game);
+                a.codex.follow_rail(a.game);
             }
             0
         }

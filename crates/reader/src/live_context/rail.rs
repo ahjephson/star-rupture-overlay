@@ -22,40 +22,27 @@ pub enum Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trace {
     pub sources: Vec<Source>,
-    pub destination_requirements: Option<Vec<Source>>,
-    pub complete: bool,
+    pub destination_requirements: Vec<Source>,
+    pub unconfigured_source: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
-    Disconnected,
-    NoItem,
+    Trace(Trace),
     Error,
-    Supply(Trace),
+}
+
+#[derive(Clone)]
+pub struct Observation {
+    pub delay: Duration,
+    pub status: Option<Status>,
 }
 
 #[derive(Default)]
 struct Walk {
     sources: BTreeSet<Source>,
-    disconnected: bool,
     unconfigured: bool,
     failed: bool,
-}
-
-impl Walk {
-    fn complete(&self) -> bool {
-        !self.disconnected && !self.unconfigured && !self.failed
-    }
-
-    fn empty_status(&self) -> Status {
-        if self.failed {
-            Status::Error
-        } else if self.disconnected && !self.unconfigured {
-            Status::Disconnected
-        } else {
-            Status::NoItem
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -99,12 +86,13 @@ struct Node {
     ends: Option<[(u32, u64); 2]>,
     sockets: Vec<Socket>,
     source: Option<Source>,
-    has_inventory: bool,
-    is_junction: bool,
+    building: bool,
+    passes_through: bool,
     cargo_receiver: bool,
+    cargo_sender: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Socket {
     rail: u64,
     role: u8,
@@ -129,6 +117,7 @@ enum ColumnKind {
     Craft,
     Inventory,
     CargoReceiver,
+    CargoEndpoint,
 }
 
 #[derive(Clone, Copy)]
@@ -208,6 +197,12 @@ impl Reader {
         self.cached = None;
     }
 
+    pub(crate) fn suspend(&mut self) {
+        if self.cached.is_none() {
+            self.clear_target();
+        }
+    }
+
     pub(crate) async fn sample(
         &mut self,
         ctx: &Ctx,
@@ -262,6 +257,72 @@ impl Reader {
             status: status.clone(),
         });
         Ok(Some(status))
+    }
+
+    #[cfg(test)]
+    pub(super) async fn probe_links(&mut self, ctx: &Ctx, base: &RuntimeCache) -> Result<()> {
+        let controller = base.controller.address;
+        let actor = self.target(ctx, controller).await?.context("Aim changed")?;
+        ensure!(
+            self.cached.as_ref().is_some_and(|entry| entry.actor == actor),
+            "Aim changed since the rail result"
+        );
+        let mass = self.mass.basic.address;
+        let manager: u64 = ctx.read(mass + 0x38).await?;
+        let address = actor.basic.address;
+        let component = strong_stamp(ctx, ctx.read(address + 760).await?).await?;
+        ensure!(
+            path(ctx, component.basic.class).await?
+                == "/Script/ChimeraMassCommon.CrMassActorComponent"
+                && ctx.read::<u64>(component.basic.address + 32).await? == address,
+            "Rail component changed"
+        );
+        let handle: u64 = ctx.read(component.basic.address + 200).await?;
+        let rail_id = self.entity_id(ctx, handle).await?;
+        let mut lines = vec![format!("Target rail entity {rail_id}")];
+        for (side, endpoint) in
+            ["upstream", "downstream"].into_iter().zip(self.endpoints(ctx, manager, handle).await?)
+        {
+            let Some(endpoint) = endpoint else {
+                lines.push(format!("{side}: no endpoint"));
+                continue;
+            };
+            let entity = self.entity_id(ctx, endpoint.handle).await?;
+            let row = EntityRow::read(ctx, manager, endpoint.handle).await?;
+            let placement = row.building_placement(ctx).await?;
+            lines.push(format!("{side}: entity {entity}, placement {placement:?}"));
+            for (index, socket) in endpoint.sockets.iter().enumerate() {
+                let connected = if socket.rail == 0 {
+                    None
+                } else {
+                    Some(self.entity_id(ctx, socket.rail).await?)
+                };
+                lines.push(format!(
+                    "  socket {index}: input={} output={} lane={:?} rail={connected:?}",
+                    socket.role & INPUT != 0,
+                    socket.role & OUTPUT != 0,
+                    socket.lane
+                ));
+            }
+            ensure!(EntityRow::read(ctx, manager, endpoint.handle).await? == row, "Endpoint moved");
+            let sockets =
+                self.node(ctx, manager, endpoint.handle, ReadKind::Sockets).await?.sockets;
+            ensure!(sockets == endpoint.sockets, "Endpoint sockets changed");
+        }
+        ensure!(
+            self.target(ctx, controller).await?.as_ref() == Some(&actor)
+                && ctx.read::<u64>(address + 760).await? == component.basic.address
+                && ctx.read::<u64>(component.basic.address + 200).await? == handle
+                && strong_stamp(ctx, component.basic.address).await? == component
+                && ctx.read::<u64>(mass + 0x38).await? == manager
+                && ctx.read::<u64>(mass + 32).await? == self.world
+                && strong_stamp(ctx, mass).await? == self.mass,
+            "Rail or world changed during endpoint inspection"
+        );
+        for line in lines {
+            println!("{line}");
+        }
+        Ok(())
     }
 
     async fn read_status(
@@ -325,28 +386,15 @@ impl Reader {
     }
 
     async fn trace(&mut self, ctx: &Ctx, manager: u64, rail: u64) -> Result<Status> {
-        let walk = self.walk(ctx, manager, rail, Direction::Upstream).await?;
-        if walk.sources.is_empty() {
-            return Ok(walk.empty_status());
+        let destination = self.walk(ctx, manager, rail, Direction::Downstream).await?;
+        let source = self.walk(ctx, manager, rail, Direction::Upstream).await?;
+        if destination.failed || source.failed {
+            return Ok(Status::Error);
         }
-        let complete = walk.complete();
-        let sources = walk.sources.into_iter().collect::<Vec<_>>();
-        let mixed = sources.len() > 1
-            || sources
-                .iter()
-                .any(|source| matches!(source, Source::Filter(items) | Source::Cargo(items) if items.len() > 1));
-        let destination_requirements = if mixed {
-            self.walk(ctx, manager, rail, Direction::Downstream).await.ok().and_then(|walk| {
-                (walk.complete() && !walk.sources.is_empty())
-                    .then(|| walk.sources.into_iter().collect())
-            })
-        } else {
-            None
-        };
-        Ok(Status::Supply(Trace {
-            sources,
-            destination_requirements,
-            complete,
+        Ok(Status::Trace(Trace {
+            sources: source.sources.into_iter().collect(),
+            destination_requirements: destination.sources.into_iter().collect(),
+            unconfigured_source: source.unconfigured,
         }))
     }
 
@@ -369,37 +417,47 @@ impl Reader {
             if !seen.insert((rail, expected_node)) {
                 continue;
             }
-            let Some((upstream, downstream)) = self.endpoints(ctx, manager, rail).await? else {
-                walk.disconnected = true;
-                continue;
+            let [upstream, downstream] = self.endpoints(ctx, manager, rail).await?;
+            let (endpoint, previous) = match direction {
+                Direction::Upstream => (upstream, downstream),
+                Direction::Downstream => (downstream, upstream),
             };
-            let ((node, sockets), previous) = match direction {
-                Direction::Upstream => (upstream, downstream.0),
-                Direction::Downstream => (downstream, upstream.0),
-            };
-            // Bidirectional sockets on a shared junction can advertise both roles. The
-            // rail's direction and reciprocal endpoint must agree with the traversal.
-            if expected_node.is_some_and(|expected| expected != previous) {
+            // Bidirectional ports may advertise a candidate rail that points the wrong way.
+            if expected_node
+                .is_some_and(|expected| previous.as_ref().map(|e| e.handle) != Some(expected))
+            {
                 continue;
             }
+            let Some(Endpoint {
+                handle: node,
+                sockets,
+            }) = endpoint
+            else {
+                continue;
+            };
             let configured = self
                 .node(ctx, manager, node, ReadKind::Source)
                 .await
                 .context("Rail endpoint configuration")?;
             rail_debug!(
-                "Endpoint cargo receiver={}, inventory={}, junction={}, sockets={}",
+                "Endpoint upstream={} pass_through={} building={} receiver={} dispatcher={} selection={:?}",
+                matches!(direction, Direction::Upstream),
+                configured.passes_through,
+                configured.building,
                 configured.cargo_receiver,
-                configured.has_inventory,
-                configured.is_junction,
-                sockets.len()
+                configured.cargo_sender,
+                configured.source
             );
-            if configured.cargo_receiver && matches!(direction, Direction::Upstream) {
-                match self.cargo_items(ctx, manager, node).await {
+            let cargo_sender = configured.cargo_sender && !configured.cargo_receiver;
+            if cargo_sender
+                || (configured.cargo_receiver && matches!(direction, Direction::Upstream))
+            {
+                match self.cargo_items(ctx, manager, node, cargo_sender).await {
                     Ok(Some(source)) => {
                         walk.sources.insert(source);
                     }
                     Err(error) => {
-                        rail_debug!("Cargo source withheld: {error:#}");
+                        rail_debug!("Cargo item withheld: {error:#}");
                         let _ = error;
                         walk.failed = true;
                     }
@@ -407,19 +465,12 @@ impl Reader {
                 }
             } else if let Some(source) = configured.source {
                 walk.sources.insert(source);
-            } else if configured.has_inventory && !configured.is_junction {
+            } else if configured.cargo_receiver
+                || (configured.building && !configured.passes_through)
+            {
                 walk.unconfigured = true;
             } else {
                 let next = connected_rails(&sockets, rail, direction)?;
-                if next.is_empty() {
-                    if configured.is_junction
-                        || EntityRow::read(ctx, manager, node).await?.is_junction(ctx).await?
-                    {
-                        walk.disconnected = true;
-                    } else {
-                        walk.unconfigured = true;
-                    }
-                }
                 pending.extend(next.into_iter().map(|next| (next, Some(node))));
             }
         }
@@ -431,33 +482,34 @@ impl Reader {
         ctx: &Ctx,
         manager: u64,
         rail: u64,
-    ) -> Result<Option<((u64, Vec<Socket>), (u64, Vec<Socket>))>> {
-        let [start, end] = self
+    ) -> Result<[Option<Endpoint>; 2]> {
+        let ends = self
             .node(ctx, manager, rail, ReadKind::Rail)
             .await?
             .ends
             .context("Rail connection data unavailable")?;
-        if [start, end].into_iter().any(|(id, handle)| handle == 0 && (id == 0 || id == u32::MAX)) {
-            return Ok(None);
+        let mut endpoints = [None, None];
+        for (slot, (id, handle)) in endpoints.iter_mut().zip(ends) {
+            if handle == 0 && (id == 0 || id == u32::MAX) {
+                continue;
+            }
+            ensure!(handle != 0, "Rail endpoint identity unavailable");
+            let sockets = self.node(ctx, manager, handle, ReadKind::Sockets).await?.sockets;
+            *slot = Some(Endpoint {
+                handle,
+                sockets,
+            });
         }
-        let ((_, a), (_, b)) = (start, end);
-        ensure!(a != 0 && b != 0 && a != b, "Rail endpoint identity unavailable");
-        let first = self.node(ctx, manager, a, ReadKind::Sockets).await?;
-        let second = self.node(ctx, manager, b, ReadKind::Sockets).await?;
-        let first_role = socket_role(&first.sockets, rail);
-        let second_role = socket_role(&second.sockets, rail);
-        let forward = first_role & OUTPUT != 0 && second_role & INPUT != 0;
-        let reverse = second_role & OUTPUT != 0 && first_role & INPUT != 0;
-        Ok(match (forward, reverse) {
-            // Fully bidirectional ports still join a directed spline whose start/end are
-            // the sending/receiving endpoints. Explicit live socket roles take priority.
-            (true, _) => Some(((a, first.sockets), (b, second.sockets))),
-            (false, true) => Some(((b, second.sockets), (a, first.sockets))),
-            _ => anyhow::bail!("Rail endpoint sockets disagree"),
-        })
+        orient_endpoints(endpoints, rail)
     }
 
-    async fn cargo_items(&self, ctx: &Ctx, manager: u64, receiver: u64) -> Result<Option<Source>> {
+    async fn cargo_items(
+        &self,
+        ctx: &Ctx,
+        manager: u64,
+        building: u64,
+        sender: bool,
+    ) -> Result<Option<Source>> {
         use jmap_dumper::objects::{ZArrayProperty, ZStructProperty};
         let state_slot = self.world + self.state_offset;
         let state = strong_stamp(ctx, ctx.read(state_slot).await?).await?;
@@ -495,7 +547,7 @@ impl Reader {
         );
 
         let registry = self.persistent.basic.address;
-        let id = self.entity_id(ctx, receiver).await?;
+        let id = self.entity_id(ctx, building).await?;
         let rows = match stride {
             112 => array::<112>(ctx, address + 1456, 512)
                 .await?
@@ -537,22 +589,20 @@ impl Reader {
         let endpoint = |id: u32, sender: bool| {
             endpoints.iter().find(|row| u32_at(*row, 24) == id && (row[12] != 0) == sender)
         };
-        endpoint(id, false).context("Cargo receiver configuration unavailable")?;
+        let registered = endpoint(id, sender).is_some();
         let mut items = BTreeSet::new();
-        // Cargo records retain the selected item on the dispatcher-to-receiver
-        // link, including links that have no active shipment.
-        for row in rows.into_iter().filter(|row| row.receiver == id && row.item != 0) {
-            if endpoint(row.sender, true).is_none() {
+        // Cargo records retain selections even when there is no active shipment.
+        for row in
+            rows.into_iter().filter(|row| registered && row.building(sender) == id && row.item != 0)
+        {
+            let other = row.building(!sender);
+            if endpoint(other, !sender).is_none() {
                 continue;
             }
-            let entry =
-                lookup::<32>(ctx, registry + 48, &row.sender.to_le_bytes(), row.sender).await?;
-            let sender_handle = u64_at(&entry, 16);
-            ensure!(
-                sender_handle != receiver
-                    && self.entity_id(ctx, sender_handle).await? == row.sender
-            );
-            EntityRow::read(ctx, manager, sender_handle).await?;
+            let entry = lookup::<32>(ctx, registry + 48, &other.to_le_bytes(), other).await?;
+            let other_handle = u64_at(&entry, 16);
+            ensure!(other_handle != building && self.entity_id(ctx, other_handle).await? == other);
+            EntityRow::read(ctx, manager, other_handle).await?;
             items.insert(asset(ctx, row.item).await?);
             ensure!(items.len() <= MAX_ITEMS);
         }
@@ -611,6 +661,7 @@ impl Reader {
                         array::<80>(ctx, at, 32).await?.1.into_iter().map(Socket::decode).collect();
                 }
                 (ColumnKind::Craft, ReadKind::Source) => {
+                    node.building = true;
                     let selected: u64 = ctx.read(at).await?;
                     if selected != 0 {
                         node.source = Some(Source::Recipe(
@@ -621,26 +672,69 @@ impl Reader {
                 }
                 (ColumnKind::Inventory, ReadKind::Source) => inventory = Some(at + 552),
                 (ColumnKind::CargoReceiver, ReadKind::Source) => node.cargo_receiver = true,
+                (ColumnKind::CargoEndpoint, ReadKind::Source) => node.cargo_sender = true,
                 _ => {}
             }
             ensure!(bytes::<16>(ctx, row.columns + u64::from(column.index) * 16).await? == layout);
         }
-        if node.source.is_none()
+        // An archetype can expose crafting and inventory fragments. Use a selected recipe
+        // first, then check for an explicit filter before classifying the endpoint as unset.
+        if matches!(kind, ReadKind::Source)
+            && node.source.is_none()
             && !node.cargo_receiver
-            && let Some(at) = inventory
+            && !node.cargo_sender
         {
-            let (available, filters) = filters(ctx, at).await?;
-            node.has_inventory = available;
-            if available && filters.is_empty() {
-                node.is_junction = row.is_junction(ctx).await?;
+            if let Some(at) = inventory {
+                let (available, filters) = filters(ctx, at).await?;
+                node.building |= available;
+                if !filters.is_empty() {
+                    node.source = Some(Source::Filter(filters));
+                }
             }
-            if !filters.is_empty() {
-                node.source = Some(Source::Filter(filters));
+            if node.source.is_none()
+                && let Some(passes_through) = row.building_routes_rails(ctx).await?
+            {
+                node.building = true;
+                node.passes_through = passes_through;
             }
         }
         ensure!(EntityRow::read(ctx, manager, handle).await? == row, "Rail entity moved");
         Ok(node)
     }
+}
+
+struct Endpoint {
+    handle: u64,
+    sockets: Vec<Socket>,
+}
+
+fn orient_endpoints(
+    mut endpoints: [Option<Endpoint>; 2],
+    rail: u64,
+) -> Result<[Option<Endpoint>; 2]> {
+    if let [Some(start), Some(end)] = &endpoints {
+        ensure!(start.handle != end.handle, "Rail endpoints share an identity");
+    }
+    let [start, end] = endpoints
+        .each_ref()
+        .map(|endpoint| endpoint.as_ref().map(|e| socket_role(&e.sockets, rail)));
+    ensure!(start != Some(0) && end != Some(0), "Rail endpoint sockets disagree");
+    let forward =
+        start.is_none_or(|role| role & OUTPUT != 0) && end.is_none_or(|role| role & INPUT != 0);
+    let reverse =
+        start.is_none_or(|role| role & INPUT != 0) && end.is_none_or(|role| role & OUTPUT != 0);
+    // A bidirectional port preserves the authored spline direction when both orders agree.
+    ensure!(forward || reverse, "Rail endpoint sockets disagree");
+    if !forward {
+        endpoints.swap(0, 1);
+    }
+    Ok(endpoints)
+}
+
+fn routes_rails(placement: &str) -> bool {
+    placement
+        .strip_prefix("/Game/Chimera/Buildings/DroneConnections/")
+        .is_some_and(|path| path.starts_with("DroneJunction/") || path.starts_with("DronePole/"))
 }
 
 fn socket_role(sockets: &[Socket], rail: u64) -> u8 {
@@ -739,7 +833,11 @@ impl EntityRow {
         })
     }
 
-    async fn is_junction(&self, ctx: &Ctx) -> Result<bool> {
+    async fn building_routes_rails(&self, ctx: &Ctx) -> Result<Option<bool>> {
+        Ok(self.building_placement(ctx).await?.as_deref().map(routes_rails))
+    }
+
+    async fn building_placement(&self, ctx: &Ctx) -> Result<Option<String>> {
         for value in array::<16>(ctx, self.descriptor + 112, 64).await?.1 {
             let holder = pointer(u64_at(&value, 0))?;
             let ty = pointer(ctx.read::<u64>(holder).await?)?;
@@ -755,13 +853,13 @@ impl EntityRow {
             let slot = (holder + 8).next_multiple_of(u64::from(alignment));
             let placement: u64 = ctx.read(slot).await?;
             if placement == 0 {
-                return Ok(false);
+                return Ok(None);
             }
             let id = asset(ctx, placement).await?;
             ensure!(ctx.read::<u64>(slot).await? == placement);
-            return Ok(id.starts_with("/Game/Chimera/Buildings/DroneConnections/DroneJunction/"));
+            return Ok(Some(id));
         }
-        Ok(false)
+        Ok(None)
     }
 
     async fn bind_columns(&self, ctx: &Ctx) -> Result<Vec<Column>> {
@@ -775,6 +873,7 @@ impl EntityRow {
                 "/Script/Chimera.CrCraftingFragment" => (ColumnKind::Craft, 16),
                 "/Script/Chimera.CrInventoryFragment" => (ColumnKind::Inventory, 568),
                 "/Script/Chimera.CrPackageReceiverFragment" => (ColumnKind::CargoReceiver, 49),
+                "/Script/Chimera.CrPackageSenderReceiverFragment" => (ColumnKind::CargoEndpoint, 1),
                 _ => continue,
             };
             let size: u32 = ctx.read(ty + 0x58).await?;
@@ -828,6 +927,14 @@ struct CargoLink {
 }
 
 impl CargoLink {
+    fn building(&self, sender: bool) -> u32 {
+        if sender {
+            self.sender
+        } else {
+            self.receiver
+        }
+    }
+
     fn decode<const N: usize>(row: &[u8; N]) -> Self {
         Self {
             sender: u32_at(row, 24),
@@ -919,15 +1026,38 @@ mod tests {
     }
 
     #[test]
-    fn only_confirmed_disconnections_get_the_disconnected_status() {
-        let mut walk = Walk::default();
-        assert_eq!(walk.empty_status(), Status::NoItem);
-        walk.disconnected = true;
-        assert_eq!(walk.empty_status(), Status::Disconnected);
-        walk.unconfigured = true;
-        assert_eq!(walk.empty_status(), Status::NoItem);
-        walk.failed = true;
-        assert_eq!(walk.empty_status(), Status::Error);
+    fn a_single_endpoint_stays_on_the_correct_side_of_the_rail() {
+        let port = |role| {
+            Some(Endpoint {
+                handle: 1,
+                sockets: vec![socket(10, role, None)],
+            })
+        };
+        let side = |endpoints: [Option<Endpoint>; 2]| {
+            orient_endpoints(endpoints, 10).unwrap().map(|endpoint| endpoint.map(|e| e.handle))
+        };
+        assert_eq!(side([None, port(INPUT)]), [None, Some(1)]);
+        assert_eq!(side([port(INPUT), None]), [None, Some(1)]);
+        assert_eq!(side([None, port(OUTPUT)]), [Some(1), None]);
+        assert_eq!(side([None, port(INPUT | OUTPUT)]), [None, Some(1)]);
+        assert_eq!(side([None, None]), [None, None]);
+        assert!(orient_endpoints([port(0), None], 10).is_err());
+    }
+
+    #[test]
+    fn a_rail_support_routes_both_directions_without_an_item_filter() {
+        assert!(routes_rails(
+            "/Game/Chimera/Buildings/DroneConnections/DronePole/PoleVariants/600/BD_DronePole_600"
+        ));
+        assert!(routes_rails(
+            "/Game/Chimera/Buildings/DroneConnections/DroneJunction/DroneLane_3/BD_DroneLane_3_600"
+        ));
+        assert!(!routes_rails(
+            "/Game/Chimera/Buildings/PackageStation/PackageSender/DA_PackageSender"
+        ));
+        let sockets = [socket(10, INPUT, None), socket(20, OUTPUT, None)];
+        assert_eq!(connected_rails(&sockets, 10, Direction::Downstream).unwrap(), [20].into());
+        assert_eq!(connected_rails(&sockets, 20, Direction::Upstream).unwrap(), [10].into());
     }
 
     #[test]

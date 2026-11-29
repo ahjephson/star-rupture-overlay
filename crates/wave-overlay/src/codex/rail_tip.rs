@@ -9,6 +9,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ptr::null_mut,
+    rc::Rc,
     sync::Arc,
 };
 use windows_sys::Win32::{
@@ -32,96 +33,119 @@ struct State {
     thumbnails: RefCell<Thumbnails>,
 }
 
-fn destination_items(catalogue: &Catalogue, trace: &RailTrace) -> Option<BTreeSet<String>> {
-    let mut accepted = BTreeSet::new();
-    for requirement in trace.destination_requirements.as_ref()? {
+const FACTORY: u8 = 1;
+const STORAGE: u8 = 2;
+const DISPATCHER: u8 = 4;
+const RAIL_SUPPLY: &str = "Rail supply";
+
+fn required_items<'a>(
+    catalogue: &'a Catalogue,
+    requirements: &'a [RailSource],
+) -> Option<BTreeSet<&'a str>> {
+    let mut items = BTreeSet::new();
+    for requirement in requirements {
         match requirement {
-            RailSource::Recipe(id) => {
-                accepted.extend(
-                    catalogue.recipes.get(id)?.inputs.iter().map(|input| input.item.clone()),
-                );
-            }
+            RailSource::Recipe(id) => items
+                .extend(catalogue.recipes.get(id)?.inputs.iter().map(|input| input.item.as_str())),
             RailSource::Filter(ids) | RailSource::Cargo(ids) => {
-                accepted.extend(ids.iter().cloned())
+                items.extend(ids.iter().map(String::as_str));
             }
         }
     }
-    Some(accepted)
+    Some(items)
 }
 
-fn possible_items(catalogue: &Catalogue, trace: &RailTrace) -> (BTreeMap<String, u8>, bool) {
-    let accepted = destination_items(catalogue, trace);
-    let mut complete = trace.complete;
+fn supplied_items<'a>(
+    catalogue: &'a Catalogue,
+    sources: &'a [RailSource],
+) -> Option<BTreeMap<&'a str, u8>> {
     let mut items = BTreeMap::new();
-    for source in &trace.sources {
+    for source in sources {
         match source {
             RailSource::Recipe(id) => {
-                if let Some(recipe) = catalogue.recipes.get(id) {
-                    if accepted.as_ref().is_none_or(|ids| ids.contains(&recipe.output.item)) {
-                        *items.entry(recipe.output.item.clone()).or_default() |= 1;
-                    }
-                } else {
-                    complete = false;
-                }
+                *items.entry(catalogue.recipes.get(id)?.output.item.as_str()).or_default() |=
+                    FACTORY;
             }
             RailSource::Filter(ids) | RailSource::Cargo(ids) => {
                 let provenance = if matches!(source, RailSource::Cargo(_)) {
-                    4
+                    DISPATCHER
                 } else {
-                    2
+                    STORAGE
                 };
-                for id in ids
-                    .iter()
-                    .filter(|id| accepted.as_ref().is_none_or(|items| items.contains(*id)))
-                {
-                    *items.entry(id.clone()).or_default() |= provenance;
+                for id in ids {
+                    *items.entry(id.as_str()).or_default() |= provenance;
                 }
             }
         }
     }
-    (items, complete)
+    Some(items)
 }
 
-fn supply_text(
-    catalogue: &Catalogue,
-    trace: &RailTrace,
-) -> Option<(&'static str, String, Vec<String>)> {
-    let (items, complete) = possible_items(catalogue, trace);
-    let label = if items.len() > 1 {
-        "Possible items"
-    } else if !complete {
-        "Possible item"
-    } else {
-        match items.values().next()? {
-            1 => "Factory",
-            2 => "Storage",
-            4 => "Dispatcher",
-            _ => "Rail supply",
-        }
+#[derive(Debug, PartialEq, Eq)]
+enum Resolution<'a> {
+    Empty,
+    Indeterminate,
+    Item {
+        label: &'static str,
+        id: &'a str,
+    },
+}
+
+fn resolve_items<'a>(
+    sources: &BTreeMap<&'a str, u8>,
+    destinations: &BTreeSet<&'a str>,
+) -> Resolution<'a> {
+    let source = sources.first_key_value().map(|(&item, _)| item);
+    let destination = destinations.first().copied();
+    let item = |label, id| Resolution::Item {
+        label,
+        id,
     };
-    let mut rows = items.keys().filter_map(|id| catalogue.items.get(id)).collect::<Vec<_>>();
-    rows.sort_by(|a, b| a.name.cmp(&b.name));
-    let first = rows.first()?;
-    let (title, icons) = match rows.as_slice() {
-        [_] => (first.name.clone(), vec![first.icon.clone()]),
-        [a, b] => (format!("{} / {}", a.name, b.name), vec![a.icon.clone(), b.icon.clone()]),
-        [a, b, rest @ ..] => {
-            (format!("{} +{}", a.name, rest.len() + 1), vec![a.icon.clone(), b.icon.clone()])
-        }
-        [] => return None,
+    let id = match (sources.len(), destinations.len(), source, destination) {
+        (0, 0, _, _) => return Resolution::Empty,
+        (0, 1, _, Some(id)) => return item("Expects (not connected)", id),
+        (1, 0, Some(id), _) => return item("Provides (not connected)", id),
+        (1, 1, Some(source), Some(destination)) if source == destination => source,
+        (1, 2.., Some(id), _) | (2.., 1, _, Some(id)) => id,
+        _ => return Resolution::Indeterminate,
     };
-    Some((label, title, icons))
+    let label = match sources.get(id) {
+        Some(&FACTORY) => "Factory",
+        Some(&STORAGE) => "Storage",
+        Some(&DISPATCHER) => "Dispatcher",
+        _ => RAIL_SUPPLY,
+    };
+    item(label, id)
+}
+
+fn trace_text(catalogue: &Catalogue, trace: &RailTrace) -> (&'static str, String, Vec<String>) {
+    let diagnostic = |title: &str| (RAIL_SUPPLY, title.into(), Vec::new());
+    let (Some(sources), Some(destinations)) = (
+        supplied_items(catalogue, &trace.sources),
+        required_items(catalogue, &trace.destination_requirements),
+    ) else {
+        return diagnostic("Indeterminate");
+    };
+    match resolve_items(&sources, &destinations) {
+        Resolution::Empty if trace.unconfigured_source => diagnostic("No source item selected"),
+        Resolution::Empty => diagnostic("No item identified"),
+        Resolution::Indeterminate => diagnostic("Indeterminate"),
+        Resolution::Item {
+            label,
+            id,
+        } => catalogue
+            .items
+            .get(id)
+            .map(|item| (label, item.name.clone(), vec![item.icon.clone()]))
+            .unwrap_or_else(|| diagnostic("No item identified")),
+    }
 }
 
 impl State {
     fn new(catalogue: Arc<Prepared>, key: RailStatus, scale: f64) -> Self {
-        let status_text = |label, title: &str| (label, title.into(), Vec::new());
         let (label, title, icons) = match &key {
-            RailStatus::Disconnected => status_text("Disconnected", "Rail connection missing"),
-            RailStatus::NoItem => status_text("Rail supply", "No item identified"),
-            RailStatus::Error => status_text("Error", "Couldn’t trace this rail"),
-            RailStatus::Supply(trace) => supply_text(&catalogue.catalogue, trace)
-                .unwrap_or_else(|| status_text("Rail supply", "No item identified")),
+            RailStatus::Trace(trace) => trace_text(&catalogue.catalogue, trace),
+            RailStatus::Error => ("Error", "Couldn’t trace this rail".into(), Vec::new()),
         };
         Self {
             catalogue,
@@ -166,7 +190,8 @@ fn outline() -> [POINT; 5] {
 
 pub(super) struct Window {
     hwnd: HWND,
-    state: Box<State>,
+    state: Rc<RefCell<State>>,
+    location: POINT,
 }
 
 pub(super) fn update(
@@ -197,41 +222,48 @@ pub(super) fn update(
         x: origin.x + (rect.right / 2 + pixels(28)).min(rect.right - pixels(WIDTH + 12)),
         y: origin.y + (rect.bottom / 2 + pixels(29)).min(rect.bottom - pixels(HEIGHT + 12)),
     };
-    if !settings.show_diagnostics && window.as_ref().is_some_and(|w| w.state.icons.is_empty()) {
-        *window = None;
-    }
     if window.as_ref().is_none_or(|w| {
-        w.state.key != source
-            || w.state.scale != scale
-            || !Arc::ptr_eq(&w.state.catalogue, &catalogue)
+        let state = w.state.borrow();
+        state.key != source || state.scale != scale || !Arc::ptr_eq(&state.catalogue, &catalogue)
     }) {
         let state = State::new(catalogue, source, scale);
-        *window = if settings.show_diagnostics || !state.icons.is_empty() {
-            Window::open(state, location)
+        if !settings.show_diagnostics && state.icons.is_empty() {
+            *window = None;
+            return;
+        }
+        if let Some(current) = window.as_mut().filter(|w| w.state.borrow().scale == scale) {
+            // Keep the address installed in GWLP_USERDATA and repaint the same window.
+            current.state.replace(state);
+            // SAFETY: Invalidation queues a paint for the owned window after the state update.
+            unsafe { InvalidateRect(current.hwnd, null_mut(), 0) };
         } else {
-            None
-        };
+            *window = Window::open(state, location, game);
+        }
     }
-    if let Some(window) = window {
-        // SAFETY: This sets only scalar position/style values on the owned non-activating HWND.
-        unsafe {
-            SetWindowPos(
-                window.hwnd,
-                HWND_TOPMOST,
-                location.x,
-                location.y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+    if let Some(current) = window {
+        if !settings.show_diagnostics && current.state.borrow().icons.is_empty() {
+            *window = None;
+        } else {
+            current.move_to(location);
+            // SAFETY: The visibility check only queries this thread's owned window.
+            if unsafe { IsWindowVisible(current.hwnd) } == 0 {
+                current.follow(game);
+            }
         }
     }
 }
 
 impl Window {
-    fn open(state: State, location: POINT) -> Option<Self> {
+    pub(super) fn follow(&self, game: HWND) {
+        crate::stacking::follow_game(self.hwnd, game);
+    }
+
+    pub(super) fn is_diagnostic(&self) -> bool {
+        self.state.borrow().icons.is_empty()
+    }
+
+    fn open(state: State, location: POINT, game: HWND) -> Option<Self> {
         let name = wide("StarRuptureOverlayRailTooltip");
-        let state = Box::new(state);
         // SAFETY: The class and title buffers are live during synchronous registration and
         // creation. The heap allocation stays live and at a stable address until after destruction.
         unsafe {
@@ -246,7 +278,7 @@ impl Window {
                 return None;
             }
             let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                crate::stacking::EXTENDED_STYLE,
                 name.as_ptr(),
                 name.as_ptr(),
                 WS_POPUP,
@@ -262,6 +294,11 @@ impl Window {
             if hwnd.is_null() {
                 return None;
             }
+            // A transparent layered window passes input to the game even across processes.
+            if SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == 0 {
+                DestroyWindow(hwnd);
+                return None;
+            }
             let points = outline().map(|point| POINT {
                 x: state.pixels(point.x),
                 y: state.pixels(point.y),
@@ -270,11 +307,35 @@ impl Window {
             if !region.is_null() && SetWindowRgn(hwnd, region, 0) == 0 {
                 DeleteObject(region);
             }
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&*state as *const State) as isize);
+            let state = Rc::new(RefCell::new(state));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&state) as isize);
+            crate::stacking::follow_game(hwnd, game);
             Some(Self {
                 hwnd,
                 state,
+                location,
             })
+        }
+    }
+
+    fn move_to(&mut self, location: POINT) {
+        if (self.location.x, self.location.y) == (location.x, location.y) {
+            return;
+        }
+        // SAFETY: The handle belongs to this panel. Moving it leaves activation and z-order alone.
+        if unsafe {
+            SetWindowPos(
+                self.hwnd,
+                null_mut(),
+                location.x,
+                location.y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        } != 0
+        {
+            self.location = location;
         }
     }
 }
@@ -300,8 +361,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
             unsafe {
                 let mut paint = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut paint);
-                let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const State;
-                if let Some(state) = state.as_ref() {
+                let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<State>;
+                if let Some(state) = state.as_ref()
+                    && let Ok(state) = state.try_borrow()
+                {
                     let drawing = Drawing::scaled(dc, state.scale);
                     drawing.polygon(&outline(), PANEL, DIM);
                     let accent = [
@@ -322,9 +385,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                             y: HEIGHT - 2,
                         },
                     ];
-                    let color = match state.key {
-                        RailStatus::Error | RailStatus::Disconnected => ORANGE,
-                        _ => CYAN,
+                    let color = if state.icons.is_empty() {
+                        ORANGE
+                    } else {
+                        CYAN
                     };
                     drawing.polygon(&accent, color, color);
                     let mut x = 14;
@@ -361,5 +425,41 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
         }
         // SAFETY: Windows handles default messages for this native window class.
         _ => unsafe { DefWindowProcW(hwnd, message, w, l) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rail_item_resolution_uses_distinct_types_on_both_sides() {
+        let one = BTreeMap::from([("acid", STORAGE)]);
+        let many = BTreeMap::from([("acid", STORAGE), ("ore", FACTORY)]);
+        let none = BTreeMap::new();
+        let no_destination = BTreeSet::new();
+        let acid = BTreeSet::from(["acid"]);
+        let ore = BTreeSet::from(["ore"]);
+        let multiple_destinations = BTreeSet::from(["acid", "ore"]);
+        let item = |label, id| Resolution::Item {
+            label,
+            id,
+        };
+
+        assert_eq!(resolve_items(&none, &no_destination), Resolution::Empty);
+        assert_eq!(resolve_items(&none, &acid), item("Expects (not connected)", "acid"));
+        assert_eq!(resolve_items(&one, &no_destination), item("Provides (not connected)", "acid"));
+        assert_eq!(resolve_items(&one, &acid), item("Storage", "acid"));
+        assert_eq!(resolve_items(&one, &multiple_destinations), item("Storage", "acid"));
+        assert_eq!(resolve_items(&many, &ore), item("Factory", "ore"));
+        assert_eq!(resolve_items(&many, &BTreeSet::from(["water"])), item(RAIL_SUPPLY, "water"));
+        for (sources, destinations) in [
+            (&one, &ore),
+            (&none, &multiple_destinations),
+            (&many, &no_destination),
+            (&many, &multiple_destinations),
+        ] {
+            assert_eq!(resolve_items(sources, destinations), Resolution::Indeterminate);
+        }
     }
 }
