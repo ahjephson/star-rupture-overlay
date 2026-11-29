@@ -19,6 +19,13 @@ for (const path of ['index.html', ...pages.map(page => `guides/${page.slug}.html
   const schema = JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)[1]);
   assert.equal(schema['@context'], 'https://schema.org');
   assert.ok(schema['@graph'].some(item => item['@type'] === (path === 'index.html' ? 'SoftwareApplication' : 'BreadcrumbList')));
+  const imageLinks = [...html.matchAll(/<a\b[^>]*href="(?:\.\.\/)?assets\/[^"]+\.(?:png|webp|jpe?g)"[^>]*>/g)];
+  if (path === 'index.html') {
+    assert.equal((html.match(/<dialog class="screenshot-dialog"/g) || []).length, 1);
+    for (const [link] of imageLinks) assert.match(link, /\bdata-screenshot\b/);
+  } else {
+    assert.equal(imageLinks.length, 0, `${path}: guide screenshots are displayed inline`);
+  }
   for (const [image] of html.matchAll(/<img\b[^>]*>/g)) {
     assert.match(image, /\bwidth="\d+"/, `${path}: reserve image width`);
     assert.match(image, /\bheight="\d+"/, `${path}: reserve image height`);
@@ -64,12 +71,12 @@ assert.ok(downloads.includes('href="https://github.com/ahjephson/star-rupture-ov
 assert.ok(home.includes('href="' + publicSite + 'downloads/latest.zip">Download for Update 3'));
 assert.ok(home.includes('href="' + latestNotes + '">See what’s changed ↗'));
 const install = await readFile(new URL('guides/install.html', root), 'utf8');
-assert.ok(install.includes('href="' + latestNotes + '">latest Update 3 release'));
+assert.ok(install.includes('href="' + latestNotes + '">latest overlay release'));
 for (const guide of ['install', 'features', 'settings', 'help']) {
   const html = await readFile(new URL(`guides/${guide}.html`, root), 'utf8');
   const article = html.match(/<article class="guide-prose">([\s\S]*?)<\/article>/)?.[1];
   assert.ok(article, `${guide}: main guide content exists`);
-  assert.doesNotMatch(article, /\bUpdate 2\b|href="update-two\.html"/i, `${guide}: keep legacy instructions out of the article`);
+  assert.doesNotMatch(article, /\bUpdate [23]\b|href="update-two\.html"/i, `${guide}: keep version-specific instructions out of the current guide`);
   assert.ok(html.includes('href="update-two.html">Update 2 instructions</a>'), `${guide}: link to the legacy guide from the sidebar`);
 }
 const legacy = await readFile(new URL('guides/update-two.html', root), 'utf8');
