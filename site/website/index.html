@@ -8,7 +8,8 @@
   <meta name="description" content="Look up recipes and upgrades in the Codex, keep ingredients in view, follow your Personal Markers in the compass, all while the rupture timer counts down.">
   <title>StarRupture Overlay | Wave Timer, Codex &amp; Navigation</title>
   <link rel="icon" href="assets/overlay-mark.png">
-  <link rel="stylesheet" href="styles.css?v=hero-tagline">
+  <link rel="stylesheet" href="styles.css?v=guide-navigation">
+  <script src="navigation.js?v=guide-navigation" defer></script>
 <!-- SEO:start -->
 <link rel="canonical" href="https://ahjephson.dev/star-rupture-overlay/">
 <meta property="og:type" content="website">
@@ -32,7 +33,7 @@
   <a class="skip" href="#main">Skip to content</a>
   <header class="site-header"><div class="wrap header-inner">
     <a class="brand" href="./"><img src="assets/overlay-mark.png" width="36" height="36" alt=""><span>StarRupture <strong>Overlay</strong></span></a>
-    <nav aria-label="Main navigation"><a href="#wave">Wave Timer</a><a href="#gameplay-info">Gameplay info</a><a href="#navigation">Navigation</a><a href="#get-started">Downloads</a><a href="guides/install.html">Guides</a></nav>
+    <nav aria-label="Main navigation"><a href="#get-started">Download</a><a href="#wave">Wave Timer</a><a href="#gameplay-info">Gameplay info</a><a href="#navigation">Navigation</a><a href="guides/install.html">Guides</a></nav>
   </div></header>
   <main id="main">
     <section class="hero wrap" id="features" aria-labelledby="page-title">
@@ -63,16 +64,16 @@
         </a>
       </div>
     </section>
-    <section id="get-started" class="wrap section downloads">
-      <h2>Download <span class="amber">StarRupture Overlay.</span></h2>
+    <section class="wrap section downloads" aria-labelledby="get-started">
+      <h2 id="get-started">Download <span class="amber">StarRupture Overlay.</span></h2>
       <div class="download-card download-current">
         <div><h3>For StarRupture Update 3</h3><p class="download-version" id="update-3-version">StarRupture Overlay</p><p>Latest stable build for Steam on Windows 10 or 11 (64-bit).</p></div>
         <div class="download-actions"><a class="button primary" id="update-3-download" href="https://ahjephson.dev/star-rupture-overlay/downloads/latest.zip">Download for Update 3 <span aria-hidden="true">↓</span></a><p class="release-note"><a id="update-3-release-notes" href="https://ahjephson.dev/star-rupture-overlay/releases/latest">See what’s changed ↗</a></p></div>
       </div>
       <div class="download-links"><p>Still on StarRupture Update 2? <a class="text-link" href="guides/downloads.html#update-2">Get the older build ↗</a></p><a class="text-link" href="guides/downloads.html">All downloads ↗</a><a class="text-link" href="guides/install.html">Setup guide ↗</a></div>
     </section>
-    <section class="wrap section feature-group-detail" id="wave">
-      <h2>Wave Timer</h2>
+    <section class="wrap section feature-group-detail" aria-labelledby="wave">
+      <h2 id="wave">Wave Timer</h2>
       <div class="feature-grid feature-showcase">
       <article class="feature feature-overview timer-feature">
         <div class="feature-content">
@@ -89,8 +90,8 @@
       </article>
       </div>
     </section>
-    <section class="wrap section feature-group-detail" id="gameplay-info">
-      <h2>Gameplay info</h2>
+    <section class="wrap section feature-group-detail" aria-labelledby="gameplay-info">
+      <h2 id="gameplay-info">Gameplay info</h2>
     <section class="feature-detail codex-detail" id="codex">
       <h3>Codex</h3><p>Press <kbd>K</kbd> to open the Codex in game. Search recipes, buildings and interiors, or browse equipment and corporation progress. Follow links to ingredients, producers and unlock requirements. Use Back and Forward to retrace your steps.</p>
       <fieldset class="codex-carousel">
@@ -176,8 +177,8 @@
       </article>
       </div>
     </section>
-    <section class="wrap section feature-group-detail" id="navigation">
-      <h2>Navigation</h2>
+    <section class="wrap section feature-group-detail" aria-labelledby="navigation">
+      <h2 id="navigation">Navigation</h2>
       <div class="feature-grid feature-showcase">
       <article class="feature feature-overview" id="compass">
         <div class="feature-content">

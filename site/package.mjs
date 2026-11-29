@@ -22,7 +22,7 @@ export async function packageSite(repository, production = false) {
   while (queue.length) {
     const path = queue.shift();
     if (files.has(path)) continue;
-    assert.match(path, /^(?:index\.html|styles\.css|guides\/[a-z-]+\.html|assets\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.(?:png|jpg|webp|svg)|assets\/video\/[a-z0-9-]+\.mp4)$/, `Unapproved public file: ${path}`);
+    assert.match(path, /^(?:index\.html|styles\.css|navigation\.js|guides\/[a-z-]+\.html|assets\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.(?:png|jpg|webp|svg)|assets\/video\/[a-z0-9-]+\.mp4)$/, `Unapproved public file: ${path}`);
     const file = resolve(source, path);
     assert.ok(relative(source, file) && !relative(source, file).startsWith('..' + sep));
     // Reject symlinked parents as well as linked files.

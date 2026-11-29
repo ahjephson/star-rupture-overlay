@@ -23,6 +23,12 @@ for (const path of ['index.html', ...pages.map(page => `guides/${page.slug}.html
     assert.match(image, /\bwidth="\d+"/, `${path}: reserve image width`);
     assert.match(image, /\bheight="\d+"/, `${path}: reserve image height`);
   }
+  if (path.startsWith('guides/')) {
+    const sidebar = html.match(/<nav aria-label="Player guides">([\s\S]*?)<\/nav>/)?.[1];
+    const current = [...(sidebar ?? '').matchAll(/href="([^"]+)" aria-current="page"/g)];
+    assert.equal(current.length, 1, `${path}: one current guide in the sidebar`);
+    assert.equal(current[0][1], path.slice('guides/'.length));
+  }
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
   assert.equal(ids.length, new Set(ids).size, `${path}: IDs must be unique`);
   for (const [, value] of html.matchAll(/(?:href|src|poster)="([^"]+)"/g)) {
@@ -40,7 +46,7 @@ for (const path of ['index.html', ...pages.map(page => `guides/${page.slug}.html
 const home = await readFile(new URL('index.html', root), 'utf8');
 const groupIds = ['wave', 'gameplay-info', 'navigation'];
 assert.deepEqual([...home.matchAll(/class="feature-group" href="#([^"]+)"/g)].map(match => match[1]), groupIds);
-assert.deepEqual([...home.matchAll(/class="wrap section feature-group-detail" id="([^"]+)"/g)].map(match => match[1]), groupIds);
+assert.deepEqual([...home.matchAll(/class="wrap section feature-group-detail" aria-labelledby="([^"]+)"/g)].map(match => match[1]), groupIds);
 assert.ok(home.indexOf('id="features"') < home.indexOf('id="get-started"'));
 assert.ok(home.indexOf('id="get-started"') < home.indexOf('id="wave"'));
 assert.ok(home.indexOf('id="rail-tooltip"') < home.indexOf('id="navigation"'));
