@@ -1,9 +1,24 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 — 2026-11-29
 
-- Enable a minimap in its own Settings tab. Choose North up or Heading up, set its size, and choose which unlocked landmark types to show.
-- The minimap follows your character after the in-game map unlock, shows your personal marker, and marks the nearest Habitat, Base Core, Zipline and Teleporter. The terrain reflects the current radiation layer.
+This Windows x64 release supports StarRupture Update 3: Custom Game on Steam (game version 0.4.0, build 130045).
+
+### Minimap
+
+- Enable the minimap in **Settings > Minimap** after unlocking the in-game map. Choose **North up** or **Heading up** and adjust its size and transparency.
+- See your Personal Marker and the nearest enabled Habitat, Base Core, Zipline and Teleporter. The legend shows distances, and smaller, faded icons mark landmarks beyond the map edge. The terrain reflects your world’s current radiation layer.
+- While you ride a zipline, the minimap draws the part of the route in view ahead of and behind you, including curves.
+
+### Rail tooltip
+
+- Hold your crosshair on a logistics rail to see which item it’s set up to carry. The tooltip traces in both directions through supports and junctions and can follow a Cargo Receiver back to its paired Dispatcher.
+- **Expects** shows the destination’s item when the trace finds no configured supply. **Provides** shows the source’s item when it finds no configured downstream requirement. The tooltip also reports ambiguous or incomplete traces.
+- Use **Settings > Rail tooltip** to change the aim delay or tooltip size, hide diagnostic messages, or turn the feature off.
+
+### Loading screens
+
+- Overlay panels stay hidden during loading screens, including when opening a world or using a teleporter.
 
 ## 1.2.1 — 2026-11-24
 
