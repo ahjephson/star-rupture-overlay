@@ -59,6 +59,17 @@ assert.ok(home.includes('href="' + publicSite + 'downloads/latest.zip">Download 
 assert.ok(home.includes('href="' + latestNotes + '">See what’s changed ↗'));
 const install = await readFile(new URL('guides/install.html', root), 'utf8');
 assert.ok(install.includes('href="' + latestNotes + '">latest Update 3 release'));
+for (const guide of ['install', 'features', 'settings', 'help']) {
+  const html = await readFile(new URL(`guides/${guide}.html`, root), 'utf8');
+  const article = html.match(/<article class="guide-prose">([\s\S]*?)<\/article>/)?.[1];
+  assert.ok(article, `${guide}: main guide content exists`);
+  assert.doesNotMatch(article, /\bUpdate 2\b|href="update-two\.html"/i, `${guide}: keep legacy instructions out of the article`);
+  assert.ok(html.includes('href="update-two.html">Update 2 instructions</a>'), `${guide}: link to the legacy guide from the sidebar`);
+}
+const legacy = await readFile(new URL('guides/update-two.html', root), 'utf8');
+assert.ok(downloads.includes('href="update-two.html">Update 2 instructions'));
+assert.ok(legacy.includes('Hotfix 0.3.5') && legacy.includes('starrupture-overlay-v1.0.0-windows-x64.zip'));
+assert.ok(legacy.includes('href="install.html#checksum"') && legacy.includes('Alt+X'));
 assert.doesNotMatch(home, /latest\.json|latest-release-links/);
 assert.doesNotMatch(home, /v1\.1\.0-update3\.1|UPDATE 3 PREVIEW|UPDATE 3 PRE-RELEASE/);
 const codexTabs = [...home.matchAll(/<input type="radio" name="codex-tab" id="codex-tab-([a-z]+)"( checked)?>/g)];

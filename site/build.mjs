@@ -7,7 +7,7 @@ const index = await readFile(new URL('index.html', root), 'utf8');
 await writeFile(new URL('index.html', root), withSEO(index, 'index.html'));
 const header = index.match(/  <header[\s\S]*?<\/header>/)[0].replace('href="./"', 'href="../"').replace('src="assets/', 'src="../assets/').replaceAll('href="#', 'href="../#').replace('href="guides/install.html"', 'href="install.html"');
 const footer = index.match(/  <footer[\s\S]*?<\/footer>/)[0];
-const nav = pages.map(page => `<a href="${page.slug}.html">${page.nav}</a>`).join('');
+const nav = pages.filter(page => page.nav).map(page => `<a href="${page.slug}.html">${page.nav}</a>`).join('');
 await mkdir(new URL('guides/', root), { recursive: true });
 for (const page of pages) {
   const html = `<!doctype html>
