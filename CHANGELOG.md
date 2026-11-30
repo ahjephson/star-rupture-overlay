@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1 — 2026-11-30
+
+This Windows x64 release supports StarRupture Update 3: Custom Game on Steam (game version 0.4.0, build 130045).
+
+- The minimap now shows unexplored terrain in black and reveals it as you explore. Your Personal Marker stays visible over the fog.
+- Check **Hide fog of war** in **Settings > Minimap** to show all terrain. Fog is visible by default.
+
+
 ## 1.3.0 — 2026-11-29
 
 This Windows x64 release supports StarRupture Update 3: Custom Game on Steam (game version 0.4.0, build 130045).
