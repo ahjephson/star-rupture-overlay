@@ -11,6 +11,8 @@ use jmap_dumper::{
 };
 use starrupture_observation_model::observation::LiveContext;
 use std::path::Path as FilePath;
+#[path = "fog.rs"]
+mod fog;
 #[path = "landmarks.rs"]
 mod landmarks;
 #[path = "zipline_path.rs"]

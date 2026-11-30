@@ -1430,6 +1430,7 @@ unsafe fn compass_tick(window: HWND) {
     let enabled = allowed && focused && crate::compass::gameplay_cursor();
     r.navigation.configure(configured);
     r.navigation.set_minimap(settings.minimap.enabled);
+    r.navigation.set_fog_of_war(settings.minimap.enabled && !settings.minimap.hide_fog_of_war);
     r.navigation.set(enabled);
     if allowed && !focused {
         let retain = !r.no_world && r.connection.connected;

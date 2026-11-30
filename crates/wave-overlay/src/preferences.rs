@@ -117,6 +117,7 @@ pub struct MinimapSettings {
     pub view: MinimapView,
     pub size: MinimapSize,
     pub transparency: u16,
+    pub hide_fog_of_war: bool,
     pub landmarks: [bool; 4],
 }
 impl Default for MinimapSettings {
@@ -126,6 +127,7 @@ impl Default for MinimapSettings {
             view: MinimapView::NorthUp,
             size: MinimapSize::Medium,
             transparency: 0,
+            hide_fog_of_war: false,
             landmarks: [true; 4],
         }
     }
@@ -535,6 +537,7 @@ mod feature_preferences_tests {
         assert_eq!(old.wave_stages, WaveStages::default());
         assert_eq!(old.compass, CompassSettings::default());
         assert_eq!(old.rail_tooltip, RailTooltipSettings::default());
+        assert!(!old.minimap.hide_fog_of_war);
         let configured = Preferences {
             wave_enabled: false,
             wave_stages: WaveStages {
@@ -554,6 +557,7 @@ mod feature_preferences_tests {
                 view: MinimapView::HeadingUp,
                 size: MinimapSize::Large,
                 transparency: 35,
+                hide_fog_of_war: true,
                 landmarks: [true, false, true, false],
             },
             rail_tooltip: RailTooltipSettings {

@@ -6,6 +6,7 @@ pub struct Control {
     configured: AtomicBool,
     sampling: AtomicBool,
     minimap: AtomicBool,
+    fog_of_war: AtomicBool,
 }
 impl Control {
     pub fn set_minimap(&self, enabled: bool) {
@@ -13,6 +14,12 @@ impl Control {
     }
     pub fn minimap_enabled(&self) -> bool {
         self.minimap.load(Ordering::Relaxed)
+    }
+    pub fn set_fog_of_war(&self, enabled: bool) {
+        self.fog_of_war.store(enabled, Ordering::Relaxed);
+    }
+    pub fn fog_of_war_enabled(&self) -> bool {
+        self.fog_of_war.load(Ordering::Relaxed)
     }
     /// Prepare metadata while configured, independently of gameplay visibility.
     pub fn configure(&self, enabled: bool) {
@@ -59,6 +66,69 @@ impl ZiplineRoute {
     }
 }
 
+pub const FOG_TILE_SIDE: usize = 128;
+pub const FOG_MAP_TILES: usize = 6;
+pub const MAP_TILE_WORLD_UNITS: f64 = 100_000.;
+pub const MAP_PIVOT: [f64; 2] = [-480_000., -380_000.];
+const FOG_WINDOW_SIDE: usize = FOG_TILE_SIDE * 3;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FogMask {
+    first_tile: [usize; 2],
+    revealed: [u8; FOG_WINDOW_SIDE * FOG_WINDOW_SIDE / 8],
+}
+
+impl FogMask {
+    pub fn new(world: [f64; 2]) -> Option<Self> {
+        let local =
+            std::array::from_fn::<_, 2, _>(|i| (world[i] - MAP_PIVOT[i]) / MAP_TILE_WORLD_UNITS);
+        if !local.iter().all(|&v| (0.0..FOG_MAP_TILES as f64).contains(&v)) {
+            return None;
+        }
+        Some(Self {
+            first_tile: local.map(|v| (v as usize).saturating_sub(1).min(FOG_MAP_TILES - 3)),
+            revealed: [0; FOG_WINDOW_SIDE * FOG_WINDOW_SIDE / 8],
+        })
+    }
+
+    pub fn tiles(&self) -> impl Iterator<Item = [usize; 2]> + use<> {
+        let [x, y] = self.first_tile;
+        (0..9).map(move |i| [x + i % 3, y + i / 3])
+    }
+
+    pub fn set_tile(&mut self, [x, y]: [usize; 2], data: &[u8]) -> bool {
+        let index = |v: usize, i: usize| v.checked_sub(self.first_tile[i]).filter(|&n| n < 3);
+        let (Some(x), Some(y)) = (index(x, 0), index(y, 1)) else {
+            return false;
+        };
+        if data.len() != FOG_TILE_SIDE * FOG_TILE_SIDE || data.iter().any(|&b| b != 0 && b != 255) {
+            return false;
+        }
+        for (row, cells) in data.as_chunks::<FOG_TILE_SIDE>().0.iter().enumerate() {
+            let offset = ((y * FOG_TILE_SIDE + row) * FOG_WINDOW_SIDE + x * FOG_TILE_SIDE) / 8;
+            for (i, group) in cells.as_chunks::<8>().0.iter().enumerate() {
+                self.revealed[offset + i] =
+                    group.iter().enumerate().fold(0, |bits, (i, &value)| bits | ((value & 1) << i));
+            }
+        }
+        true
+    }
+
+    pub fn revealed(&self, [x, y]: [i32; 2]) -> bool {
+        let x = x - (self.first_tile[0] * FOG_TILE_SIDE) as i32;
+        let y = y - (self.first_tile[1] * FOG_TILE_SIDE) as i32;
+        if !(0..FOG_WINDOW_SIDE as i32).contains(&x) || !(0..FOG_WINDOW_SIDE as i32).contains(&y) {
+            return false;
+        }
+        let index = y as usize * FOG_WINDOW_SIDE + x as usize;
+        (self.revealed[index / 8] & (1 << (index % 8))) != 0
+    }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>()
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Sample {
     pub riding_zipline: bool,
@@ -66,6 +136,8 @@ pub struct Sample {
     pub landmark_unlocked: [bool; 4],
     pub landmarks: [Option<[f64; 2]>; 4],
     pub terrain_layer: Option<TerrainLayer>,
+    #[serde(skip)]
+    pub fog: Option<std::sync::Arc<FogMask>>,
     pub started_ms: u64,
     pub finished_ms: u64,
     pub heading: f64,
@@ -211,6 +283,7 @@ mod tests {
     #[test]
     fn navigation_rejects_stale_torn_and_nonfinite_evidence() {
         let s = Sample {
+            fog: None,
             terrain_layer: None,
             landmarks: [None; 4],
             landmark_unlocked: [false; 4],

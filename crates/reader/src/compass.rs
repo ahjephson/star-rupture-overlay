@@ -272,6 +272,7 @@ impl Binding {
                 started_ms: started,
                 finished_ms: super::overlay_stream::clock_ms(),
                 heading,
+                fog: None,
                 terrain_layer: None,
                 landmarks: [None; 4],
                 landmark_unlocked: [false; 4],
@@ -541,9 +542,11 @@ mod tests {
         std::fs::create_dir_all(&directory)?;
         let ride = std::env::var_os("OVERLAY_MINIMAP_REQUIRE_RIDE").is_some();
         let require_path = std::env::var_os("OVERLAY_MINIMAP_REQUIRE_ZIPLINE_PATH").is_some();
+        let require_fog = std::env::var_os("OVERLAY_MINIMAP_REQUIRE_FOG").is_some();
         let all_landmarks = std::env::var_os("OVERLAY_MINIMAP_REQUIRE_LANDMARKS").is_some();
         let begin = Instant::now();
         let mut first_map = None;
+        let mut first_fog = None;
         let mut first_landmarks = None;
         let sample_count = if all_landmarks || require_path {
             120
@@ -567,6 +570,7 @@ mod tests {
         navigation.configure(true);
         navigation.set(true);
         navigation.set_minimap(true);
+        navigation.set_fog_of_war(require_fog);
         let mut samples = Vec::new();
         let result = crate::overlay_stream::run_with_navigation(
             &directory,
@@ -577,12 +581,16 @@ mod tests {
                     && sample.terrain_layer.is_some()
                 {
                     first_map.get_or_insert(begin.elapsed());
+                    if sample.fog.is_some() {
+                        first_fog.get_or_insert(begin.elapsed());
+                    }
                     if sample.landmarks.iter().all(Option::is_some) {
                         first_landmarks.get_or_insert(begin.elapsed());
                     }
                 }
                 if let Payload::Compass(Some(sample)) = message.payload
                     && sample.map_position.is_some()
+                    && (!require_fog || sample.fog.is_some())
                     && (!ride || sample.riding_zipline)
                     && (!require_path || sample.zipline_route.is_some())
                     && (!all_landmarks || sample.landmarks.iter().all(Option::is_some))
@@ -655,6 +663,12 @@ mod tests {
             samples.iter().all(|sample| sample.terrain_layer.is_some()),
             "Live radiation level unavailable"
         );
+        if require_fog {
+            println!(
+                "First fog mask: {first_fog:?}; validated fog masks delivered on {} consecutive samples",
+                samples.len()
+            );
+        }
         let mut read_times: Vec<_> =
             samples.iter().map(|sample| sample.finished_ms - sample.started_ms).collect();
         read_times.sort_unstable();

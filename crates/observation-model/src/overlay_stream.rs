@@ -35,6 +35,10 @@ pub struct WorldSample {
     pub statistics: Statistics,
 }
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "keep frequent compass samples inline in the bounded mailbox"
+)]
 pub enum Payload {
     Ready,
     Menu(MenuSample),
@@ -66,9 +70,10 @@ impl Message {
                 .heap_bytes()
                 .and_then(|n| n.checked_add(std::mem::size_of::<WorldSample>())),
             Payload::Unavailable(reason) => Some(reason.capacity()),
-            Payload::Compass(Some(sample)) => {
-                Some(sample.zipline_route.as_ref().map_or(0, |route| route.heap_bytes()))
-            }
+            Payload::Compass(Some(sample)) => Some(
+                sample.zipline_route.as_ref().map_or(0, |route| route.heap_bytes())
+                    + sample.fog.as_ref().map_or(0, |fog| fog.heap_bytes()),
+            ),
             _ => Some(0),
         };
         heap.and_then(|n| {

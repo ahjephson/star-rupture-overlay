@@ -197,6 +197,7 @@ mod tests {
             heading: 0.,
             map_heading: Some(0.),
             map_position: Some([10., 20.]),
+            fog: None,
             terrain_layer: Some(TerrainLayer::Initial),
             landmarks: [None; 4],
             landmark_unlocked: [false; 4],

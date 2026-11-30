@@ -259,7 +259,7 @@ fn run_landmarks(
                 session = None;
                 due = Instant::now();
             }
-            if let Some(epoch) = requested
+            if let Some((epoch, position)) = requested
                 && Instant::now() >= due
             {
                 budget.renew(250);
@@ -267,6 +267,17 @@ fn run_landmarks(
                     session = attach_shared(&hub, budget.clone()).await.ok();
                 }
                 if let Some(session) = session.as_mut() {
+                    if control.fog_of_war_enabled() {
+                        budget.renew(50);
+                        if let Ok(fog) = session
+                            .live
+                            .fog_snapshot(&session.process, &session.base, position)
+                            .await
+                        {
+                            hub.publish_fog(epoch, fog);
+                        }
+                    }
+                    budget.renew(250);
                     let started = Instant::now();
                     match session.live.landmark_snapshot(&session.process, &session.base).await {
                         Ok(snapshot) => {
@@ -499,8 +510,11 @@ fn run_feature(
                             )
                             .await
                         {
-                            Ok(value) if value.valid(clock_ms()) => {
+                            Ok(mut value) if value.valid(clock_ms()) => {
                                 compass_error = None;
+                                if value.map_position.is_some() && control.fog_of_war_enabled() {
+                                    value.fog = hub.fog(s.epoch);
+                                }
                                 Some(value)
                             }
                             result => {

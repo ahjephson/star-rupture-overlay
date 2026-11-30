@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn route_draws_to_both_viewbox_edges_before_the_player_reaches_a_join() {
-        use super::super::{MAP_PIVOT, TILE, WORLD_UNITS_PER_TILE};
+        use super::super::{MAP_PIVOT, MAP_TILE_WORLD_UNITS, TILE};
 
         let side = 224;
         let map_height = 170;
@@ -103,7 +103,7 @@ mod tests {
         let point = |x: i32| {
             std::array::from_fn(|i| {
                 let pixel = [center[0] + x, center[1]][i];
-                (MAP_PIVOT[i] + (f64::from(pixel) + 0.5) * WORLD_UNITS_PER_TILE / f64::from(TILE))
+                (MAP_PIVOT[i] + (f64::from(pixel) + 0.5) * MAP_TILE_WORLD_UNITS / f64::from(TILE))
                     as f32
             })
         };
@@ -131,6 +131,8 @@ mod tests {
                 zipline_visible: false,
                 riding_zipline: true,
                 zipline_route: None,
+                fog_enabled: false,
+                fog: None,
             };
             let mut pixels = vec![0; (side * map_height * 4) as usize];
             paint(&mut pixels, &frame, &route);

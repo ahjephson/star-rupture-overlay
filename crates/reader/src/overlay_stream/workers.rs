@@ -1,5 +1,6 @@
 //! Latest-value, bounded feature mailboxes and one shared discovery/session authority.
 use super::*;
+use starrupture_observation_model::compass::FogMask;
 use std::sync::Mutex;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Role {
@@ -21,8 +22,9 @@ struct State {
     seed: Option<Arc<Seed>>,
     slots: [Option<Payload>; 3],
     invalid: Option<String>,
-    landmark_requested: bool,
+    minimap_position: Option<[f64; 2]>,
     landmarks: Option<PublishedLandmarks>,
+    fog: Option<(Instant, Arc<FogMask>)>,
     no_world: bool,
     status: Option<GameStatus>,
     remembered: crate::recipe_pins::Remembered,
@@ -66,8 +68,9 @@ impl Hub {
                 seed: None,
                 slots: [None, None, None],
                 invalid: None,
-                landmark_requested: false,
+                minimap_position: None,
                 landmarks: None,
+                fog: None,
                 no_world: false,
                 status: None,
                 remembered: crate::recipe_pins::Remembered::new(directory),
@@ -97,8 +100,9 @@ impl Hub {
         s.invalid = None;
         s.no_world = false;
         s.slots = [None, None, None];
-        s.landmark_requested = false;
+        s.minimap_position = None;
         s.landmarks = None;
+        s.fog = None;
         Ok(s.epoch)
     }
     pub fn seed(&self) -> Option<Arc<Seed>> {
@@ -152,8 +156,9 @@ impl Hub {
                 s.reset_recipes();
                 s.seed = None;
                 s.slots = [None, None, None];
-                s.landmark_requested = false;
+                s.minimap_position = None;
                 s.landmarks = None;
+                s.fog = None;
                 s.invalid = Some(reason);
                 s.no_world = false;
                 s.revision = s.revision.checked_add(1).context("Worker revision exhausted")?;
@@ -162,8 +167,9 @@ impl Hub {
                 s.reset_recipes();
                 s.seed = None;
                 s.slots = [None, None, None];
-                s.landmark_requested = false;
+                s.minimap_position = None;
                 s.landmarks = None;
+                s.fog = None;
                 s.invalid = None;
                 s.no_world = true;
                 s.revision = s.revision.checked_add(1).context("Worker revision exhausted")?;
@@ -173,8 +179,10 @@ impl Hub {
                     (Role::Connection, Payload::Menu(_)) => 0,
                     (Role::Connection, Payload::World(_) | Payload::WaveUnavailable) => 1,
                     (Role::Compass, Payload::Compass(sample)) => {
-                        if sample.as_ref().is_some_and(|sample| sample.map_position.is_some()) {
-                            s.landmark_requested = true;
+                        if let Some(position) =
+                            sample.as_ref().and_then(|sample| sample.map_position)
+                        {
+                            s.minimap_position = Some(position);
                         }
                         2
                     }
@@ -186,9 +194,9 @@ impl Hub {
         }
         Ok(())
     }
-    pub fn requested_landmarks(&self) -> Option<u64> {
+    pub fn requested_landmarks(&self) -> Option<(u64, [f64; 2])> {
         let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.seed.as_ref().filter(|_| s.landmark_requested).map(|seed| seed.epoch)
+        Some((s.seed.as_ref()?.epoch, s.minimap_position?))
     }
     pub fn publish_landmarks(
         &self,
@@ -207,6 +215,27 @@ impl Hub {
         }
         let (at, snapshot) = s.landmarks.as_ref()?;
         (at.elapsed() <= Duration::from_secs(3)).then(|| snapshot.clone())
+    }
+    pub fn publish_fog(&self, epoch: u64, fog: FogMask) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.seed.as_ref().is_some_and(|seed| seed.epoch == epoch) {
+            let now = Instant::now();
+            if let Some((at, previous)) = &mut s.fog
+                && **previous == fog
+            {
+                *at = now;
+            } else {
+                s.fog = Some((now, Arc::new(fog)));
+            }
+        }
+    }
+    pub fn fog(&self, epoch: u64) -> Option<Arc<FogMask>> {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.seed.as_ref().is_none_or(|seed| seed.epoch != epoch) {
+            return None;
+        }
+        let (at, fog) = s.fog.as_ref()?;
+        (at.elapsed() <= Duration::from_secs(3)).then(|| fog.clone())
     }
     pub fn status(&self, value: GameStatus) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).status = Some(value);
@@ -486,6 +515,7 @@ mod tests {
             heading,
             started_ms: clock_ms(),
             finished_ms: clock_ms(),
+            fog: None,
             terrain_layer: None,
             landmarks: [None; 4],
             landmark_unlocked: [false; 4],

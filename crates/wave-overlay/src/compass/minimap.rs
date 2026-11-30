@@ -1,7 +1,9 @@
 //! Minimap backed by a bounded terrain tile worker. The UI only composites completed tiles.
 use super::{Result, Sample, Surface, focused, wide};
 use starrupture_assets::minimap::{ICON_COUNT, ICON_SIZE, TILE_SIZE, Terrain, Tile, game_paks};
-use starrupture_observation_model::compass::{TerrainLayer, ZiplineRoute};
+use starrupture_observation_model::compass::{
+    FOG_TILE_SIDE, FogMask, MAP_PIVOT, MAP_TILE_WORLD_UNITS, TerrainLayer, ZiplineRoute,
+};
 use std::{
     path::{Path, PathBuf},
     ptr::{null, null_mut},
@@ -22,8 +24,8 @@ const MIN_SIDE: i32 = 200;
 const MIN_MEDIUM_SIDE: i32 = 224;
 const TILE: i32 = TILE_SIZE as i32;
 const MAX_SIDE: i32 = 432;
-const MAP_PIVOT: [f64; 2] = [-480000., -380000.];
-const WORLD_UNITS_PER_TILE: f64 = 100000.;
+const TERRAIN_PIXELS_PER_FOG_CELL: i32 = TILE / FOG_TILE_SIDE as i32;
+const _: () = assert!(TILE % FOG_TILE_SIDE as i32 == 0);
 
 type Pixels = Arc<[u8]>;
 type Image = (Tile, Pixels);
@@ -149,6 +151,8 @@ struct Frame {
     center: [i32; 2],
     heading: Option<i32>,
     rotation: i32,
+    fog_enabled: bool,
+    fog: Option<Arc<FogMask>>,
     pin: Option<[i32; 2]>,
     revision: u64,
     markers: [Option<Marker>; 4],
@@ -211,6 +215,11 @@ impl Panel {
                     && s.terrain_layer.is_none() =>
             {
                 "Minimap terrain is unavailable in this game session."
+            }
+            Some(s)
+                if !settings.hide_fog_of_war && s.map_unlocked == Some(true) && s.fog.is_none() =>
+            {
+                "Waiting for fog-of-war data."
             }
             _ => "",
         };
@@ -297,6 +306,8 @@ impl Panel {
             center,
             heading,
             rotation,
+            fog_enabled: !settings.hide_fog_of_war,
+            fog: sample.fog.filter(|_| !settings.hide_fog_of_war),
             pin: sample.pin.and_then(|p| project(p.position)),
             revision: state.revision,
             markers: landmarks::place([side, map_height], player, points, rotation),
@@ -444,7 +455,7 @@ fn project(world: [f64; 2]) -> Option<[i32; 2]> {
 fn map_pixel(world: [f64; 2]) -> Option<[i32; 2]> {
     world.iter().all(|v| v.is_finite() && v.abs() < 1e7).then(|| {
         std::array::from_fn(|i| {
-            ((world[i] - MAP_PIVOT[i]) * f64::from(TILE) / WORLD_UNITS_PER_TILE).floor() as i32
+            ((world[i] - MAP_PIVOT[i]) * f64::from(TILE) / MAP_TILE_WORLD_UNITS).floor() as i32
         })
     })
 }
@@ -507,6 +518,14 @@ fn compose(out: &mut [u8], frame: &Frame, tiles: &[Image], icons: &[Pixels; ICON
 }
 
 const MISSING_TERRAIN: [u8; 4] = [31, 26, 21, 255];
+const FOGGED_TERRAIN: [u8; 4] = [0, 0, 0, 255];
+
+fn revealed(frame: &Frame, world_pixel: [i32; 2]) -> bool {
+    !frame.fog_enabled
+        || frame.fog.as_ref().is_some_and(|fog| {
+            fog.revealed(world_pixel.map(|v| v.div_euclid(TERRAIN_PIXELS_PER_FOG_CELL)))
+        })
+}
 
 fn rotate_offset([x, y]: [f64; 2], degrees: i32) -> [f64; 2] {
     let (sin, cos) = f64::from(degrees).to_radians().sin_cos();
@@ -542,7 +561,9 @@ fn paint_heading_up(out: &mut [u8], frame: &Frame, tiles: &[Image]) {
             let iy = (src_y >> SHIFT) as usize;
             let tile_x = ix / TILE_SIZE;
             let tile_y = iy / TILE_SIZE;
-            if let Some(tile) = neighbourhood[tile_y * 3 + tile_x] {
+            if !revealed(frame, [origin[0] * TILE + ix as i32, origin[1] * TILE + iy as i32]) {
+                *pixel = FOGGED_TERRAIN;
+            } else if let Some(tile) = neighbourhood[tile_y * 3 + tile_x] {
                 let offset = (iy % TILE_SIZE * TILE_SIZE + ix % TILE_SIZE) * 4;
                 pixel.copy_from_slice(&tile[offset..offset + 4]);
             } else {
@@ -573,6 +594,20 @@ fn paint_north_up(out: &mut [u8], frame: &Frame, tiles: &[Image]) {
             } else {
                 for pixel in target.as_chunks_mut::<4>().0 {
                     *pixel = MISSING_TERRAIN;
+                }
+            }
+            if frame.fog_enabled {
+                let mut world_x = x;
+                let mut pixels = target.as_chunks_mut::<4>().0;
+                while !pixels.is_empty() {
+                    let cell = TERRAIN_PIXELS_PER_FOG_CELL
+                        - world_x.rem_euclid(TERRAIN_PIXELS_PER_FOG_CELL);
+                    let (span, remaining) = pixels.split_at_mut((cell as usize).min(pixels.len()));
+                    if !revealed(frame, [world_x, y]) {
+                        span.fill(FOGGED_TERRAIN);
+                    }
+                    world_x += span.len() as i32;
+                    pixels = remaining;
                 }
             }
             x += count as i32;
@@ -710,6 +745,8 @@ mod tests {
                 zipline_visible: false,
                 riding_zipline,
                 zipline_route: None,
+                fog_enabled: false,
+                fog: None,
             };
             compose(&mut out, &frame, &[], &icons);
             let pixel = |x, y| &out[((y * side + x) * 4) as usize..][..4];
@@ -751,6 +788,8 @@ mod tests {
             zipline_visible: false,
             riding_zipline: false,
             zipline_route: None,
+            fog_enabled: false,
+            fog: None,
         };
         compose(&mut out, &frame, &tiles, &icons);
         let pixel = |x, y: usize| (y * side + x) * 4;
@@ -777,5 +816,28 @@ mod tests {
         assert_eq!(out[pixel(98usize, 126)], 2);
         assert_eq!(out[pixel(112usize, 112)], 3);
         assert_eq!(&out[pixel(126usize, 98)..][..4], &[0, 243, 193, 255]);
+
+        let mut fog = FogMask::new([-180_000., -40_000.]).unwrap();
+        assert!(fog.set_tile([3, 3], &[255; FOG_TILE_SIDE * FOG_TILE_SIDE]));
+        let fogged = Frame {
+            fog_enabled: true,
+            fog: Some(Arc::new(fog)),
+            pin: Some([1516, 1750]),
+            ..frame
+        };
+        compose(&mut out, &fogged, &tiles, &icons);
+        assert_eq!(&out[pixel(111usize, 112)..][..4], &[0, 0, 0, 255]);
+        assert_eq!(&out[pixel(112usize, 112)..][..4], &[3, 0, 0, 255]);
+        assert_eq!(&out[pixel(92usize, 112)..][..4], &[0, 243, 193, 255]);
+
+        let fogged_east_up = Frame {
+            rotation: 90,
+            heading: Some(90),
+            ..fogged
+        };
+        compose(&mut out, &fogged_east_up, &tiles, &icons);
+        assert_eq!(&out[pixel(112usize, 113)..][..4], &[0, 0, 0, 255]);
+        assert_eq!(&out[pixel(112usize, 112)..][..4], &[3, 0, 0, 255]);
+        assert_eq!(&out[pixel(112usize, 132)..][..4], &[0, 243, 193, 255]);
     }
 }

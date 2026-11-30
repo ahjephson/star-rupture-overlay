@@ -299,6 +299,7 @@ fn selected(state: &State) -> Preferences {
                 _ => preferences::MinimapSize::Medium,
             },
             transparency: number_value(state.window.get(), 215).unwrap_or(u16::MAX),
+            hide_fog_of_war: checked(state.window.get(), 223),
             landmarks: [209, 210, 211, 212].map(|id| checked(state.window.get(), id)),
         },
         rail_tooltip: preferences::RailTooltipSettings {
@@ -633,6 +634,13 @@ fn settings_init(state: &State) {
         SendDlgItemMessageW(window, 216, BM_SETCHECK, usize::from(rail.enabled), 0);
         SendDlgItemMessageW(window, 221, BM_SETCHECK, usize::from(rail.show_diagnostics), 0);
         SendDlgItemMessageW(window, 218, EM_SETLIMITTEXT, 3, 0);
+        SendDlgItemMessageW(
+            window,
+            223,
+            BM_SETCHECK,
+            usize::from(values.minimap.hide_fog_of_war),
+            0,
+        );
         for (id, enabled) in [209, 210, 211, 212].into_iter().zip(values.minimap.landmarks) {
             SendDlgItemMessageW(window, id, BM_SETCHECK, usize::from(enabled), 0);
         }
@@ -802,7 +810,7 @@ fn settings_tab(state: &State) {
         vec![174, 192, 193, 175, 181, 182, 183, 184, 185, 186],
         std::iter::once(150).chain(RECIPE_FIELDS).collect(),
         vec![187, 188, 189, 190],
-        vec![203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215],
+        vec![203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 223],
         (216..=222).collect(),
     ];
     for (index, ids) in groups.into_iter().enumerate() {
@@ -842,7 +850,7 @@ fn settings_tab(state: &State) {
         1 => 237,
         2 => 230,
         4 => 162,
-        5 => 224,
+        5 => 250,
         6 => 182,
         _ if has_status => 264,
         _ => 232,
@@ -1332,7 +1340,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     SETTINGS,
                     110 | 111 | 150 | 151 | 152 | 153 | 156 | 157 | 174 | 180 | 181 | 183 | 185
                     | 187 | 189 | 191 | 193 | 204 | 205 | 207 | 209 | 210 | 211 | 212 | 215 | 216
-                    | 218 | 220 | 221,
+                    | 223 | 218 | 220 | 221,
                 ) if notification == BN_CLICKED
                     || notification == CBN_SELCHANGE
                     || notification == EN_CHANGE =>

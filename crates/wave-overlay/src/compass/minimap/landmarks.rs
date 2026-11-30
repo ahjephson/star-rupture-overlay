@@ -294,6 +294,8 @@ mod tests {
             zipline_visible: false,
             riding_zipline: false,
             zipline_route: None,
+            fog_enabled: false,
+            fog: None,
         };
         let cells = |frame: &Frame| {
             legend(frame).map(|(index, _, x, _, y)| (index, x, y)).collect::<Vec<_>>()
@@ -450,10 +452,10 @@ mod tests {
 
     #[test]
     fn habitat_stays_on_the_same_terrain_pixel_during_subpixel_motion_and_tile_crossing() {
-        use super::super::{MAP_PIVOT, TILE, WORLD_UNITS_PER_TILE};
+        use super::super::{MAP_PIVOT, MAP_TILE_WORLD_UNITS, TILE};
         let world = |pixel: [f64; 2]| {
             std::array::from_fn(|i| {
-                MAP_PIVOT[i] + pixel[i] * WORLD_UNITS_PER_TILE / f64::from(TILE)
+                MAP_PIVOT[i] + pixel[i] * MAP_TILE_WORLD_UNITS / f64::from(TILE)
             })
         };
         let habitat = world([1557.9, 1952.25]);

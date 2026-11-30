@@ -593,6 +593,7 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
         started_ms: now,
         finished_ms: now,
         heading: 0.,
+        fog: None,
         terrain_layer: None,
         landmarks: [None; 4],
         landmark_unlocked: [false; 4],

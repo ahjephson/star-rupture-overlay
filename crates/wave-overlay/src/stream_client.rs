@@ -378,6 +378,7 @@ mod tests {
             started_ms: now,
             finished_ms: now,
             heading: 359.,
+            fog: None,
             terrain_layer: None,
             landmarks: [None; 4],
             landmark_unlocked: [false; 4],
