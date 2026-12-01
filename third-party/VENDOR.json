@@ -291,7 +291,7 @@
     },
     {
       "path": "third-party/patternsleuth/Cargo.toml",
-      "sha256": "6b3ddf4d9244c4240b8f9d8c8d24c9b5fc26e80ed32dcd00a07a24c281a7671d"
+      "sha256": "cd62d054fe72579fe99588efbd5472032310d9fadf4f1a6e1203d379569c2ab3"
     },
     {
       "path": "third-party/patternsleuth/patternsleuth_scanner/benches/scan.rs",
@@ -1025,6 +1025,12 @@
     "Nineteen retained gospel source files use rustfmt formatting without semantic changes; originalHashes and files record the upstream and retained SHA256 values."
   ],
   "localPatches": [
+    {
+      "path": "third-party/patternsleuth/Cargo.toml",
+      "originalSha256": "6b3ddf4d9244c4240b8f9d8c8d24c9b5fc26e80ed32dcd00a07a24c281a7671d",
+      "reason": "Update itertools from 0.12.1 to 0.14.0 for existing iterator operations in native discovery.",
+      "date": "2026-12-01"
+    },
     {
       "path": "third-party/patternsleuth/Cargo.toml",
       "originalSha256": "7b4f58d95713a698eab4755ef522806a38255e01e74b1256f430bcda8cfb860f",
