@@ -24,6 +24,18 @@
     ]
   },
   {
+    "name": "iced-x86",
+    "version": "1.22.0",
+    "license": "MIT",
+    "files": [
+      {
+        "file": "LICENSE.txt",
+        "url": "https://raw.githubusercontent.com/icedland/iced/cae65b1e90451f22c65f580d4acc752c8a486754/LICENSE.txt",
+        "sha256": "93a47598376fd3f276b631e75149340087153c6ff1635a53c5790249e9124e2d"
+      }
+    ]
+  },
+  {
     "name": "include_dir",
     "version": "0.7.4",
     "license": "MIT",
