@@ -150,9 +150,9 @@ impl Index {
 #[cfg(feature = "encryption")]
 fn decrypt(key: &super::Key, bytes: &mut [u8]) -> Result<(), super::Error> {
     if let super::Key::Some(key) = key {
-        use aes::cipher::BlockDecrypt;
+        use aes::cipher::BlockCipherDecrypt;
         for chunk in bytes.chunks_mut(16) {
-            key.decrypt_block(aes::Block::from_mut_slice(chunk))
+            key.decrypt_block(chunk.try_into().map_err(|_| super::Error::Other("invalid AES block length".into()))?)
         }
         Ok(())
     } else {
@@ -762,9 +762,9 @@ fn generate_full_directory_index<W: Write>(
 
 #[cfg(feature = "encryption")]
 fn encrypt(key: aes::Aes256, bytes: &mut [u8]) {
-    use aes::cipher::BlockEncrypt;
+    use aes::cipher::BlockCipherEncrypt;
     for chunk in bytes.chunks_mut(16) {
-        key.encrypt_block(aes::Block::from_mut_slice(chunk))
+        key.encrypt_block(chunk.try_into().expect("AES block must be 16 bytes"))
     }
 }
 

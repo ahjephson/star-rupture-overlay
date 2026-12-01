@@ -358,9 +358,9 @@ impl Entry {
                 let super::Key::Some(key) = key else {
                     return Err(super::Error::Encrypted);
                 };
-                use aes::cipher::BlockDecrypt;
+                use aes::cipher::BlockCipherDecrypt;
                 for block in data.chunks_mut(16) {
-                    key.decrypt_block(aes::Block::from_mut_slice(block))
+                    key.decrypt_block(block.try_into().map_err(|_| super::Error::Other("invalid AES block length".into()))?)
                 }
                 data.truncate(self.compressed as usize);
             }

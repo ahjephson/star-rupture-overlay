@@ -431,7 +431,7 @@
     },
     {
       "path": "third-party/repak/Cargo.toml",
-      "sha256": "906ee01020b828b945f432e624bbb1b0ef11e44b2362dc614e165c8e44cf9803",
+      "sha256": "03fec49bb22fcc0cd05f425203b76dbae5bab8f81f4897454080d18c77b46240",
       "originalSha256": "7eca56334aca512efbdd074cb43f88e497b23aba1f408dbcbad57a6dc0e1f15a"
     },
     {
@@ -458,7 +458,7 @@
     },
     {
       "path": "third-party/repak/repak/src/entry.rs",
-      "sha256": "1a00127735c868b8700eb643de117f06b662463054960003c990cea49b7676fe",
+      "sha256": "0a95cdc3fb3eda6034e2ddf7cac40edb789cddb4fd492d81c654a97ece8c92c6",
       "originalSha256": "13559a913d5328bec2a3af8e9db68d9ab40bdd03d2e71951a11cae5709625f37"
     },
     {
@@ -480,11 +480,11 @@
     },
     {
       "path": "third-party/repak/repak/src/pak.rs",
-      "sha256": "9767ca3d4f6131a19f693dbf9e186dede97c61a0853bb4d90994371cb7b7f1cc"
+      "sha256": "633f01fd826642fa342100669bc53b765944dcdaa23554ef3b4ad7d11e8366aa"
     },
     {
       "path": "third-party/retoc/Cargo.toml",
-      "sha256": "da2278194165643ca4332b1141cc2b5daae78ae4bfba364a4600e51fa253f21b",
+      "sha256": "62d36cbcb469c4b250e9f71b1d5421d996c7a6c8addea46580c1ad91f715ac92",
       "originalSha256": "a90aa9525c68e25a2f2e212c2f5b88628137ffddfa3d93a9f4c7e27ee13afed3"
     },
     {
@@ -544,7 +544,7 @@
     },
     {
       "path": "third-party/retoc/retoc/src/lib.rs",
-      "sha256": "3d72bad5f8777a211414fd314c28c32ffcbcb338e622d3aa9a9a53c2a729e6fa"
+      "sha256": "9de8917fb7f159a53dcfeea79746875ce60ac9c5f1c4c262ff0a61f93b89aa24"
     },
     {
       "path": "third-party/retoc/retoc/src/logging.rs",
@@ -1025,6 +1025,36 @@
     "Nineteen retained gospel source files use rustfmt formatting without semantic changes; originalHashes and files record the upstream and retained SHA256 values."
   ],
   "localPatches": [
+    {
+      "path": "third-party/repak/Cargo.toml",
+      "originalSha256": "906ee01020b828b945f432e624bbb1b0ef11e44b2362dc614e165c8e44cf9803",
+      "reason": "Update the optional repak AES dependency to 0.9.4.",
+      "date": "2026-12-01"
+    },
+    {
+      "path": "third-party/repak/repak/src/entry.rs",
+      "originalSha256": "1a00127735c868b8700eb643de117f06b662463054960003c990cea49b7676fe",
+      "reason": "Adapt optional PAK entry decryption to cipher 0.5 and reject a partial block.",
+      "date": "2026-12-01"
+    },
+    {
+      "path": "third-party/repak/repak/src/pak.rs",
+      "originalSha256": "9767ca3d4f6131a19f693dbf9e186dede97c61a0853bb4d90994371cb7b7f1cc",
+      "reason": "Adapt optional PAK index encryption and decryption to cipher 0.5.",
+      "date": "2026-12-01"
+    },
+    {
+      "path": "third-party/retoc/Cargo.toml",
+      "originalSha256": "da2278194165643ca4332b1141cc2b5daae78ae4bfba364a4600e51fa253f21b",
+      "reason": "Update the retoc AES dependency to 0.9.4.",
+      "date": "2026-12-01"
+    },
+    {
+      "path": "third-party/retoc/retoc/src/lib.rs",
+      "originalSha256": "3d72bad5f8777a211414fd314c28c32ffcbcb338e622d3aa9a9a53c2a729e6fa",
+      "reason": "Adapt archive decryption to cipher 0.5 and return an error for a partial block.",
+      "date": "2026-12-01"
+    },
     {
       "path": "third-party/repak/Cargo.toml",
       "originalSha256": "cf695daf2d2aeb12f46291520986ea8724459760d00ccdd1dfbe60ee54a8e2fc",

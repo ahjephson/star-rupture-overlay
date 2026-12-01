@@ -340,11 +340,11 @@ fn read_directory_index<R: Read>(stream: &mut R, header: &FIoStoreTocHeader, con
     let mut buf: Vec<u8> = stream.de_ctx(header.directory_index_size as usize)?;
 
     if header.container_flags.contains(EIoContainerFlags::Encrypted) {
-        use aes::cipher::BlockDecrypt;
+        use aes::cipher::BlockCipherDecrypt;
 
         let key = config.aes_keys.get(&header.encryption_key_guid).context("missing encryption key")?;
         for block in buf.chunks_mut(16) {
-            key.0.decrypt_block(block.into());
+            key.0.decrypt_block(block.try_into().context("invalid AES block length")?);
         }
     }
 
@@ -653,7 +653,7 @@ impl Toc {
             None
         };
 
-        use aes::cipher::BlockDecrypt;
+        use aes::cipher::BlockCipherDecrypt;
 
         let mut max_buffer = 0;
         for b in blocks {
@@ -679,7 +679,7 @@ impl Toc {
                         let out = &mut out[..align_usize(uncompressed_size, 16)];
                         cas_stream.read_exact(out)?;
                         for block in out.chunks_mut(16) {
-                            key.0.decrypt_block(block.into());
+                            key.0.decrypt_block(block.try_into().context("invalid AES block length")?);
                         }
                     } else {
                         cas_stream.read_exact(&mut out[..uncompressed_size])?;
@@ -691,7 +691,7 @@ impl Toc {
                         cas_stream.read_exact(tmp)?;
 
                         for block in tmp.chunks_mut(16) {
-                            key.0.decrypt_block(block.into());
+                            key.0.decrypt_block(block.try_into().context("invalid AES block length")?);
                         }
                         &tmp[..compressed_size]
                     } else {
