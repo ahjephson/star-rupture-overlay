@@ -431,7 +431,7 @@
     },
     {
       "path": "third-party/repak/Cargo.toml",
-      "sha256": "cf695daf2d2aeb12f46291520986ea8724459760d00ccdd1dfbe60ee54a8e2fc",
+      "sha256": "906ee01020b828b945f432e624bbb1b0ef11e44b2362dc614e165c8e44cf9803",
       "originalSha256": "7eca56334aca512efbdd074cb43f88e497b23aba1f408dbcbad57a6dc0e1f15a"
     },
     {
@@ -484,7 +484,7 @@
     },
     {
       "path": "third-party/retoc/Cargo.toml",
-      "sha256": "63c3abde4a26aea00f4f38e73a361bff4b16b36e46d52ba1181b1ebb27f3f3a7",
+      "sha256": "da2278194165643ca4332b1141cc2b5daae78ae4bfba364a4600e51fa253f21b",
       "originalSha256": "a90aa9525c68e25a2f2e212c2f5b88628137ffddfa3d93a9f4c7e27ee13afed3"
     },
     {
@@ -1025,6 +1025,18 @@
     "Nineteen retained gospel source files use rustfmt formatting without semantic changes; originalHashes and files record the upstream and retained SHA256 values."
   ],
   "localPatches": [
+    {
+      "path": "third-party/repak/Cargo.toml",
+      "originalSha256": "cf695daf2d2aeb12f46291520986ea8724459760d00ccdd1dfbe60ee54a8e2fc",
+      "reason": "Update base64 to 0.23.1 while retaining the existing scalar engine and standard library support.",
+      "date": "2026-12-01"
+    },
+    {
+      "path": "third-party/retoc/Cargo.toml",
+      "originalSha256": "63c3abde4a26aea00f4f38e73a361bff4b16b36e46d52ba1181b1ebb27f3f3a7",
+      "reason": "Update base64 to 0.23.1 while retaining the existing scalar engine and standard library support.",
+      "date": "2026-12-01"
+    },
     {
       "path": "third-party/patternsleuth/Cargo.toml",
       "originalSha256": "6b3ddf4d9244c4240b8f9d8c8d24c9b5fc26e80ed32dcd00a07a24c281a7671d",
