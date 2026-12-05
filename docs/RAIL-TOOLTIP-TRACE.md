@@ -13,14 +13,18 @@ The rail tooltip compares configured item types along the supply path in both di
 | Multiple | One | Show the destination item. |
 | None | One | Show the item with **Expects (not connected)**. |
 | One | None | Show the item with **Provides (not connected)**. |
+| Unresolved | One | Show the item with **Expects**. |
+| One | Unresolved | Show the item with **Provides**. |
 | One | One, same item | Show the item with the source label. |
 | One | One, different item | Indeterminate. |
 | None | Multiple | Indeterminate. |
 | Multiple | None | Indeterminate. |
 
-When both sides are configured, use **Factory**, **Dispatcher** or **Storage** where the sources establish that label for the item shown. Use **Rail supply** when the source type is uncertain. An endpoint with no configured item and a trace that could not reach or validate an endpoint are separate observations.
+When both sides are configured, use **Factory**, **Dispatcher** or **Storage** where the sources establish that label for the item shown. Use **Rail supply** when the source type is uncertain. Use the disconnected wording when a completed trace finds no endpoint on that side. Preserve validated items when an endpoint is unset, a recipe is missing from the catalogue, or the other direction cannot be resolved. An Orbital Cargo Launcher can remain a confirmed destination even when its selected recipe has no authored asset reference. Show **Indeterminate** when the known items conflict under the rules above.
 
 Single-rail Supports pass the trace through to the connected socket. Multirail traces follow the paired lane.
+
+The optional **Show source and destination names** setting expands the tooltip when the trace identifies a building at either end. Buildings without a custom name use their standard building name in italics. The standard tooltip shows the source type and item.
 
 ## Live inspection
 

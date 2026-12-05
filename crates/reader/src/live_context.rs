@@ -19,7 +19,7 @@ use std::{
 };
 mod runtime;
 use runtime::RuntimeBindings;
-const BINDINGS_VERSION: u32 = 7;
+const BINDINGS_VERSION: u32 = 8;
 const LOADING_MANAGER_CLASS: &str = "/Script/CommonLoadingScreen.LoadingScreenManager";
 const LOADING_OWNER_FIELD: (&str, &str, usize) = ("Engine.World", "OwningGameInstance", 8);
 const FIELDS: &[(&str, &str, usize)] = &[
@@ -67,6 +67,7 @@ pub(crate) struct Bindings {
     zipline_subsystem: Option<ObjectStamp>,
     loading_manager: Option<ObjectStamp>,
     core_positions: Option<CorePositions>,
+    building_names: Option<ObjectStamp>,
     offsets: BTreeMap<String, u64>,
     masks: BTreeMap<String, u8>,
     getters: BTreeMap<String, u64>,
@@ -148,6 +149,7 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
     let mut subsystems = vec![];
     let mut core_objects = Vec::new();
     let mut loading_managers = Vec::new();
+    let mut name_subsystems = Vec::new();
     let core_build = process.identity.executable_sha256 == resident::LANDMARK_BUILD;
     for index in 0..count as usize {
         let Some(obj) = array.read_item_ptr(index).await? else {
@@ -162,6 +164,13 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
             && obj.object_flags().read().await?.bits() & (0x10 | 0x20 | 0x8000 | 0x10000) == 0
         {
             loading_managers.push(obj.address());
+            continue;
+        }
+        if core_build
+            && name.starts_with("CrBuildingCustomNameSubsystem_")
+            && obj.object_flags().read().await?.bits() & (0x10 | 0x20 | 0x8000 | 0x10000) == 0
+        {
+            name_subsystems.push(obj.address());
             continue;
         }
         if core_build
@@ -254,6 +263,7 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
         zipline_subsystem: None,
         loading_manager: None,
         core_positions: None,
+        building_names: None,
         offsets,
         masks,
         getters,
@@ -318,6 +328,19 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
         b.zipline_subsystem = ziplines.pop();
     }
     b.core_positions = discover_core_positions(&ctx, core_objects, world).await.ok();
+    let mut names = Vec::new();
+    for address in name_subsystems {
+        if ctx.read::<u64>(address + 32).await.ok() == Some(world)
+            && let Ok(stamp) = stamp(&ctx, address).await
+            && path(&ctx, stamp.class).await.as_deref().ok()
+                == Some("/Script/Chimera.CrBuildingCustomNameSubsystem")
+        {
+            names.push(stamp);
+        }
+    }
+    if names.len() == 1 {
+        b.building_names = names.pop();
+    }
     let (timer, phase) = select_wave_subsystems(selected);
     b.timer_subsystem = timer;
     b.wave_subsystem = phase;

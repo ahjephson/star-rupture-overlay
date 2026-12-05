@@ -9,15 +9,12 @@ use anyhow::{Result, ensure};
 use starrupture_assets::codex::{Prepared, Store};
 use starrupture_observation_model::shutdown::StopSignal;
 use starrupture_overlay_reader::{
-    codex::{Progress, RailObservation, RailStatus},
+    codex::{Progress, RailObservation, RailOptions, RailStatus},
     recipe::Tracker,
 };
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU16, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -43,20 +40,20 @@ struct Worker {
     stop: Arc<StopSignal>,
     thread: Option<JoinHandle<()>>,
     latest: Arc<Mutex<Option<Observation>>>,
-    rail_delay_ms: Arc<AtomicU16>,
+    rail_options: Arc<Mutex<Option<RailOptions>>>,
 }
 
 impl Worker {
-    fn start(directory: PathBuf, pid: u32, rail_delay_ms: u16) -> Result<Self> {
+    fn start(directory: PathBuf, pid: u32, rail_options: Option<RailOptions>) -> Result<Self> {
         let stop = Arc::new(StopSignal::default());
         let latest = Arc::new(Mutex::new(None));
         let worker_stop = stop.clone();
         let worker_latest = latest.clone();
-        let rail_delay_ms = Arc::new(AtomicU16::new(rail_delay_ms));
-        let worker_rail_delay = rail_delay_ms.clone();
+        let rail_options = Arc::new(Mutex::new(rail_options));
+        let worker_rail_options = rail_options.clone();
         let thread = std::thread::Builder::new().name("codex".into()).spawn(move || {
             if let Err(error) =
-                run(&directory, pid, &worker_stop, &worker_latest, &worker_rail_delay)
+                run(&directory, pid, &worker_stop, &worker_latest, &worker_rail_options)
                 && !worker_stop.is_requested()
             {
                 eprintln!("Codex: {error:#}");
@@ -67,7 +64,7 @@ impl Worker {
             stop,
             thread: Some(thread),
             latest,
-            rail_delay_ms,
+            rail_options,
         })
     }
 
@@ -81,7 +78,7 @@ fn run(
     pid: u32,
     stop: &Arc<StopSignal>,
     latest: &Mutex<Option<Observation>>,
-    rail_delay_ms: &AtomicU16,
+    rail_options: &Mutex<Option<RailOptions>>,
 ) -> Result<()> {
     let started = Instant::now();
     let store = Store::new(directory.join("catalogue"));
@@ -104,10 +101,7 @@ fn run(
         Some(pid),
         &catalogue.catalogue.context,
         &super::pins::upgrade_recipes(&catalogue.catalogue),
-        || {
-            let millis = rail_delay_ms.load(Ordering::Relaxed);
-            (millis != 0).then(|| Duration::from_millis(u64::from(millis)))
-        },
+        || *rail_options.lock().unwrap_or_else(|e| e.into_inner()),
         |gameplay, sample, rail| {
             if !gameplay && previous {
                 blocked = blocked.wrapping_add(1);
@@ -227,7 +221,7 @@ impl Panel {
         }
     }
 
-    fn session(&mut self, game: HWND, pid: u32, rail_delay_ms: u16) {
+    fn session(&mut self, game: HWND, pid: u32, rail_options: Option<RailOptions>) {
         if self.game != game || self.pid != pid {
             self.close();
             self.window = None;
@@ -261,7 +255,7 @@ impl Panel {
             && let Some(cache) = self.cache.clone()
         {
             self.attempts += 1;
-            match Worker::start(cache, pid, rail_delay_ms) {
+            match Worker::start(cache, pid, rail_options) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(error) => {
                     eprintln!("Codex: {error:#}");
@@ -288,14 +282,13 @@ impl Panel {
     ) {
         let (game, pid) = session;
         let (tracker, cursor) = inputs;
-        let rail_delay_ms = if rail_settings.enabled {
-            rail_settings.aim_delay_ms
-        } else {
-            0
-        };
-        self.session(game, pid, rail_delay_ms);
+        let rail_options = rail_settings.enabled.then(|| RailOptions {
+            delay: Duration::from_millis(u64::from(rail_settings.aim_delay_ms)),
+            show_endpoint_names: rail_settings.show_endpoint_names,
+        });
+        self.session(game, pid, rail_options);
         if let Some(worker) = &self.worker {
-            worker.rail_delay_ms.store(rail_delay_ms, Ordering::Relaxed);
+            *worker.rail_options.lock().unwrap_or_else(|e| e.into_inner()) = rail_options;
         }
         if self.open
             && (shortcut.is_none() || self.window.as_ref().is_some_and(Window::close_requested))
@@ -340,6 +333,8 @@ impl Panel {
             || (focused && !in_game)
             || (!rail_settings.show_diagnostics
                 && self.rail_tip.as_ref().is_some_and(rail_tip::Window::is_diagnostic))
+            || (!rail_settings.show_endpoint_names
+                && self.rail_tip.as_ref().is_some_and(rail_tip::Window::is_detailed))
         {
             self.rail_tip = None;
         } else if focused
@@ -348,7 +343,7 @@ impl Panel {
         {
             // Keep an already shown result through a missed refresh. The gameplay observation
             // above still expires after two seconds, and a fresh miss closes the tooltip.
-            if sample.delay == Duration::from_millis(u64::from(rail_delay_ms))
+            if Some(sample.options) == rail_options
                 && let Some(source) = sample.status
                 && (rail_settings.show_diagnostics || matches!(&source, RailStatus::Trace(_)))
             {

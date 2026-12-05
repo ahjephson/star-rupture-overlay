@@ -4,8 +4,9 @@ use super::window::{
 };
 use crate::preferences::RailTooltipSettings;
 use starrupture_assets::codex::{Catalogue, Prepared};
-use starrupture_overlay_reader::codex::{RailSource, RailStatus, RailTrace};
+use starrupture_overlay_reader::codex::{RailBuildingEndpoint, RailSource, RailStatus, RailTrace};
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ptr::null_mut,
@@ -21,13 +22,16 @@ use windows_sys::Win32::{
 
 const WIDTH: i32 = 348;
 const HEIGHT: i32 = 78;
+const DETAIL_WIDTH: i32 = 424;
+const DETAIL_ROW: i32 = 22;
 const ICON_SIDE: i32 = 52;
 
 struct State {
     catalogue: Arc<Prepared>,
     key: RailStatus,
     scale: f64,
-    label: &'static str,
+    size: [i32; 2],
+    label: Cow<'static, str>,
     title: String,
     icons: Vec<String>,
     thumbnails: RefCell<Thumbnails>,
@@ -41,30 +45,45 @@ const RAIL_SUPPLY: &str = "Rail supply";
 fn required_items<'a>(
     catalogue: &'a Catalogue,
     requirements: &'a [RailSource],
-) -> Option<BTreeSet<&'a str>> {
+) -> (BTreeSet<&'a str>, bool) {
     let mut items = BTreeSet::new();
+    let mut unresolved = false;
     for requirement in requirements {
         match requirement {
-            RailSource::Recipe(id) => items
-                .extend(catalogue.recipes.get(id)?.inputs.iter().map(|input| input.item.as_str())),
+            RailSource::Recipe(id) => {
+                if let Some(recipe) = catalogue.recipes.get(id) {
+                    items.extend(recipe.inputs.iter().map(|input| input.item.as_str()));
+                } else {
+                    unresolved = true;
+                }
+            }
             RailSource::Filter(ids) | RailSource::Cargo(ids) => {
                 items.extend(ids.iter().map(String::as_str));
             }
         }
     }
-    Some(items)
+    (items, unresolved)
 }
 
 fn supplied_items<'a>(
     catalogue: &'a Catalogue,
     sources: &'a [RailSource],
-) -> Option<BTreeMap<&'a str, u8>> {
+) -> (BTreeMap<&'a str, u8>, bool) {
     let mut items = BTreeMap::new();
+    let mut unresolved = false;
     for source in sources {
         match source {
             RailSource::Recipe(id) => {
-                *items.entry(catalogue.recipes.get(id)?.output.item.as_str()).or_default() |=
-                    FACTORY;
+                let output = catalogue
+                    .recipes
+                    .get(id)
+                    .map(|recipe| &recipe.output.item)
+                    .or_else(|| catalogue.drill_recipe_outputs.get(id));
+                if let Some(output) = output {
+                    *items.entry(output.as_str()).or_default() |= FACTORY;
+                } else {
+                    unresolved = true;
+                }
             }
             RailSource::Filter(ids) | RailSource::Cargo(ids) => {
                 let provenance = if matches!(source, RailSource::Cargo(_)) {
@@ -78,7 +97,7 @@ fn supplied_items<'a>(
             }
         }
     }
-    Some(items)
+    (items, unresolved)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -94,6 +113,7 @@ enum Resolution<'a> {
 fn resolve_items<'a>(
     sources: &BTreeMap<&'a str, u8>,
     destinations: &BTreeSet<&'a str>,
+    [source_absent, destination_absent]: [bool; 2],
 ) -> Resolution<'a> {
     let source = sources.first_key_value().map(|(&item, _)| item);
     let destination = destinations.first().copied();
@@ -103,8 +123,26 @@ fn resolve_items<'a>(
     };
     let id = match (sources.len(), destinations.len(), source, destination) {
         (0, 0, _, _) => return Resolution::Empty,
-        (0, 1, _, Some(id)) => return item("Expects (not connected)", id),
-        (1, 0, Some(id), _) => return item("Provides (not connected)", id),
+        (0, 1, _, Some(id)) => {
+            return item(
+                if source_absent {
+                    "Expects (not connected)"
+                } else {
+                    "Expects"
+                },
+                id,
+            );
+        }
+        (1, 0, Some(id), _) => {
+            return item(
+                if destination_absent {
+                    "Provides (not connected)"
+                } else {
+                    "Provides"
+                },
+                id,
+            );
+        }
         (1, 1, Some(source), Some(destination)) if source == destination => source,
         (1, 2.., Some(id), _) | (2.., 1, _, Some(id)) => id,
         _ => return Resolution::Indeterminate,
@@ -120,14 +158,22 @@ fn resolve_items<'a>(
 
 fn trace_text(catalogue: &Catalogue, trace: &RailTrace) -> (&'static str, String, Vec<String>) {
     let diagnostic = |title: &str| (RAIL_SUPPLY, title.into(), Vec::new());
-    let (Some(sources), Some(destinations)) = (
-        supplied_items(catalogue, &trace.sources),
-        required_items(catalogue, &trace.destination_requirements),
-    ) else {
-        return diagnostic("Indeterminate");
-    };
-    match resolve_items(&sources, &destinations) {
-        Resolution::Empty if trace.unconfigured_source => diagnostic("No source item selected"),
+    let (sources, unknown_source) = supplied_items(catalogue, &trace.sources);
+    let (destinations, unknown_destination) =
+        required_items(catalogue, &trace.destination_requirements);
+    match resolve_items(
+        &sources,
+        &destinations,
+        [
+            trace.sources.is_empty() && !trace.source_unresolved && !trace.unconfigured_source,
+            trace.destination_requirements.is_empty() && !trace.destination_unresolved,
+        ],
+    ) {
+        Resolution::Empty
+            if trace.unconfigured_source && !unknown_source && !unknown_destination =>
+        {
+            diagnostic("No source item selected")
+        }
         Resolution::Empty => diagnostic("No item identified"),
         Resolution::Indeterminate => diagnostic("Indeterminate"),
         Resolution::Item {
@@ -142,15 +188,21 @@ fn trace_text(catalogue: &Catalogue, trace: &RailTrace) -> (&'static str, String
 }
 
 impl State {
-    fn new(catalogue: Arc<Prepared>, key: RailStatus, scale: f64) -> Self {
+    fn new(catalogue: Arc<Prepared>, key: RailStatus, scale: f64, size: [i32; 2]) -> Self {
         let (label, title, icons) = match &key {
             RailStatus::Trace(trace) => trace_text(&catalogue.catalogue, trace),
             RailStatus::Error => ("Error", "Couldn’t trace this rail".into(), Vec::new()),
+        };
+        let label = if size[0] == DETAIL_WIDTH && !icons.is_empty() {
+            route_label(endpoint_details(&catalogue.catalogue.buildings, &key), label)
+        } else {
+            Cow::Borrowed(label)
         };
         Self {
             catalogue,
             key,
             scale,
+            size,
             label,
             title,
             icons,
@@ -163,27 +215,97 @@ impl State {
     }
 }
 
-fn outline() -> [POINT; 5] {
+#[derive(Clone, Copy, Default)]
+struct EndpointDetails<'a> {
+    name: Option<(&'a str, bool)>,
+    building_type: Option<&'a str>,
+}
+
+fn building_details<'a>(
+    buildings: &'a BTreeMap<String, starrupture_assets::codex::Building>,
+    endpoint: &RailBuildingEndpoint,
+) -> Option<&'a str> {
+    let id = endpoint.placement.as_deref()?;
+    buildings
+        .get(id)
+        .or_else(|| {
+            let base = id.strip_suffix("_Variant").or_else(|| id.strip_suffix("Variant"))?;
+            buildings.get(base)
+        })
+        .map(|building| building.name.as_str())
+}
+
+fn endpoint_details<'a>(
+    buildings: &'a BTreeMap<String, starrupture_assets::codex::Building>,
+    status: &'a RailStatus,
+) -> [EndpointDetails<'a>; 2] {
+    let RailStatus::Trace(trace) = status else {
+        return [EndpointDetails::default(); 2];
+    };
+    [trace.source_endpoint.as_ref(), trace.destination_endpoint.as_ref()].map(|endpoint| {
+        let Some(endpoint) = endpoint else {
+            return EndpointDetails::default();
+        };
+        let standard_name = building_details(buildings, endpoint);
+        EndpointDetails {
+            name: endpoint
+                .custom_name
+                .as_deref()
+                .map(|name| (name, false))
+                .or_else(|| standard_name.map(|name| (name, true))),
+            building_type: if endpoint.storage {
+                Some("Storage")
+            } else {
+                standard_name
+            },
+        }
+    })
+}
+
+fn route_label(
+    [source, destination]: [EndpointDetails<'_>; 2],
+    label: &'static str,
+) -> Cow<'static, str> {
+    match (source.building_type, destination.building_type) {
+        (Some(source), Some(destination)) => Cow::Owned(format!("{source} → {destination}")),
+        _ => Cow::Borrowed(label),
+    }
+}
+
+fn tooltip_size(details: [EndpointDetails<'_>; 2], detailed: bool) -> [i32; 2] {
+    let rows = if detailed {
+        details.into_iter().filter(|endpoint| endpoint.name.is_some()).count() as i32
+    } else {
+        0
+    };
+    if rows > 0 {
+        [DETAIL_WIDTH, HEIGHT + 6 + rows * DETAIL_ROW]
+    } else {
+        [WIDTH, HEIGHT]
+    }
+}
+
+fn outline([width, height]: [i32; 2]) -> [POINT; 5] {
     [
         POINT {
             x: 0,
             y: 0,
         },
         POINT {
-            x: WIDTH - 1,
+            x: width - 1,
             y: 0,
         },
         POINT {
-            x: WIDTH - 1,
-            y: HEIGHT - 13,
+            x: width - 1,
+            y: height - 13,
         },
         POINT {
-            x: WIDTH - 13,
-            y: HEIGHT - 1,
+            x: width - 13,
+            y: height - 1,
         },
         POINT {
             x: 0,
-            y: HEIGHT - 1,
+            y: height - 1,
         },
     ]
 }
@@ -210,28 +332,38 @@ pub(super) fn update(
     }
     // SAFETY: The game HWND is borrowed for the synchronous DPI query.
     let dpi = unsafe { GetDpiForWindow(game) }.max(96);
+    let size @ [width, height] = tooltip_size(
+        endpoint_details(&catalogue.catalogue.buildings, &source),
+        settings.show_endpoint_names,
+    );
     let scale = (f64::from(dpi) / 96.0 * settings.size.scale())
-        .min(f64::from(rect.right) / f64::from(WIDTH + 40))
-        .min(f64::from(rect.bottom) / f64::from(HEIGHT + 40));
+        .min(f64::from(rect.right) / f64::from(width + 40))
+        .min(f64::from(rect.bottom) / f64::from(height + 40));
     if scale < 0.65 {
         *window = None;
         return;
     }
     let pixels = |logical| (f64::from(logical) * scale).round() as i32;
     let location = POINT {
-        x: origin.x + (rect.right / 2 + pixels(28)).min(rect.right - pixels(WIDTH + 12)),
-        y: origin.y + (rect.bottom / 2 + pixels(29)).min(rect.bottom - pixels(HEIGHT + 12)),
+        x: origin.x + (rect.right / 2 + pixels(28)).min(rect.right - pixels(width + 12)),
+        y: origin.y + (rect.bottom / 2 + pixels(29)).min(rect.bottom - pixels(height + 12)),
     };
     if window.as_ref().is_none_or(|w| {
         let state = w.state.borrow();
-        state.key != source || state.scale != scale || !Arc::ptr_eq(&state.catalogue, &catalogue)
+        state.key != source
+            || state.scale != scale
+            || state.size != size
+            || !Arc::ptr_eq(&state.catalogue, &catalogue)
     }) {
-        let state = State::new(catalogue, source, scale);
+        let state = State::new(catalogue, source, scale, size);
         if !settings.show_diagnostics && state.icons.is_empty() {
             *window = None;
             return;
         }
-        if let Some(current) = window.as_mut().filter(|w| w.state.borrow().scale == scale) {
+        if let Some(current) = window.as_mut().filter(|w| {
+            let state = w.state.borrow();
+            state.scale == scale && state.size == size
+        }) {
             // Keep the address installed in GWLP_USERDATA and repaint the same window.
             current.state.replace(state);
             // SAFETY: Invalidation queues a paint for the owned window after the state update.
@@ -262,6 +394,10 @@ impl Window {
         self.state.borrow().icons.is_empty()
     }
 
+    pub(super) fn is_detailed(&self) -> bool {
+        self.state.borrow().size[0] == DETAIL_WIDTH
+    }
+
     fn open(state: State, location: POINT, game: HWND) -> Option<Self> {
         let name = wide("StarRuptureOverlayRailTooltip");
         // SAFETY: The class and title buffers are live during synchronous registration and
@@ -284,8 +420,8 @@ impl Window {
                 WS_POPUP,
                 location.x,
                 location.y,
-                state.pixels(WIDTH),
-                state.pixels(HEIGHT),
+                state.pixels(state.size[0]),
+                state.pixels(state.size[1]),
                 null_mut(),
                 null_mut(),
                 module,
@@ -299,7 +435,7 @@ impl Window {
                 DestroyWindow(hwnd);
                 return None;
             }
-            let points = outline().map(|point| POINT {
+            let points = outline(state.size).map(|point| POINT {
                 x: state.pixels(point.x),
                 y: state.pixels(point.y),
             });
@@ -366,7 +502,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                     && let Ok(state) = state.try_borrow()
                 {
                     let drawing = Drawing::scaled(dc, state.scale);
-                    drawing.polygon(&outline(), PANEL, DIM);
+                    let [width, height] = state.size;
+                    drawing.polygon(&outline(state.size), PANEL, DIM);
                     let accent = [
                         POINT {
                             x: 1,
@@ -378,11 +515,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                         },
                         POINT {
                             x: 3,
-                            y: HEIGHT - 2,
+                            y: height - 2,
                         },
                         POINT {
                             x: 1,
-                            y: HEIGHT - 2,
+                            y: height - 2,
                         },
                     ];
                     let color = if state.icons.is_empty() {
@@ -406,18 +543,49 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                     }
                     drawing.label(
                         &Font::new(state.pixels(15), 500),
-                        state.label,
-                        rect(x + 6, 14, WIDTH - 13, 38),
+                        &state.label,
+                        rect(x + 6, 14, width - 13, 38),
                         color,
                         DT_SINGLELINE | DT_END_ELLIPSIS,
                     );
                     drawing.label(
                         &Font::new(state.pixels(22), 600),
                         &state.title,
-                        rect(x + 6, 36, WIDTH - 13, 65),
+                        rect(x + 6, 36, width - 13, 65),
                         INK,
                         DT_SINGLELINE | DT_END_ELLIPSIS,
                     );
+                    if width == DETAIL_WIDTH {
+                        let font = Font::new(state.pixels(15), 500);
+                        let italic = Font::with_style(state.pixels(15), 500, true);
+                        let mut y = 74;
+                        for (role, name) in ["Source", "Destination"]
+                            .into_iter()
+                            .zip(endpoint_details(&state.catalogue.catalogue.buildings, &state.key))
+                        {
+                            if let Some((name, default_name)) = name.name {
+                                drawing.label(
+                                    &font,
+                                    role,
+                                    rect(15, y, 108, y + DETAIL_ROW),
+                                    CYAN,
+                                    DT_SINGLELINE,
+                                );
+                                drawing.label(
+                                    if default_name {
+                                        &italic
+                                    } else {
+                                        &font
+                                    },
+                                    name,
+                                    rect(112, y, width - 13, y + DETAIL_ROW),
+                                    INK,
+                                    DT_SINGLELINE | DT_END_ELLIPSIS,
+                                );
+                                y += DETAIL_ROW;
+                            }
+                        }
+                    }
                 }
                 EndPaint(hwnd, &paint);
             }
@@ -433,6 +601,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_details_mode_makes_room_for_available_endpoint_names() {
+        let buildings = BTreeMap::from([(
+            "/Game/Depot".into(),
+            starrupture_assets::codex::Building {
+                name: "Storage Depot".into(),
+                icon: String::new(),
+                category: 0,
+                materials: Vec::new(),
+                add_platform: false,
+                add_pillar: false,
+                unlocks: Vec::new(),
+                core_progression: false,
+                crafting: None,
+            },
+        )]);
+        let trace = RailTrace {
+            sources: Vec::new(),
+            destination_requirements: Vec::new(),
+            unconfigured_source: false,
+            source_unresolved: false,
+            destination_unresolved: false,
+            source_endpoint: Some(RailBuildingEndpoint {
+                placement: Some("/Game/Depot_Variant".into()),
+                custom_name: None,
+                storage: false,
+            }),
+            destination_endpoint: Some(RailBuildingEndpoint {
+                placement: Some("/Game/Depot".into()),
+                custom_name: Some("North Depot".into()),
+                storage: true,
+            }),
+        };
+        let status = RailStatus::Trace(trace);
+        let details = endpoint_details(&buildings, &status);
+        assert_eq!(
+            details.map(|endpoint| endpoint.name),
+            [Some(("Storage Depot", true)), Some(("North Depot", false))]
+        );
+        assert_eq!(route_label(details, "Factory"), "Storage Depot → Storage");
+        assert_eq!(tooltip_size(details, false), [WIDTH, HEIGHT]);
+        assert_eq!(tooltip_size(details, true), [DETAIL_WIDTH, HEIGHT + 6 + 2 * DETAIL_ROW]);
+        assert_eq!(
+            tooltip_size([EndpointDetails::default(), details[1]], true),
+            [DETAIL_WIDTH, HEIGHT + 6 + DETAIL_ROW]
+        );
+        assert_eq!(tooltip_size([EndpointDetails::default(); 2], true), [WIDTH, HEIGHT]);
+    }
+
+    #[test]
     fn rail_item_resolution_uses_distinct_types_on_both_sides() {
         let one = BTreeMap::from([("acid", STORAGE)]);
         let many = BTreeMap::from([("acid", STORAGE), ("ore", FACTORY)]);
@@ -446,20 +663,29 @@ mod tests {
             id,
         };
 
-        assert_eq!(resolve_items(&none, &no_destination), Resolution::Empty);
-        assert_eq!(resolve_items(&none, &acid), item("Expects (not connected)", "acid"));
-        assert_eq!(resolve_items(&one, &no_destination), item("Provides (not connected)", "acid"));
-        assert_eq!(resolve_items(&one, &acid), item("Storage", "acid"));
-        assert_eq!(resolve_items(&one, &multiple_destinations), item("Storage", "acid"));
-        assert_eq!(resolve_items(&many, &ore), item("Factory", "ore"));
-        assert_eq!(resolve_items(&many, &BTreeSet::from(["water"])), item(RAIL_SUPPLY, "water"));
+        assert_eq!(resolve_items(&none, &no_destination, [true; 2]), Resolution::Empty);
+        assert_eq!(resolve_items(&none, &acid, [true; 2]), item("Expects (not connected)", "acid"));
+        assert_eq!(
+            resolve_items(&one, &no_destination, [true; 2]),
+            item("Provides (not connected)", "acid")
+        );
+        assert_eq!(resolve_items(&one, &acid, [true; 2]), item("Storage", "acid"));
+        assert_eq!(resolve_items(&one, &multiple_destinations, [true; 2]), item("Storage", "acid"));
+        assert_eq!(resolve_items(&many, &ore, [true; 2]), item("Factory", "ore"));
+        assert_eq!(
+            resolve_items(&many, &BTreeSet::from(["water"]), [true; 2]),
+            item(RAIL_SUPPLY, "water")
+        );
+        assert_eq!(resolve_items(&none, &acid, [false, true]), item("Expects", "acid"));
+        assert_eq!(resolve_items(&one, &no_destination, [true, false]), item("Provides", "acid"));
+        assert_eq!(resolve_items(&one, &ore, [false; 2]), Resolution::Indeterminate);
         for (sources, destinations) in [
             (&one, &ore),
             (&none, &multiple_destinations),
             (&many, &no_destination),
             (&many, &multiple_destinations),
         ] {
-            assert_eq!(resolve_items(sources, destinations), Resolution::Indeterminate);
+            assert_eq!(resolve_items(sources, destinations, [true; 2]), Resolution::Indeterminate);
         }
     }
 }

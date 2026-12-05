@@ -34,7 +34,17 @@ fn live_rail_target() -> Result<()> {
         while Instant::now() < until {
             budget.renew(90);
             if resident.menu(&process, &base).await.ok().flatten() == Some(false) {
-                match rail.sample(&ctx, &base, Duration::from_millis(250)).await {
+                match rail
+                    .sample(
+                        &ctx,
+                        &base,
+                        super::rail::Options {
+                            delay: Duration::from_millis(250),
+                            show_endpoint_names: true,
+                        },
+                    )
+                    .await
+                {
                     Ok(status) if observe_transitions => {
                         if status.is_some() && started.is_none() {
                             started = Some(Instant::now());

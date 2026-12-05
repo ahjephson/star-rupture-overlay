@@ -378,6 +378,27 @@ pub(super) fn build(archive: &mut Archive<'_>, context: NativeContext) -> Result
             },
         );
     }
+    // Native drills select recipes from the deposit instead of a recipe station collection.
+    let drill_recipes: Vec<_> = archive
+        .paths
+        .keys()
+        .filter(|recipe| {
+            recipe
+                .strip_prefix("/Game/Chimera/Crafting/MechanicalDrill")
+                .and_then(|path| path.split_once('/'))
+                .is_some_and(|(tier, name)| {
+                    matches!(tier, "" | "Tier1" | "Tier2") && name.starts_with("CR_")
+                })
+                && !recipes.contains_key(*recipe)
+        })
+        .cloned()
+        .collect();
+    ensure!(drill_recipes.len() <= 128, "Drill recipe bound");
+    let mut drill_recipe_outputs = BTreeMap::new();
+    for recipe in drill_recipes {
+        let data = archive.one(&recipe, "CrItemRecipeData")?;
+        drill_recipe_outputs.insert(recipe, id(&data.props["OutputItem"]["Item"])?);
+    }
     let export_rows = archive
         .data_table("/Game/Chimera/Corporations/ExporterItemsDataTable", "CrExporterItemRow")?;
     let core = archive.one(&context.core_asset, "CrBaseCoreDataAsset")?;
@@ -392,7 +413,7 @@ pub(super) fn build(archive: &mut Archive<'_>, context: NativeContext) -> Result
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut required = BTreeSet::new();
+    let mut required: BTreeSet<_> = drill_recipe_outputs.values().cloned().collect();
     let mut add = |bill: &[Amount]| {
         required.extend(bill.iter().map(|a| a.item.clone()));
     };
@@ -569,7 +590,7 @@ pub(super) fn build(archive: &mut Archive<'_>, context: NativeContext) -> Result
     }
     let corporations = corporation_records;
     let catalogue = Catalogue {
-        version: 10,
+        version: 11,
         lock_icon: [
             "/Game/Chimera/UI/CommonAssets/Textures/SR_Locked_icon",
             "/Game/Chimera/UI/Buildings/Crafting/Textures/SR_lockedIcon2",
@@ -580,6 +601,7 @@ pub(super) fn build(archive: &mut Archive<'_>, context: NativeContext) -> Result
         context,
         items,
         recipes,
+        drill_recipe_outputs,
         buildings,
         core_tiers,
         corporations,

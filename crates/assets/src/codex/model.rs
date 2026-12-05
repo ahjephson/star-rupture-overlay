@@ -169,6 +169,8 @@ pub struct Catalogue {
     pub context: NativeContext,
     pub items: BTreeMap<String, Item>,
     pub recipes: BTreeMap<String, Recipe>,
+    /// Outputs of drill recipes selected by the game according to deposit purity.
+    pub drill_recipe_outputs: BTreeMap<String, String>,
     pub buildings: BTreeMap<String, Building>,
     pub core_tiers: Vec<CoreTier>,
     pub corporations: BTreeMap<String, Corporation>,
@@ -198,7 +200,7 @@ impl Catalogue {
     pub fn validate(&self) -> Result<()> {
         self.context.validate().map_err(anyhow::Error::msg)?;
         ensure!(
-            self.version == 10
+            self.version == 11
                 && self.lock_icon.as_ref().is_none_or(|id| asset_id(id))
                 && self.corporations.len() <= 32
                 && !self.items.is_empty()
@@ -210,6 +212,15 @@ impl Catalogue {
                 && self.excluded.len() <= 8192
                 && (1..=64).contains(&self.core_tiers.len()),
             "Catalogue size/version bounds"
+        );
+        ensure!(
+            self.drill_recipe_outputs.len() <= 128
+                && self.drill_recipe_outputs.iter().all(|(recipe, item)| {
+                    asset_id(recipe)
+                        && self.items.contains_key(item)
+                        && !self.recipes.contains_key(recipe)
+                }),
+            "Invalid drill recipe output index"
         );
         let bill = |rows: &[Amount]| -> Result<()> {
             ensure!(rows.len() <= 128, "Material list bound");

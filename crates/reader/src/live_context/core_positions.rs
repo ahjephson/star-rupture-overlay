@@ -181,20 +181,24 @@ pub(in crate::live_context) async fn lookup<const N: usize>(
     let count = u32_at(&header, 8);
     let capacity = u32_at(&header, 12);
     let buckets = u32_at(&header, 72);
+    // The lookup follows at most 64 entries even when a large world has millions of IDs.
     ensure!(
-        count <= 2_000_000
-            && (count..=4_000_000).contains(&capacity)
+        (count..=i32::MAX as u32).contains(&capacity)
             && buckets.is_power_of_two()
-            && buckets <= 4_194_304
+            && buckets <= i32::MAX as u32
+            && u32_at(&header, 40) == count
+            && (u64_at(&header, 32) != 0 || count <= 128),
+        "Invalid sparse map metadata"
     );
     let bucket_array = match u64_at(&header, 64) {
         0 => {
-            ensure!(buckets <= 2);
+            ensure!(buckets == 1);
             map + 56
         }
         heap => pointer(heap)?,
     };
     let bucket = bucket_array + u64::from(hash & (buckets - 1)) * 4;
+    ensure!(bucket + 4 <= 0x800000000000);
     let head: u32 = ctx.read(bucket).await?;
     let sparse = Ptr::<FScriptMap>::new(map, ctx.clone())?.pairs().elements();
     let rows = pointer(u64_at(&header, 0))?;
@@ -205,6 +209,7 @@ pub(in crate::live_context) async fn lookup<const N: usize>(
             "Core map entry unavailable"
         );
         let at = rows + u64::from(index) * N as u64;
+        ensure!(at + N as u64 <= 0x800000000000);
         let mut entry = bytes::<N>(ctx, at).await?;
         if &entry[..key.len()] == key {
             let after = bytes::<80>(ctx, map).await?;

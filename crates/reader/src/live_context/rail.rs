@@ -4,7 +4,7 @@ use crate::{Identity, RuntimeCache, path};
 use anyhow::{Context, Result, ensure};
 use jmap_dumper::mem::Ctx;
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::Path,
     time::{Duration, Instant},
 };
@@ -20,10 +20,21 @@ pub enum Source {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildingEndpoint {
+    pub custom_name: Option<String>,
+    pub placement: Option<String>,
+    pub storage: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trace {
     pub sources: Vec<Source>,
     pub destination_requirements: Vec<Source>,
     pub unconfigured_source: bool,
+    pub source_unresolved: bool,
+    pub destination_unresolved: bool,
+    pub source_endpoint: Option<BuildingEndpoint>,
+    pub destination_endpoint: Option<BuildingEndpoint>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,16 +43,24 @@ pub enum Status {
     Error,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    pub delay: Duration,
+    pub show_endpoint_names: bool,
+}
+
 #[derive(Clone)]
 pub struct Observation {
-    pub delay: Duration,
+    pub options: Options,
     pub status: Option<Status>,
 }
 
 #[derive(Default)]
 struct Walk {
     sources: BTreeSet<Source>,
+    endpoints: BTreeMap<u64, bool>,
     unconfigured: bool,
+    selection_unresolved: bool,
     failed: bool,
 }
 
@@ -86,6 +105,7 @@ struct Node {
     ends: Option<[(u32, u64); 2]>,
     sockets: Vec<Socket>,
     source: Option<Source>,
+    selection_unresolved: bool,
     building: bool,
     passes_through: bool,
     cargo_receiver: bool,
@@ -145,10 +165,11 @@ pub(crate) struct Reader {
     world: u64,
     state_offset: u64,
     persistent: StrongStamp,
+    building_names: Option<StrongStamp>,
     columns: HashMap<u64, Vec<Column>>,
     classes: HashMap<u64, (StrongStamp, bool)>,
     cached: Option<Entry>,
-    aimed: Option<(StrongStamp, Instant, Duration)>,
+    aimed: Option<(StrongStamp, Instant, Options)>,
 }
 
 impl Reader {
@@ -179,12 +200,22 @@ impl Reader {
             mass.basic == binding.mass
                 && ctx.read::<u64>(binding.mass.address + 32).await? == world
         );
+        let building_names = if let Some(binding) = record.building_names
+            && let Ok(names) = strong_stamp(ctx, binding.address).await
+            && names.basic == binding
+            && ctx.read::<u64>(binding.address + 32).await.ok() == Some(world)
+        {
+            Some(names)
+        } else {
+            None
+        };
         // The controller fields and Mass layouts are scoped to the exact executable hash above.
         Ok(Self {
             mass,
             world,
             state_offset,
             persistent,
+            building_names,
             columns: HashMap::new(),
             classes: HashMap::new(),
             cached: None,
@@ -207,7 +238,7 @@ impl Reader {
         &mut self,
         ctx: &Ctx,
         base: &RuntimeCache,
-        aim_delay: Duration,
+        options: Options,
     ) -> Result<Option<Status>> {
         let controller = base.controller.address;
         let actor = match self.target(ctx, controller).await {
@@ -220,13 +251,13 @@ impl Reader {
         let Some((_, since, _)) = self
             .aimed
             .as_ref()
-            .filter(|(current, _, delay)| current == &actor && *delay == aim_delay)
+            .filter(|(current, _, previous)| current == &actor && *previous == options)
         else {
             self.clear_target();
-            self.aimed = Some((actor, Instant::now(), aim_delay));
+            self.aimed = Some((actor, Instant::now(), options));
             return Ok(None);
         };
-        if since.elapsed() < aim_delay {
+        if since.elapsed() < options.delay {
             return Ok(None);
         }
         if let Some(entry) = &self.cached
@@ -236,21 +267,22 @@ impl Reader {
             return Ok(Some(entry.status.clone()));
         }
         let mass = self.mass.basic.address;
-        let status = match self.read_status(ctx, controller, &actor).await {
-            Ok(status) => status,
-            Err(error) => {
-                rail_debug!("Rail status withheld: {error:#}");
-                let _ = error;
-                if self.target(ctx, controller).await?.as_ref() != Some(&actor)
-                    || ctx.read::<u64>(mass + 32).await? != self.world
-                    || strong_stamp(ctx, mass).await? != self.mass
-                {
-                    self.clear_target();
-                    return Ok(None);
+        let status =
+            match self.read_status(ctx, controller, &actor, options.show_endpoint_names).await {
+                Ok(status) => status,
+                Err(error) => {
+                    rail_debug!("Rail status withheld: {error:#}");
+                    let _ = error;
+                    if self.target(ctx, controller).await?.as_ref() != Some(&actor)
+                        || ctx.read::<u64>(mass + 32).await? != self.world
+                        || strong_stamp(ctx, mass).await? != self.mass
+                    {
+                        self.clear_target();
+                        return Ok(None);
+                    }
+                    Status::Error
                 }
-                Status::Error
-            }
-        };
+            };
         self.cached = Some(Entry {
             actor,
             at: Instant::now(),
@@ -330,6 +362,7 @@ impl Reader {
         ctx: &Ctx,
         controller: u64,
         actor: &StrongStamp,
+        show_endpoint_names: bool,
     ) -> Result<Status> {
         let mass = self.mass.basic.address;
         let manager: u64 = ctx.read(mass + 0x38).await?;
@@ -343,8 +376,8 @@ impl Reader {
         );
         let handle: u64 = ctx.read(component.basic.address + 200).await?;
         rail_debug!("Aimed logistics rail validated; tracing its source");
-        let source = self.trace(ctx, manager, handle).await.context("Upstream rail trace")?;
-        rail_debug!("Upstream result: {source:?}");
+        let source = self.trace(ctx, manager, handle, show_endpoint_names).await;
+        rail_debug!("Rail trace result: {source:?}");
         ensure!(
             self.target(ctx, controller).await?.as_ref() == Some(actor)
                 && ctx.read::<u64>(address + 760).await? == component.basic.address
@@ -385,17 +418,53 @@ impl Reader {
         Ok(rail.then_some(actor))
     }
 
-    async fn trace(&mut self, ctx: &Ctx, manager: u64, rail: u64) -> Result<Status> {
-        let destination = self.walk(ctx, manager, rail, Direction::Downstream).await?;
-        let source = self.walk(ctx, manager, rail, Direction::Upstream).await?;
-        if destination.failed || source.failed {
-            return Ok(Status::Error);
+    async fn trace(
+        &mut self,
+        ctx: &Ctx,
+        manager: u64,
+        rail: u64,
+        show_endpoint_names: bool,
+    ) -> Status {
+        let complete = |walk: Result<Walk>| match walk {
+            Ok(walk) if !walk.failed => Some(walk),
+            Ok(_) => None,
+            Err(error) => {
+                rail_debug!("Rail direction withheld: {error:#}");
+                let _ = error;
+                None
+            }
+        };
+        let destination = complete(self.walk(ctx, manager, rail, Direction::Downstream).await);
+        let source = complete(self.walk(ctx, manager, rail, Direction::Upstream).await);
+        let source_unresolved = source.is_none();
+        let destination_unresolved = destination.is_none();
+        let source = source.unwrap_or_default();
+        let destination = destination.unwrap_or_default();
+        if (source_unresolved || destination_unresolved)
+            && source.sources.is_empty()
+            && destination.sources.is_empty()
+        {
+            return Status::Error;
         }
-        Ok(Status::Trace(Trace {
+        let (source_endpoint, destination_endpoint) = if show_endpoint_names {
+            (
+                self.building_endpoint(ctx, manager, &source).await,
+                self.building_endpoint(ctx, manager, &destination).await,
+            )
+        } else {
+            (None, None)
+        };
+        Status::Trace(Trace {
             sources: source.sources.into_iter().collect(),
             destination_requirements: destination.sources.into_iter().collect(),
             unconfigured_source: source.unconfigured,
-        }))
+            source_unresolved: source_unresolved || source.selection_unresolved,
+            destination_unresolved: destination_unresolved
+                || destination.unconfigured
+                || destination.selection_unresolved,
+            source_endpoint,
+            destination_endpoint,
+        })
     }
 
     async fn walk(
@@ -452,6 +521,7 @@ impl Reader {
             if cargo_sender
                 || (configured.cargo_receiver && matches!(direction, Direction::Upstream))
             {
+                walk.endpoints.insert(node, false);
                 match self.cargo_items(ctx, manager, node, cargo_sender).await {
                     Ok(Some(source)) => {
                         walk.sources.insert(source);
@@ -464,11 +534,17 @@ impl Reader {
                     Ok(None) => walk.unconfigured = true,
                 }
             } else if let Some(source) = configured.source {
+                walk.endpoints.insert(node, matches!(source, Source::Filter(_)));
                 walk.sources.insert(source);
             } else if configured.cargo_receiver
                 || (configured.building && !configured.passes_through)
             {
-                walk.unconfigured = true;
+                walk.endpoints.insert(node, false);
+                if configured.selection_unresolved {
+                    walk.selection_unresolved = true;
+                } else {
+                    walk.unconfigured = true;
+                }
             } else {
                 let next = connected_rails(&sockets, rail, direction)?;
                 pending.extend(next.into_iter().map(|next| (next, Some(node))));
@@ -619,6 +695,78 @@ impl Reader {
         Ok((!items.is_empty()).then(|| Source::Cargo(items.into_iter().collect())))
     }
 
+    async fn building_endpoint(
+        &self,
+        ctx: &Ctx,
+        manager: u64,
+        walk: &Walk,
+    ) -> Option<BuildingEndpoint> {
+        if walk.endpoints.len() != 1 {
+            return None;
+        }
+        let (&handle, &storage) = walk.endpoints.first_key_value()?;
+        let row = EntityRow::read(ctx, manager, handle).await.ok()?;
+        let placement = row.building_placement(ctx).await.ok().flatten();
+        let custom_name = if let Some(names) = self.building_names.as_ref() {
+            self.read_building_name(ctx, manager, names, handle).await.ok().flatten()
+        } else {
+            None
+        };
+        (EntityRow::read(ctx, manager, handle).await.ok()? == row).then_some(BuildingEndpoint {
+            placement,
+            custom_name,
+            storage,
+        })
+    }
+
+    async fn read_building_name(
+        &self,
+        ctx: &Ctx,
+        manager: u64,
+        names: &StrongStamp,
+        handle: u64,
+    ) -> Result<Option<String>> {
+        let address = names.basic.address;
+        ensure!(
+            strong_stamp(ctx, address).await? == *names
+                && ctx.read::<u64>(address + 32).await? == self.world
+                && strong_stamp(ctx, self.persistent.basic.address).await? == self.persistent,
+            "Rail building name binding changed"
+        );
+        let row = EntityRow::read(ctx, manager, handle).await?;
+        let id = self.entity_id(ctx, handle).await?;
+        let key = id.to_le_bytes();
+        // This exact-build map stores a persistent entity ID and a bounded UTF-16 FString.
+        let map = address + 80;
+        let entry = lookup::<40>(ctx, map, &key, id).await?;
+        let length = u32_at(&entry, 24);
+        let capacity = u32_at(&entry, 28);
+        ensure!((1..=256).contains(&length) && (length..=4096).contains(&capacity));
+        let text = pointer(u64_at(&entry, 16))?;
+        let mut before = [0; 512];
+        let mut after = [0; 512];
+        let byte_count = length as usize * 2;
+        ctx.read_buf(text, &mut before[..byte_count]).await?;
+        ctx.read_buf(text, &mut after[..byte_count]).await?;
+        ensure!(
+            before[..byte_count] == after[..byte_count]
+                && lookup::<40>(ctx, map, &key, id).await? == entry
+                && self.entity_id(ctx, handle).await? == id
+                && EntityRow::read(ctx, manager, handle).await? == row
+                && strong_stamp(ctx, address).await? == *names
+                && strong_stamp(ctx, self.persistent.basic.address).await? == self.persistent,
+            "Rail building name or identity changed"
+        );
+        let words = before[..byte_count].as_chunks::<2>().0;
+        let Some(([0, 0], words)) = words.split_last() else {
+            anyhow::bail!("Rail building name terminator missing");
+        };
+        let name: String = char::decode_utf16(words.iter().copied().map(u16::from_le_bytes))
+            .collect::<std::result::Result<_, _>>()?;
+        let name = name.trim();
+        Ok((!name.is_empty() && !name.chars().any(char::is_control)).then(|| name.to_owned()))
+    }
+
     async fn entity_id(&self, ctx: &Ctx, handle: u64) -> Result<u32> {
         let registry = self.persistent.basic.address;
         let reverse =
@@ -664,9 +812,11 @@ impl Reader {
                     node.building = true;
                     let selected: u64 = ctx.read(at).await?;
                     if selected != 0 {
-                        node.source = Some(Source::Recipe(
-                            asset(ctx, selected).await.context("Selected factory recipe")?,
-                        ));
+                        let recipe = asset_reference(ctx, selected)
+                            .await
+                            .context("Selected factory recipe")?;
+                        node.selection_unresolved = recipe.is_none();
+                        node.source = recipe.map(Source::Recipe);
                     }
                     ensure!(ctx.read::<u64>(at).await? == selected, "Recipe changed");
                 }
@@ -681,6 +831,7 @@ impl Reader {
         // first, then check for an explicit filter before classifying the endpoint as unset.
         if matches!(kind, ReadKind::Source)
             && node.source.is_none()
+            && !node.selection_unresolved
             && !node.cargo_receiver
             && !node.cargo_sender
         {
@@ -967,13 +1118,16 @@ async fn filters(ctx: &Ctx, at: u64) -> Result<(bool, Vec<String>)> {
 }
 
 async fn asset(ctx: &Ctx, at: u64) -> Result<String> {
-    // These are authored asset references, so use the same allocation guard as Codex
-    // catalogue loading. Keep the stricter world-object guard for actors and components.
+    asset_reference(ctx, at).await?.context("Rail reference is not an authored asset")
+}
+
+async fn asset_reference(ctx: &Ctx, at: u64) -> Result<Option<String>> {
+    // Prove the selected object is stable before classifying it as a runtime-only reference.
     let proof = crate::codex::stamp(ctx, at).await?;
     let name = proof["path"].as_str().context("Rail asset path")?;
     let id = name.split_once('.').map_or(name, |(id, _)| id);
-    ensure!(asset_id(id) && crate::codex::stamp(ctx, at).await? == proof);
-    Ok(id.into())
+    ensure!(crate::codex::stamp(ctx, at).await? == proof, "Rail asset changed");
+    Ok(asset_id(id).then(|| id.to_owned()))
 }
 
 async fn array<const N: usize>(ctx: &Ctx, at: u64, limit: u32) -> Result<([u8; 16], Vec<[u8; N]>)> {

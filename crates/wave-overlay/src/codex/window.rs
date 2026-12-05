@@ -104,9 +104,28 @@ impl Drop for Brush {
 pub(super) struct Font(HFONT);
 impl Font {
     pub(super) fn new(size: i32, weight: i32) -> Self {
+        Self::with_style(size, weight, false)
+    }
+
+    pub(super) fn with_style(size: i32, weight: i32, italic: bool) -> Self {
         // SAFETY: The terminated face name lives through CreateFontW. The returned font is owned.
         Self(unsafe {
-            CreateFontW(-size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide("Oxanium").as_ptr())
+            CreateFontW(
+                -size,
+                0,
+                0,
+                0,
+                weight,
+                u32::from(italic),
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                wide("Oxanium").as_ptr(),
+            )
         })
     }
 }

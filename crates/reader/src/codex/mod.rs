@@ -4,7 +4,8 @@ mod corporations;
 pub use core::Core;
 mod live;
 pub use crate::live_context::resident::rail::{
-    Observation as RailObservation, Source as RailSource, Status as RailStatus, Trace as RailTrace,
+    BuildingEndpoint as RailBuildingEndpoint, Observation as RailObservation,
+    Options as RailOptions, Source as RailSource, Status as RailStatus, Trace as RailTrace,
 };
 use anyhow::{Context, Result, ensure};
 use jmap::EClassCastFlags as K;

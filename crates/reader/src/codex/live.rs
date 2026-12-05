@@ -233,7 +233,7 @@ pub fn observe(
     pid: Option<u32>,
     context: &NativeContext,
     upgrade_recipes: &BTreeSet<String>,
-    rail_delay: impl Fn() -> Option<Duration>,
+    rail_options: impl Fn() -> Option<super::RailOptions>,
     mut publish: impl FnMut(bool, Option<Progress>, Option<super::RailObservation>),
 ) -> Result<()> {
     let budget = crate::platform::ReadBudget::new(stop.clone());
@@ -346,9 +346,9 @@ pub fn observe(
             }
             let gameplay = ctx.read::<u8>(pause_address).await? & pause_mask == 0
                 && ui.gameplay(&ctx, &base).await.unwrap_or(false);
-            let aim_delay = rail_delay();
+            let options = rail_options();
             if gameplay
-                && aim_delay.is_some()
+                && options.is_some()
                 && rail.is_none()
                 && Instant::now() >= next_rail_bind
                 && crate::live_context::resident::rail::supports(&context.game_hash)
@@ -365,18 +365,18 @@ pub fn observe(
                 next_rail_bind = Instant::now() + Duration::from_secs(2);
             }
             let rail_source = if gameplay
-                && let Some(delay) = aim_delay
+                && let Some(options) = options
                 && crate::recipe::foreground_matches(process.identity.pid).is_ok()
                 && let Some(reader) = &mut rail
             {
                 budget.renew(140);
                 Some(super::RailObservation {
-                    delay,
-                    status: reader.sample(&ctx, &base, delay).await.ok().flatten(),
+                    options,
+                    status: reader.sample(&ctx, &base, options).await.ok().flatten(),
                 })
             } else {
                 if let Some(reader) = &mut rail {
-                    if gameplay && aim_delay.is_some() {
+                    if gameplay && options.is_some() {
                         reader.suspend();
                     } else {
                         reader.clear_target();

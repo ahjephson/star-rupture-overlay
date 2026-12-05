@@ -813,7 +813,7 @@ fn check_feature_tabs(state: &State, directory: &Path) -> Result<()> {
             ),
             (2, 174, &[175, 181, 182, 183, 184, 185, 186, 192, 193][..], "compass"),
             (4, 187, &[188, 189, 190][..], "codex"),
-            (6, 216, &[217, 218, 219, 220, 221, 222][..], "rail-tooltip"),
+            (6, 216, &[217, 218, 219, 220, 221, 222, 224][..], "rail-tooltip"),
         ] {
             SendDlgItemMessageW(window, 155, TCM_SETCURSEL, tab, 0);
             settings_tab(state);
@@ -917,6 +917,7 @@ fn check_feature_tabs(state: &State, directory: &Path) -> Result<()> {
                     aim_delay_ms: 250,
                     size: preferences::RailTooltipSize::Standard,
                     show_diagnostics: true,
+                    show_endpoint_names: false,
                 },
             "Rail tooltip defaults changed"
         );
@@ -928,11 +929,13 @@ fn check_feature_tabs(state: &State, directory: &Path) -> Result<()> {
         SendDlgItemMessageW(window, 220, CB_SETCURSEL, 2, 0);
         SendMessageW(window, WM_COMMAND, 220 | ((CBN_SELCHANGE as usize) << 16), 0);
         SendDlgItemMessageW(window, 221, BM_CLICK, 0, 0);
+        SendDlgItemMessageW(window, 224, BM_CLICK, 0, 0);
         let rail = selected(state).rail_tooltip;
         ensure!(
             rail.enabled
                 && rail.aim_delay_ms == 750
                 && !rail.show_diagnostics
+                && rail.show_endpoint_names
                 && rail.size == preferences::RailTooltipSize::Large
                 && rail.validate().is_ok()
                 && IsWindowEnabled(GetDlgItem(window, IDOK)) != 0,
@@ -941,6 +944,7 @@ fn check_feature_tabs(state: &State, directory: &Path) -> Result<()> {
         text(window, 218, "250");
         SendDlgItemMessageW(window, 220, CB_SETCURSEL, 1, 0);
         SendDlgItemMessageW(window, 221, BM_CLICK, 0, 0);
+        SendDlgItemMessageW(window, 224, BM_CLICK, 0, 0);
     }
     // SAFETY: The diagnostic owns the checkboxes; all message parameters are scalars.
     unsafe {

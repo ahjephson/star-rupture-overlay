@@ -926,7 +926,8 @@ mod tests {
             crafting: None,
         };
         let c = Catalogue {
-            version: 10,
+            version: 11,
+            drill_recipe_outputs: Default::default(),
             lock_icon: None,
             context: NativeContext {
                 version: 2,

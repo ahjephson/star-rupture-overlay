@@ -239,6 +239,7 @@ mod tests {
             zipline_subsystem: None,
             loading_manager: None,
             core_positions: None,
+            building_names: None,
             offsets: FIELDS
                 .iter()
                 .chain(WAVE_FIELDS)

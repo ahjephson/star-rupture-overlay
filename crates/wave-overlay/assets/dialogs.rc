@@ -79,6 +79,7 @@ BEGIN
     COMBOBOX 220, 132, 93, 154, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     CONTROL "Show diagnostic messages", 221, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 116, 262, 10
     LTEXT "Show disconnected rails, missing items and trace errors.", 222, 37, 132, 249, 18
+    CONTROL "Show source and destination names", 224, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 151, 262, 10
     LTEXT "", 114, 16, 245, 288, 20
     PUSHBUTTON "Cancel", IDCANCEL, 197, 245, 50, 14
     DEFPUSHBUTTON "Save", IDOK, 254, 245, 50, 14

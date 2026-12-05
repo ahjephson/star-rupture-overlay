@@ -170,6 +170,7 @@ pub struct RailTooltipSettings {
     pub aim_delay_ms: u16,
     pub size: RailTooltipSize,
     pub show_diagnostics: bool,
+    pub show_endpoint_names: bool,
 }
 
 impl Default for RailTooltipSettings {
@@ -179,6 +180,7 @@ impl Default for RailTooltipSettings {
             aim_delay_ms: 250,
             size: RailTooltipSize::Standard,
             show_diagnostics: true,
+            show_endpoint_names: false,
         }
     }
 }
@@ -567,6 +569,7 @@ mod feature_preferences_tests {
                 show_diagnostics: false,
             },
             ..old
+                show_endpoint_names: true,
         };
         let bytes = serde_json::to_vec(&configured).unwrap();
         assert_eq!(serde_json::from_slice::<Preferences>(&bytes).unwrap(), configured);
