@@ -554,6 +554,7 @@ mod tests {
             terrain_layer: None,
             landmarks: [None; 4],
             landmark_unlocked: [false; 4],
+            landmarks_known: false,
             riding_zipline: false,
             zipline_route: None,
             map_position: None,

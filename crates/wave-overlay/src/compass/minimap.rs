@@ -2,7 +2,8 @@
 use super::{Result, Sample, Surface, focused, wide};
 use starrupture_assets::minimap::{ICON_COUNT, ICON_SIZE, TILE_SIZE, Terrain, Tile, game_paks};
 use starrupture_observation_model::compass::{
-    FOG_TILE_SIDE, FogMask, MAP_PIVOT, MAP_TILE_WORLD_UNITS, TerrainLayer, ZiplineRoute,
+    FOG_MAP_TILES, FOG_TILE_SIDE, FogMask, MAP_PIVOT, MAP_TILE_WORLD_UNITS, TerrainLayer,
+    ZiplineRoute,
 };
 use std::{
     path::{Path, PathBuf},
@@ -12,7 +13,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
@@ -24,6 +25,7 @@ const MIN_SIDE: i32 = 200;
 const MIN_MEDIUM_SIDE: i32 = 224;
 const TILE: i32 = TILE_SIZE as i32;
 const MAX_SIDE: i32 = crate::window::MAX_HUD_COLUMN_WIDTH;
+const COMPLETE_FRAME_WAIT: Duration = Duration::from_millis(500);
 const TERRAIN_PIXELS_PER_FOG_CELL: i32 = TILE / FOG_TILE_SIDE as i32;
 const _: () = assert!(TILE % FOG_TILE_SIDE as i32 == 0);
 
@@ -169,6 +171,7 @@ pub(super) struct Panel {
     surface: Option<Surface>,
     worker: Option<Worker>,
     last: Option<(Frame, POINT)>,
+    incomplete_since: Option<Instant>,
     tile: Option<Tile>,
     max_draw_ms: f64,
     zipline_visible: bool,
@@ -200,6 +203,15 @@ impl Panel {
             }
         }
     }
+    fn wait_for_complete_frame(&mut self, game: HWND) {
+        let since = self.incomplete_since.get_or_insert_with(Instant::now);
+        if since.elapsed() <= COMPLETE_FRAME_WAIT {
+            self.follow(game);
+        } else {
+            self.hide();
+        }
+    }
+
     pub(super) fn update(
         &mut self,
         game: HWND,
@@ -208,6 +220,10 @@ impl Panel {
         settings: crate::preferences::MinimapSettings,
         pins: crate::preferences::RecipeSettings,
     ) -> Result<()> {
+        if !focused(game) {
+            self.follow(game);
+            return Ok(());
+        }
         self.status = match sample.as_ref() {
             Some(s) if s.map_unlocked == Some(false) => "Waiting for the in-game map unlock.",
             Some(s)
@@ -231,6 +247,29 @@ impl Panel {
             self.hide();
             return Ok(());
         };
+        if !settings.hide_fog_of_war && sample.fog.is_none()
+            || matches!(settings.view, crate::preferences::MinimapView::HeadingUp)
+                && sample.map_heading.is_none()
+        {
+            // Keep the last presented surface while fog or heading catches up.
+            self.wait_for_complete_frame(game);
+            return Ok(());
+        }
+        if !sample.landmarks_known
+            && self.last.as_ref().is_some_and(|(previous, _)| {
+                previous
+                    .landmark_unlocked
+                    .iter()
+                    .zip(settings.landmarks)
+                    .any(|(&unlocked, show)| unlocked && show)
+            })
+            && self.incomplete_since.get_or_insert_with(Instant::now).elapsed()
+                <= COMPLETE_FRAME_WAIT
+        {
+            // Expired landmark data can briefly remove and resize a populated legend.
+            self.follow(game);
+            return Ok(());
+        }
         let Some((player, center, layer)) = sample
             .map_position
             .and_then(|player| Some((player, project(player)?, sample.terrain_layer?)))
@@ -242,7 +281,6 @@ impl Panel {
         let mut origin = POINT::default();
         // SAFETY: The HWND is borrowed and the initialized output structures live through the queries.
         if unsafe { GetClientRect(game, &mut rect) == 0 || ClientToScreen(game, &mut origin) == 0 }
-            || !focused(game)
         {
             self.hide();
             return Ok(());
@@ -315,17 +353,23 @@ impl Panel {
             revision: state.revision,
             markers: landmarks::place([side, map_height], player, points, rotation),
         };
-        let tiles = state.tiles.clone();
-        drop(state);
-        if tiles.is_empty() || (self.last.is_none() && !tiles.iter().any(|(key, _)| *key == tile)) {
-            self.hide();
+        if !viewport_ready(&frame, &state.tiles) {
+            drop(state);
+            self.wait_for_complete_frame(game);
             return Ok(());
         }
+        self.incomplete_since = None;
+        let tiles = state.tiles.clone();
+        drop(state);
         if self
             .last
             .as_ref()
             .is_none_or(|(previous, pos)| *previous != frame || pos.x != dest.x || pos.y != dest.y)
         {
+            if !focused(game) {
+                self.follow(game);
+                return Ok(());
+            }
             let started = Instant::now();
             self.draw(&frame, &tiles, &icons, dest)?;
             if self.tile != Some(tile) {
@@ -347,7 +391,7 @@ impl Panel {
         if focused(game) {
             crate::stacking::follow_game(self.window, game);
         } else {
-            self.hide();
+            self.follow(game);
         }
         Ok(())
     }
@@ -483,6 +527,36 @@ fn wanted_tiles(center: [i32; 2]) -> Vec<Tile> {
     }
     tiles
 }
+fn viewport_tiles(
+    center: [i32; 2],
+    side: i32,
+    height: i32,
+    rotation: i32,
+) -> impl Iterator<Item = Tile> {
+    let [cos, sin] = rotate_offset([1.0, 0.0], rotation).map(f64::abs);
+    let half_width = f64::from(side / 2);
+    let half_height = f64::from(height / 2);
+    let extents = [
+        (cos * half_width + sin * half_height).ceil() as i32,
+        (sin * half_width + cos * half_height).ceil() as i32,
+    ];
+    let tile_limit = FOG_MAP_TILES as i32 - 1;
+    let [x, y] = std::array::from_fn(|i| {
+        let lo = (center[i] - extents[i]).div_euclid(TILE).max(0) as usize;
+        let hi = (center[i] + extents[i]).div_euclid(TILE).min(tile_limit) as usize;
+        lo..=hi
+    });
+    y.flat_map(move |row| x.clone().map(move |col| (col, row)))
+}
+
+fn viewport_ready(frame: &Frame, tiles: &[Image]) -> bool {
+    viewport_tiles(frame.center, frame.side, frame.map_height, frame.rotation).all(|tile| {
+        tiles.iter().any(|(loaded, _)| *loaded == tile)
+            && (!frame.fog_enabled
+                || frame.fog.as_ref().is_some_and(|mask| mask.tiles().any(|[x, y]| (x, y) == tile)))
+    })
+}
+
 fn compose(out: &mut [u8], frame: &Frame, tiles: &[Image], icons: &[Pixels; ICON_COUNT]) {
     let side = frame.side as usize;
     let height = frame.map_height as usize;
@@ -704,6 +778,15 @@ mod tests {
     }
 
     #[test]
+    fn viewport_gate_waits_for_neighbours_and_allows_the_map_edge() {
+        assert_eq!(viewport_tiles([16, 16], 286, 200, 45).collect::<Vec<_>>(), vec![(0, 0)]);
+        assert_eq!(
+            viewport_tiles([TILE - 10, TILE - 10], 286, 200, 45).collect::<Vec<_>>(),
+            vec![(0, 0), (1, 0), (0, 1), (1, 1)],
+        );
+    }
+
+    #[test]
     fn switching_radiation_layers_rejects_a_decode_from_the_old_layer() {
         let mut state = State::default();
         let tile = (2, 3);
@@ -817,6 +900,18 @@ mod tests {
             fog_enabled: false,
             fog: None,
         };
+        assert!(viewport_ready(&frame, &tiles));
+        assert!(!viewport_ready(&frame, &tiles[..1]));
+        let missing_fog = Frame {
+            fog_enabled: true,
+            ..frame.clone()
+        };
+        assert!(!viewport_ready(&missing_fog, &tiles));
+        let unrelated_fog = Frame {
+            fog: FogMask::new(MAP_PIVOT).map(Arc::new),
+            ..missing_fog
+        };
+        assert!(!viewport_ready(&unrelated_fog, &tiles));
         compose(&mut out, &frame, &tiles, &icons);
         let pixel = |x, y: usize| (y * side + x) * 4;
         assert_eq!(out[pixel(111usize, 112)], 2);
@@ -851,6 +946,7 @@ mod tests {
             pin: Some([1516, 1750]),
             ..frame
         };
+        assert!(viewport_ready(&fogged, &tiles));
         compose(&mut out, &fogged, &tiles, &icons);
         assert_eq!(&out[pixel(111usize, 112)..][..4], &[0, 0, 0, 255]);
         assert_eq!(&out[pixel(112usize, 112)..][..4], &[3, 0, 0, 255]);

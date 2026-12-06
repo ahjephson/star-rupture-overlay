@@ -14,6 +14,7 @@ use windows_sys::Win32::{
 pub(super) const CHANGED: u32 = WM_APP + 3;
 static TARGET: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 static PENDING: AtomicBool = AtomicBool::new(false);
+static FOREGROUND_CHANGED: AtomicBool = AtomicBool::new(false);
 const RANGES: [(u32, u32); 3] = [
     (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
     (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
@@ -44,6 +45,9 @@ unsafe extern "system" fn notify(
     }
     // SAFETY: Only scalar event data/IDs are queued to the retained UI HWND; no pointer to a Rust
     // stack value or borrow crosses the asynchronous message boundary.
+    if event == EVENT_SYSTEM_FOREGROUND {
+        FOREGROUND_CHANGED.store(true, Ordering::Relaxed);
+    }
     if !PENDING.swap(true, Ordering::Relaxed) && unsafe { PostMessageW(target, CHANGED, 0, 0) } == 0
     {
         PENDING.store(false, Ordering::Relaxed);
@@ -76,6 +80,7 @@ impl WindowEvents {
             ));
         }
         PENDING.store(false, Ordering::Relaxed);
+        FOREGROUND_CHANGED.store(false, Ordering::Relaxed);
         let mut owner = Self {
             hooks: Vec::new(),
             window,
@@ -119,8 +124,9 @@ impl Drop for WindowEvents {
         PENDING.store(false, Ordering::Relaxed);
     }
 }
-pub(super) fn acknowledge() {
+pub(super) fn acknowledge() -> bool {
     PENDING.store(false, Ordering::Relaxed);
+    FOREGROUND_CHANGED.swap(false, Ordering::Relaxed)
 }
 
 #[cfg(test)]

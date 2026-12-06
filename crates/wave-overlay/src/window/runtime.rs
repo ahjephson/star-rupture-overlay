@@ -206,6 +206,7 @@ mod tests {
             terrain_layer: Some(TerrainLayer::Initial),
             landmarks: [None; 4],
             landmark_unlocked: [false; 4],
+            landmarks_known: false,
             riding_zipline: true,
             zipline_route: None,
             pin: None,

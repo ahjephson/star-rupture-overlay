@@ -157,6 +157,7 @@ fn first_person_frame(
 pub(crate) struct LandmarkSnapshot {
     positions: landmarks::Cache,
     unlocked: [bool; 4],
+    unlocks_known: bool,
 }
 
 pub(crate) struct Resident {
@@ -356,6 +357,10 @@ impl Resident {
         self.gameplay.observe(camera, self.last_sim, false)
     }
 
+    pub(crate) fn reset_navigation_frame(&mut self) {
+        self.first_person_since = None;
+    }
+
     pub(crate) async fn compass(
         &mut self,
         process: &platform::Process,
@@ -420,13 +425,18 @@ impl Resident {
                 } else {
                     None
                 };
+                let verified_first_person = first_person.is_some();
                 let (camera_since, fresh_first_person) =
                     first_person_frame(previous_camera, first_person, camera_timestamp);
                 // The capsule can wait for movement before turning. Use the responsive camera
                 // only after observing a new frame in the verified first-person view.
                 self.first_person_since = camera_since;
                 sample.map_position = Some([player.position.x, player.position.y]);
-                sample.map_heading = fresh_first_person.then_some(sample.heading).or(heading);
+                sample.map_heading = if verified_first_person {
+                    fresh_first_person.then_some(sample.heading)
+                } else {
+                    heading
+                };
                 sample.terrain_layer = self.terrain_layer().await.ok();
             }
             if let Some(position) = sample.map_position {
@@ -448,6 +458,7 @@ impl Resident {
                         &mut self.locked_zipline,
                     );
                     sample.landmark_unlocked = landmarks.unlocked;
+                    sample.landmarks_known = landmarks.unlocks_known;
                 } else {
                     self.locked_zipline = None;
                 }
@@ -467,6 +478,7 @@ impl Resident {
         Ok(LandmarkSnapshot {
             positions: self.landmarks.clone(),
             unlocked: self.landmark_unlocked.0,
+            unlocks_known: self.landmark_unlocked.1.is_some(),
         })
     }
     async fn first_person_camera(&self, base: &RuntimeCache) -> Result<[StrongStamp; 2]> {

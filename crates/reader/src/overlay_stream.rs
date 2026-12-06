@@ -585,6 +585,7 @@ fn run_feature(
                         None
                     }
                 } else {
+                    session.as_mut().unwrap().live.reset_navigation_frame();
                     None
                 };
                 if navigation.is_some() {

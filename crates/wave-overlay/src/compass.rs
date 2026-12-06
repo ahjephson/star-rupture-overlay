@@ -9,6 +9,27 @@ use std::{
 };
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[cfg(test)]
+mod focus_return_tests {
+    use super::*;
+
+    #[test]
+    fn grace_is_bounded_and_does_not_cross_explicit_hides_or_game_changes() {
+        let mut focus = FocusReturn::default();
+        let game = 1usize as HWND;
+        assert!(!focus.recovering(game, true, true, 20));
+        assert!(!focus.recovering(game, true, false, 50));
+        assert!(focus.recovering(game, true, true, 80));
+        assert!(focus.recovering(game, true, true, 580));
+        assert!(!focus.recovering(game, true, true, 581));
+        assert!(!focus.recovering(game, true, false, 600));
+        assert!(!focus.recovering(game, false, true, 601));
+        assert!(!focus.recovering(game, true, true, 602));
+        assert!(!focus.recovering(game, true, false, 603));
+        assert!(!focus.recovering(2usize as HWND, true, true, 604));
+    }
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -19,7 +40,37 @@ struct Rendered {
     arrived: bool,
 }
 #[derive(Default)]
+struct FocusReturn {
+    game: HWND,
+    away: bool,
+    until_ms: u64,
+}
+
+impl FocusReturn {
+    fn recovering(&mut self, game: HWND, allowed: bool, focused: bool, now: u64) -> bool {
+        if !allowed || self.game != game {
+            *self = Self {
+                game,
+                ..Self::default()
+            };
+        }
+        if !allowed {
+            return false;
+        }
+        if !focused {
+            self.away = true;
+            return false;
+        }
+        if std::mem::take(&mut self.away) {
+            self.until_ms = now.saturating_add(500);
+        }
+        self.until_ms != 0 && now <= self.until_ms
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Panel {
+    focus_return: FocusReturn,
     minimap: Option<minimap::Panel>,
     arrival: std::cell::Cell<Arrival>,
     settings: crate::preferences::CompassSettings,
@@ -95,6 +146,16 @@ impl Panel {
             }
         }
     }
+    pub(crate) fn recovering_focus(
+        &mut self,
+        game: HWND,
+        allowed: bool,
+        focused: bool,
+        now: u64,
+    ) -> bool {
+        self.focus_return.recovering(game, allowed, focused, now)
+    }
+
     pub(crate) fn follow(&self, game: HWND) {
         self.follow_with_foreground(game, foreground);
         if let Some(map) = &self.minimap {
@@ -118,6 +179,17 @@ impl Panel {
         enabled: bool,
     ) -> Result<()> {
         let now = starrupture_wave_core::formatting::now_ms().max(0) as u64;
+        if enabled
+            && !focused(game)
+            && value.as_ref().is_some_and(|sample| {
+                sample.valid(now)
+                    && !sample.menu_open
+                    && self.settings.allows_map_state(sample.map_unlocked)
+            })
+        {
+            self.follow_with_foreground(game, foreground);
+            return Ok(());
+        }
         let Some(sample) = value.filter(|s| {
             enabled
                 && self.settings.allows_map_state(s.map_unlocked)
@@ -145,7 +217,11 @@ impl Panel {
                 && cursor.flags & CURSOR_SHOWING == 0
         };
         if !visible {
-            self.hide_compass();
+            if focused(game) {
+                self.hide_compass();
+            } else {
+                self.follow_with_foreground(game, foreground);
+            }
             return Ok(());
         }
         let width = (rect.right * 560 / 2560).clamp(320, 640);
@@ -165,7 +241,7 @@ impl Panel {
         current: impl Fn() -> HWND,
     ) -> Result<()> {
         if game.is_null() || current() != game {
-            self.hide_compass();
+            self.follow_with_foreground(game, current);
             return Ok(());
         }
         self.game = game;
@@ -274,13 +350,10 @@ impl Panel {
             self.last = Some((x, y, width, height));
         }
         if current() != game {
-            self.hide_compass();
+            self.follow_with_foreground(game, current);
             return Ok(());
         }
-        crate::stacking::follow_game(self.window, game);
-        if current() != game {
-            self.hide_compass();
-        }
+        crate::stacking::follow_game_with_foreground(self.window, game, current);
         Ok(())
     }
 }
@@ -599,6 +672,7 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
         terrain_layer: None,
         landmarks: [None; 4],
         landmark_unlocked: [false; 4],
+        landmarks_known: false,
         riding_zipline: false,
         zipline_route: None,
         map_position: None,

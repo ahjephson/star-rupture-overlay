@@ -134,6 +134,8 @@ pub struct Sample {
     pub riding_zipline: bool,
     pub zipline_route: Option<std::sync::Arc<ZiplineRoute>>,
     pub landmark_unlocked: [bool; 4],
+    #[serde(skip)]
+    pub landmarks_known: bool,
     pub landmarks: [Option<[f64; 2]>; 4],
     pub terrain_layer: Option<TerrainLayer>,
     #[serde(skip)]
@@ -287,6 +289,7 @@ mod tests {
             terrain_layer: None,
             landmarks: [None; 4],
             landmark_unlocked: [false; 4],
+            landmarks_known: false,
             riding_zipline: false,
             zipline_route: None,
             map_position: None,

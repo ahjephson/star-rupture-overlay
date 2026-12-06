@@ -43,6 +43,9 @@ const TRAY: u32 = WM_APP + 1;
 const READING_READY: u32 = WM_APP + 2;
 const COMPASS_READY: u32 = WM_APP + 40;
 const COMPASS_TIMER: usize = 2;
+const FOCUS_RESTORE_TIMER: usize = 3;
+const FOCUS_RESTORE_INTERVAL_MS: u32 = 12;
+const FOCUS_RESTORE_DURATION: Duration = Duration::from_millis(180);
 const LAUNCH_GAME: u32 = WM_APP + 10;
 pub(crate) const MAX_HUD_COLUMN_WIDTH: i32 = 432;
 pub(crate) const HUD_BORDER_RGB: [u8; 3] = [220, 222, 218];
@@ -81,6 +84,7 @@ struct App {
     compass: crate::compass::Panel,
     raid: Option<raid::Row>,
     wave_height: Option<i32>,
+    focus_restore_until: Option<Instant>,
     codex: crate::codex::Panel,
     recipe: crate::recipe_tracker::Panel,
     dialogs: Dialogs,
@@ -293,7 +297,7 @@ unsafe fn tick(window: HWND) {
         && preferences.wave_stages.shows(a.frame.stage);
     let raid = raid
         .filter(|_| visible && preferences.raid_enabled)
-        .map(|status| raid::row(status, preferences.raid_estimate));
+        .map(|status| raid::row(status, preferences.raid_estimate, preferences.countdown_format));
     let fresh_raid = a.raid != raid;
     a.raid = raid;
     if !a.countdown_eligible && a.raid.is_none() {
@@ -762,8 +766,23 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             unsafe { compass_tick(window) };
             0
         }
+        WM_TIMER if w == FOCUS_RESTORE_TIMER => {
+            // SAFETY: This is the owned HUD HWND. The temporary timer and App are UI-thread owned.
+            if let Some(a) = unsafe { app(window) }
+                && a.focus_restore_until.is_some_and(|until| Instant::now() < until)
+                && !a.hidden
+                && a.codex.backdrop().is_null()
+                && crate::compass::focused(a.game)
+            {
+                crate::stacking::restore_visible_hud(window, a.game);
+            } else {
+                // SAFETY: Stops the short-lived timer on the owned HUD window.
+                unsafe { KillTimer(window, FOCUS_RESTORE_TIMER) };
+            }
+            0
+        }
         crate::window_events::CHANGED => {
-            crate::window_events::acknowledge();
+            let foreground_changed = crate::window_events::acknowledge();
             // Focus recovery must not wait for the reader mutex, timing/geometry
             // work, or the next low-priority WM_TIMER. Reuse the checked game HWND.
             // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
@@ -772,6 +791,23 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 && !a.hidden
                 && a.preview.is_none()
             {
+                if foreground_changed
+                    && a.codex.backdrop().is_null()
+                    && crate::compass::focused(a.game)
+                {
+                    // Windows can raise portions of the game window more than once while
+                    // activating it. Check the HUD again during that bounded transition.
+                    a.focus_restore_until = Some(Instant::now() + FOCUS_RESTORE_DURATION);
+                    // SAFETY: Registers a timer with a scalar ID on this owned HWND.
+                    unsafe {
+                        SetTimer(window, FOCUS_RESTORE_TIMER, FOCUS_RESTORE_INTERVAL_MS, None)
+                    };
+                }
+                if a.focus_restore_until.is_some_and(|until| Instant::now() < until)
+                    && a.codex.backdrop().is_null()
+                {
+                    crate::stacking::restore_visible_hud(window, a.game);
+                }
                 if a.countdown_eligible || a.raid.is_some() {
                     follow_wave(window, a.game, a.codex.backdrop());
                 }
@@ -913,6 +949,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             unsafe {
                 Shell_NotifyIconW(NIM_DELETE, &icon);
                 KillTimer(window, 1);
+                KillTimer(window, FOCUS_RESTORE_TIMER);
                 PostQuitMessage(0)
             };
             0
@@ -1280,6 +1317,7 @@ pub fn run() -> Result<()> {
         compass: crate::compass::Panel::default(),
         raid: None,
         wave_height: None,
+        focus_restore_until: None,
         codex: crate::codex::Panel::with_cache(config.cache_directory.clone()),
         recipe: crate::recipe_tracker::Panel::new(),
         dialogs: Dialogs::default(),
@@ -1464,6 +1502,29 @@ unsafe fn compass_tick(window: HWND) {
     r.navigation.set_minimap(settings.minimap.enabled);
     r.navigation.set_fog_of_war(settings.minimap.enabled && !settings.minimap.hide_fog_of_war);
     r.navigation.set(enabled);
+    let now = now_ms().max(0) as u64;
+    let recovering = a.compass.recovering_focus(
+        a.game,
+        allowed && r.connection.connected && !r.no_world,
+        focused,
+        now,
+    );
+    let fresh = enabled
+        && r.compass.as_ref().is_some_and(|sample| {
+            sample.valid(now)
+                && !sample.menu_open
+                && (!settings.minimap.enabled
+                    || sample.map_unlocked != Some(true)
+                    || (sample.map_position.is_some()
+                        && sample.map_heading.is_some()
+                        && sample.terrain_layer.is_some()
+                        && (settings.minimap.hide_fog_of_war || sample.fog.is_some())))
+        });
+    if recovering && !fresh {
+        drop(r);
+        a.compass.follow(a.game);
+        return;
+    }
     if allowed && !focused {
         let retain = !r.no_world && r.connection.connected;
         drop(r);

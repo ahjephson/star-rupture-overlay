@@ -17,24 +17,34 @@ pub(super) fn follow_game(overlay: HWND, game: HWND) -> bool {
 
 // A foreground provider lets the owned-window diagnostic exercise focus transitions
 // without stealing the user's actual foreground window.
+
 pub(super) fn follow_game_with_foreground(
     overlay: HWND,
     game: HWND,
     foreground: impl Fn() -> HWND,
 ) -> bool {
-    // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles; native
-    // position/style values are scalar, and referenced menu/state objects remain alive through
-    // synchronous dispatch.
+    follow(overlay, game, game, foreground)
+}
+
+/// Place a close target or another companion above its own panel.
+pub(super) fn follow_companion(overlay: HWND, anchor: HWND, game: HWND) -> bool {
+    // SAFETY: A foreground query borrows the returned handle without taking ownership.
+    follow(overlay, anchor, game, || unsafe { GetForegroundWindow() })
+}
+
+fn follow(overlay: HWND, anchor: HWND, game: HWND, foreground: impl Fn() -> HWND) -> bool {
+    // SAFETY: Only the overlay HWND is moved or hidden. Game and anchor HWNDs are borrowed
+    // for native queries and no pointers are retained across message dispatch.
     unsafe {
-        if IsWindow(overlay) == 0 || overlay == game {
+        if IsWindow(overlay) == 0 || overlay == game || overlay == anchor {
             return false;
         }
-        if !target_available(game) {
+        if !target_available(game) || !target_available(anchor) {
             hide_and_demote(overlay);
             return false;
         }
         let game_topmost = topmost(game);
-        if game_topmost && foreground() != game {
+        if topmost(anchor) != game_topmost || (game_topmost && foreground() != game) {
             hide_and_demote(overlay);
             return false;
         }
@@ -45,25 +55,14 @@ pub(super) fn follow_game_with_foreground(
             hide_and_demote(overlay);
             return false;
         }
-        let previous = GetWindow(game, GW_HWNDPREV);
-        let result = if previous == overlay && topmost(overlay) == game_topmost {
-            if IsWindowVisible(overlay) == 0 {
-                SetWindowPos(
-                    overlay,
-                    null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    POSITION_FLAGS | SWP_NOZORDER | SWP_SHOWWINDOW,
-                ) != 0
-            } else {
-                true
-            }
-        } else {
-            // Stay immediately above the game, below any existing covering window.
-            // At the band boundary use TOP rather than a topmost predecessor, which
-            // would implicitly promote an ordinary HUD. Only fullscreen needs TOPMOST.
+
+        // A modal backdrop stays directly above the game. HUD peers and companions can
+        // keep their existing order within the same uninterrupted group.
+        let allow_peers = anchor != game || extended_style(overlay) & WS_EX_TRANSPARENT != 0;
+        let in_place =
+            || topmost(overlay) == game_topmost && above_hud_group(overlay, anchor, allow_peers);
+        if !in_place() {
+            let previous = GetWindow(anchor, GW_HWNDPREV);
             let after = if previous.is_null()
                 || previous == overlay
                 || (!game_topmost && topmost(previous))
@@ -76,92 +75,153 @@ pub(super) fn follow_game_with_foreground(
             } else {
                 previous
             };
-            SetWindowPos(overlay, after, 0, 0, 0, 0, POSITION_FLAGS | SWP_SHOWWINDOW) != 0
-        };
-        let valid = result
-            && target_available(game)
-            && topmost(game) == game_topmost
-            && (!game_topmost || foreground() == game)
-            && GetWindow(game, GW_HWNDPREV) == overlay
-            && topmost(overlay) == game_topmost;
-        if !valid {
-            hide_and_demote(overlay);
-        }
-        valid
-    }
-}
-
-/// Place a close target above its own panel, keeping the group below unrelated windows.
-/// All HWND mutations affect our windows; focus/band eligibility still belongs to the game.
-pub(super) fn follow_companion(overlay: HWND, anchor: HWND, game: HWND) -> bool {
-    // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles; native
-    // position/style values are scalar, and referenced menu/state objects remain alive through
-    // synchronous dispatch.
-    unsafe {
-        if IsWindow(overlay) == 0
-            || !target_available(game)
-            || (topmost(game) && GetForegroundWindow() != game)
-            || !target_available(anchor)
-            || anchor == game
-            || topmost(anchor) != topmost(game)
-        {
-            hide_and_demote(overlay);
-            return false;
-        }
-        if topmost(overlay) != topmost(game)
-            && !topmost(game)
-            && SetWindowPos(overlay, HWND_NOTOPMOST, 0, 0, 0, 0, POSITION_FLAGS) == 0
-        {
-            hide_and_demote(overlay);
-            return false;
-        }
-        let previous = GetWindow(anchor, GW_HWNDPREV);
-        if previous != overlay {
-            let after = if previous.is_null() || (!topmost(game) && topmost(previous)) {
-                if topmost(game) {
-                    HWND_TOPMOST
-                } else {
-                    HWND_TOP
-                }
-            } else {
-                previous
-            };
-            if SetWindowPos(overlay, after, 0, 0, 0, 0, POSITION_FLAGS | SWP_SHOWWINDOW) == 0 {
+            if SetWindowPos(overlay, after, 0, 0, 0, 0, POSITION_FLAGS) == 0 {
                 hide_and_demote(overlay);
                 return false;
             }
         }
-        if IsWindowVisible(overlay) == 0
-            && SetWindowPos(
-                overlay,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                POSITION_FLAGS | SWP_NOZORDER | SWP_SHOWWINDOW,
-            ) == 0
-        {
+
+        let valid = || {
+            target_available(game)
+                && target_available(anchor)
+                && topmost(game) == game_topmost
+                && topmost(anchor) == game_topmost
+                && (!game_topmost || foreground() == game)
+                && in_place()
+        };
+        if !valid() {
+            hide_and_demote(overlay);
             return false;
         }
-        let valid = target_available(game)
-            && target_available(anchor)
-            && GetWindow(anchor, GW_HWNDPREV) == overlay
-            && topmost(overlay) == topmost(game)
-            && (!topmost(game) || GetForegroundWindow() == game);
-        if !valid {
-            hide_and_demote(overlay);
+        if IsWindowVisible(overlay) != 0 {
+            return true;
         }
-        valid
+
+        // Reveal the retained surface only after ordering and focus are verified.
+        if SetWindowPos(
+            overlay,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            POSITION_FLAGS | SWP_NOZORDER | SWP_SHOWWINDOW,
+        ) == 0
+            || !valid()
+        {
+            hide_and_demote(overlay);
+            return false;
+        }
+        true
     }
 }
+
+/// Restore the visible game HUD together after Windows raises an ordinary foreground game.
+pub(super) fn restore_visible_hud(root: HWND, game: HWND) {
+    // SAFETY: Both handles are borrowed for a scalar foreground comparison.
+    if unsafe { GetForegroundWindow() } == game {
+        restore_group(root, game);
+    }
+}
+
+fn restore_group(root: HWND, game: HWND) {
+    // SAFETY: Only visible HUD windows owned by the root's UI thread are repositioned.
+    // The game and predecessor are borrowed for native ordering queries.
+    unsafe {
+        if !target_available(game) || topmost(game) {
+            return;
+        }
+        let owner = GetWindowThreadProcessId(root, null_mut());
+        let mut windows = Vec::new();
+        let mut current = GetWindow(game, GW_HWNDNEXT);
+        for _ in 0..256 {
+            if current.is_null() {
+                break;
+            }
+            if IsWindowVisible(current) != 0 && (current == root || is_hud_peer(current, owner)) {
+                windows.push(current);
+            }
+            current = GetWindow(current, GW_HWNDNEXT);
+        }
+        if windows.is_empty() {
+            return;
+        }
+        let mut after = GetWindow(game, GW_HWNDPREV);
+        if after.is_null() || topmost(after) {
+            after = HWND_TOP;
+        }
+        let mut batch = BeginDeferWindowPos(windows.len() as i32);
+        for window in windows {
+            if batch.is_null() {
+                return;
+            }
+            batch = DeferWindowPos(batch, window, after, 0, 0, 0, 0, POSITION_FLAGS);
+            after = window;
+        }
+        if !batch.is_null() {
+            EndDeferWindowPos(batch);
+        }
+    }
+}
+
+fn is_hud_peer(window: HWND, owner: u32) -> bool {
+    // SAFETY: Win32 validates borrowed handles. The class-name buffer is stack-owned.
+    unsafe {
+        if window.is_null() || owner == 0 || GetWindowThreadProcessId(window, null_mut()) != owner {
+            return false;
+        }
+        let style = extended_style(window);
+        let common_style = EXTENDED_STYLE & !WS_EX_TRANSPARENT;
+        if style & common_style != common_style {
+            return false;
+        }
+        if style & WS_EX_TRANSPARENT != 0 {
+            return true;
+        }
+        let mut class = [0u16; 48];
+        let length = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
+        length > 0
+            && class[..length as usize].iter().copied().eq("StarRuptureRecipeClose".encode_utf16())
+    }
+}
+
+/// The caller supplies borrowed windows on the HUD's UI thread.
+unsafe fn above_hud_group(overlay: HWND, anchor: HWND, allow_peers: bool) -> bool {
+    // SAFETY: Win32 verifies borrowed handles. The class-name buffer is stack-owned.
+    unsafe {
+        let mut current = GetWindow(anchor, GW_HWNDPREV);
+        if current == overlay {
+            return true;
+        }
+        if !allow_peers {
+            return false;
+        }
+        let owner = GetWindowThreadProcessId(overlay, null_mut());
+        for _ in 0..32 {
+            if !is_hud_peer(current, owner) {
+                return false;
+            }
+            current = GetWindow(current, GW_HWNDPREV);
+            if current == overlay {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// # Safety
 /// Call on the overlay UI thread with a borrowed native HWND; Win32 may reject stale handles
 /// and no ownership is transferred.
 unsafe fn topmost(window: HWND) -> bool {
     // SAFETY: These Win32 queries use scalar values or borrowed handles, validate native handle
     // identity themselves, and neither dereference Rust memory nor transfer ownership.
-    unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+    extended_style(window) & WS_EX_TOPMOST != 0
+}
+
+fn extended_style(window: HWND) -> u32 {
+    // SAFETY: Win32 queries a scalar style for the lifetime of the borrowed handle.
+    unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 }
 }
 
 /// # Safety
@@ -294,6 +354,7 @@ pub(super) fn self_test() -> Result<(), Box<dyn std::error::Error>> {
         let normal = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let mut game = create(-30000, -30000, 1000, 800, normal)?;
         let hud = create(-29992, -29992, 220, 84, EXTENDED_STYLE)?;
+        let hud_peer = create(-29750, -29992, 100, 84, EXTENDED_STYLE)?;
         let browser = create(-29000, -30000, 1000, 800, normal)?;
         let cover = create(-30000, -30000, 1000, 800, normal)?;
         let raise = |window, after| {
@@ -305,6 +366,51 @@ pub(super) fn self_test() -> Result<(), Box<dyn std::error::Error>> {
             "invalid same-window request leaves target unchanged",
         )?;
         require(follow_game(hud.0, game.0), "HUD above game")?;
+        require(
+            raise(hud_peer.0, hud.0) && follow_game(hud_peer.0, game.0),
+            "second HUD above game",
+        )?;
+        require(GetWindow(game.0, GW_HWNDPREV) == hud_peer.0, "new HUD joins game edge")?;
+        for _ in 0..100 {
+            require(
+                follow_game(hud.0, game.0)
+                    && follow_game(hud_peer.0, game.0)
+                    && GetWindow(game.0, GW_HWNDPREV) == hud_peer.0
+                    && GetWindow(hud_peer.0, GW_HWNDPREV) == hud.0,
+                "HUD peers keep stable order across refreshes",
+            )?;
+        }
+        require(
+            raise(cover.0, hud.0)
+                && GetWindow(hud_peer.0, GW_HWNDPREV) == cover.0
+                && follow_game(hud.0, game.0)
+                && above(cover.0, hud.0),
+            "unrelated windows still split HUD groups",
+        )?;
+        require(
+            raise(game.0, HWND_TOP) && above(game.0, hud.0),
+            "game activation raises its window",
+        )?;
+        let peer_was_above = above(hud_peer.0, hud.0);
+        restore_group(hud.0, game.0);
+        require(
+            above(hud_peer.0, hud.0) == peer_was_above
+                && above(hud_peer.0, game.0)
+                && above(hud.0, game.0)
+                && above(game.0, cover.0),
+            "foreground restore moves visible HUD peers together",
+        )?;
+        require(
+            raise(game.0, hud_peer.0) && above(game.0, hud.0) && above(hud_peer.0, game.0),
+            "later activation reorder only covers the lower HUD",
+        )?;
+        restore_group(hud.0, game.0);
+        require(
+            above(hud_peer.0, hud.0) && above(hud.0, game.0),
+            "settling window restores the HUD covered by a second reorder",
+        )?;
+        ShowWindow(hud_peer.0, SW_HIDE);
+        ShowWindow(cover.0, SW_HIDE);
         require(raise(browser.0, HWND_TOP), "raise other-monitor browser")?;
         require(
             follow_game(hud.0, game.0) && above(browser.0, hud.0) && above(hud.0, game.0),
@@ -455,11 +561,12 @@ pub(super) fn self_test() -> Result<(), Box<dyn std::error::Error>> {
                 "gameRead": false,
                 "actualWindowsModified": false,
                 "visibleHudLaunched": false,
-                "offscreenOwnedFixtures": 4,
+                "offscreenOwnedFixtures": 5,
                 "otherMonitor": true,
                 "overlappingWindow": true,
                 "partialCover": true,
                 "returnToGame": true,
+                "hudPeersKeepStableOrder": true,
                 "manualPositionPreserved": true,
                 "repeatedSyncs": 100,
                 "hiddenMinimizedDestroyed": true,
