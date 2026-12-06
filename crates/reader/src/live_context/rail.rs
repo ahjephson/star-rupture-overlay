@@ -34,7 +34,8 @@ pub struct Trace {
     pub source_unresolved: bool,
     pub destination_unresolved: bool,
     pub source_endpoint: Option<BuildingEndpoint>,
-    pub destination_endpoint: Option<BuildingEndpoint>,
+    pub destination_endpoints: Vec<BuildingEndpoint>,
+    pub additional_destinations: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +86,7 @@ const TARGET: u64 = 4472;
 const DECONSTRUCTIBLE: u64 = 3512;
 const RAIL_PREFIX: &str = "/Game/Chimera/Buildings/DroneConnections/DroneRail/";
 const MAX_RAILS: usize = 96;
+const MAX_NAMED_DESTINATIONS: usize = 5;
 const MAX_ITEMS: usize = 8;
 
 pub(crate) fn supports(hash: &str) -> bool {
@@ -446,14 +448,24 @@ impl Reader {
         {
             return Status::Error;
         }
-        let (source_endpoint, destination_endpoint) = if show_endpoint_names {
-            (
-                self.building_endpoint(ctx, manager, &source).await,
-                self.building_endpoint(ctx, manager, &destination).await,
-            )
-        } else {
-            (None, None)
-        };
+        let mut source_endpoint = None;
+        let mut destination_endpoints = Vec::new();
+        let mut additional_destinations = 0;
+        if show_endpoint_names {
+            if let Some((&handle, &storage)) =
+                source.endpoints.first_key_value().filter(|_| source.endpoints.len() == 1)
+            {
+                source_endpoint = self.building_endpoint(ctx, manager, handle, storage).await;
+            }
+            for (&handle, &storage) in destination.endpoints.iter().take(MAX_NAMED_DESTINATIONS) {
+                if let Some(endpoint) = self.building_endpoint(ctx, manager, handle, storage).await
+                {
+                    destination_endpoints.push(endpoint);
+                }
+            }
+            additional_destinations =
+                destination.endpoints.len().saturating_sub(MAX_NAMED_DESTINATIONS);
+        }
         Status::Trace(Trace {
             sources: source.sources.into_iter().collect(),
             destination_requirements: destination.sources.into_iter().collect(),
@@ -463,7 +475,8 @@ impl Reader {
                 || destination.unconfigured
                 || destination.selection_unresolved,
             source_endpoint,
-            destination_endpoint,
+            destination_endpoints,
+            additional_destinations,
         })
     }
 
@@ -699,12 +712,9 @@ impl Reader {
         &self,
         ctx: &Ctx,
         manager: u64,
-        walk: &Walk,
+        handle: u64,
+        storage: bool,
     ) -> Option<BuildingEndpoint> {
-        if walk.endpoints.len() != 1 {
-            return None;
-        }
-        let (&handle, &storage) = walk.endpoints.first_key_value()?;
         let row = EntityRow::read(ctx, manager, handle).await.ok()?;
         let placement = row.building_placement(ctx).await.ok().flatten();
         let custom_name = if let Some(names) = self.building_names.as_ref() {

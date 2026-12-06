@@ -194,7 +194,7 @@ impl State {
             RailStatus::Error => ("Error", "Couldn’t trace this rail".into(), Vec::new()),
         };
         let label = if size[0] == DETAIL_WIDTH && !icons.is_empty() {
-            route_label(endpoint_details(&catalogue.catalogue.buildings, &key), label)
+            route_label(&endpoint_details(&catalogue.catalogue.buildings, &key), label)
         } else {
             Cow::Borrowed(label)
         };
@@ -235,17 +235,45 @@ fn building_details<'a>(
         .map(|building| building.name.as_str())
 }
 
+#[derive(Default)]
+struct RouteDetails<'a> {
+    source: EndpointDetails<'a>,
+    destinations: Vec<EndpointDetails<'a>>,
+    additional_destinations: usize,
+}
+
+impl<'a> RouteDetails<'a> {
+    fn rows(&self) -> impl Iterator<Item = (&'static str, (&'a str, bool))> {
+        let destination_label = if self.destinations.len() + self.additional_destinations > 1 {
+            "Destinations"
+        } else {
+            "Destination"
+        };
+        self.source.name.map(|name| ("Source", name)).into_iter().chain(
+            self.destinations.iter().filter_map(|endpoint| endpoint.name).enumerate().map(
+                move |(i, name)| {
+                    (
+                        if i == 0 {
+                            destination_label
+                        } else {
+                            ""
+                        },
+                        name,
+                    )
+                },
+            ),
+        )
+    }
+}
+
 fn endpoint_details<'a>(
     buildings: &'a BTreeMap<String, starrupture_assets::codex::Building>,
     status: &'a RailStatus,
-) -> [EndpointDetails<'a>; 2] {
+) -> RouteDetails<'a> {
     let RailStatus::Trace(trace) = status else {
-        return [EndpointDetails::default(); 2];
+        return RouteDetails::default();
     };
-    [trace.source_endpoint.as_ref(), trace.destination_endpoint.as_ref()].map(|endpoint| {
-        let Some(endpoint) = endpoint else {
-            return EndpointDetails::default();
-        };
+    let resolve = |endpoint: &'a RailBuildingEndpoint| {
         let standard_name = building_details(buildings, endpoint);
         EndpointDetails {
             name: endpoint
@@ -259,22 +287,29 @@ fn endpoint_details<'a>(
                 standard_name
             },
         }
-    })
-}
-
-fn route_label(
-    [source, destination]: [EndpointDetails<'_>; 2],
-    label: &'static str,
-) -> Cow<'static, str> {
-    match (source.building_type, destination.building_type) {
-        (Some(source), Some(destination)) => Cow::Owned(format!("{source} → {destination}")),
-        _ => Cow::Borrowed(label),
+    };
+    RouteDetails {
+        source: trace.source_endpoint.as_ref().map(resolve).unwrap_or_default(),
+        destinations: trace.destination_endpoints.iter().map(resolve).collect(),
+        additional_destinations: trace.additional_destinations,
     }
 }
 
-fn tooltip_size(details: [EndpointDetails<'_>; 2], detailed: bool) -> [i32; 2] {
+fn route_label(details: &RouteDetails<'_>, label: &'static str) -> Cow<'static, str> {
+    if let (Some(source), Some(destination)) = (
+        details.source.building_type,
+        details.destinations.first().and_then(|endpoint| endpoint.building_type),
+    ) && details.additional_destinations == 0
+        && details.destinations.iter().all(|endpoint| endpoint.building_type == Some(destination))
+    {
+        return Cow::Owned(format!("{source} → {destination}"));
+    }
+    Cow::Borrowed(label)
+}
+
+fn tooltip_size(details: &RouteDetails<'_>, detailed: bool) -> [i32; 2] {
     let rows = if detailed {
-        details.into_iter().filter(|endpoint| endpoint.name.is_some()).count() as i32
+        (details.rows().count() + usize::from(details.additional_destinations > 0)) as i32
     } else {
         0
     };
@@ -333,7 +368,11 @@ pub(super) fn update(
     // SAFETY: The game HWND is borrowed for the synchronous DPI query.
     let dpi = unsafe { GetDpiForWindow(game) }.max(96);
     let size @ [width, height] = tooltip_size(
-        endpoint_details(&catalogue.catalogue.buildings, &source),
+        &if settings.show_endpoint_names {
+            endpoint_details(&catalogue.catalogue.buildings, &source)
+        } else {
+            RouteDetails::default()
+        },
         settings.show_endpoint_names,
     );
     let scale = (f64::from(dpi) / 96.0 * settings.size.scale())
@@ -559,31 +598,37 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                         let font = Font::new(state.pixels(15), 500);
                         let italic = Font::with_style(state.pixels(15), 500, true);
                         let mut y = 74;
-                        for (role, name) in ["Source", "Destination"]
-                            .into_iter()
-                            .zip(endpoint_details(&state.catalogue.catalogue.buildings, &state.key))
-                        {
-                            if let Some((name, default_name)) = name.name {
-                                drawing.label(
-                                    &font,
-                                    role,
-                                    rect(15, y, 108, y + DETAIL_ROW),
-                                    CYAN,
-                                    DT_SINGLELINE,
-                                );
-                                drawing.label(
-                                    if default_name {
-                                        &italic
-                                    } else {
-                                        &font
-                                    },
-                                    name,
-                                    rect(112, y, width - 13, y + DETAIL_ROW),
-                                    INK,
-                                    DT_SINGLELINE | DT_END_ELLIPSIS,
-                                );
-                                y += DETAIL_ROW;
-                            }
+                        let details =
+                            endpoint_details(&state.catalogue.catalogue.buildings, &state.key);
+                        for (role, (name, default_name)) in details.rows() {
+                            drawing.label(
+                                &font,
+                                role,
+                                rect(15, y, 108, y + DETAIL_ROW),
+                                CYAN,
+                                DT_SINGLELINE,
+                            );
+                            drawing.label(
+                                if default_name {
+                                    &italic
+                                } else {
+                                    &font
+                                },
+                                name,
+                                rect(112, y, width - 13, y + DETAIL_ROW),
+                                INK,
+                                DT_SINGLELINE | DT_END_ELLIPSIS,
+                            );
+                            y += DETAIL_ROW;
+                        }
+                        if details.additional_destinations > 0 {
+                            drawing.label(
+                                &font,
+                                &format!("+{} more destinations", details.additional_destinations),
+                                rect(112, y, width - 13, y + DETAIL_ROW),
+                                INK,
+                                DT_SINGLELINE,
+                            );
                         }
                     }
                 }
@@ -627,26 +672,44 @@ mod tests {
                 custom_name: None,
                 storage: false,
             }),
-            destination_endpoint: Some(RailBuildingEndpoint {
-                placement: Some("/Game/Depot".into()),
-                custom_name: Some("North Depot".into()),
-                storage: true,
-            }),
+            destination_endpoints: vec![
+                RailBuildingEndpoint {
+                    placement: Some("/Game/Depot".into()),
+                    custom_name: Some("North Depot".into()),
+                    storage: true,
+                },
+                RailBuildingEndpoint {
+                    placement: Some("/Game/Depot".into()),
+                    custom_name: Some("South Depot".into()),
+                    storage: true,
+                },
+            ],
+            additional_destinations: 0,
         };
         let status = RailStatus::Trace(trace);
         let details = endpoint_details(&buildings, &status);
         assert_eq!(
-            details.map(|endpoint| endpoint.name),
-            [Some(("Storage Depot", true)), Some(("North Depot", false))]
+            details.rows().collect::<Vec<_>>(),
+            [
+                ("Source", ("Storage Depot", true)),
+                ("Destinations", ("North Depot", false)),
+                ("", ("South Depot", false)),
+            ]
         );
-        assert_eq!(route_label(details, "Factory"), "Storage Depot → Storage");
-        assert_eq!(tooltip_size(details, false), [WIDTH, HEIGHT]);
-        assert_eq!(tooltip_size(details, true), [DETAIL_WIDTH, HEIGHT + 6 + 2 * DETAIL_ROW]);
+        assert_eq!(route_label(&details, "Factory"), "Storage Depot → Storage");
+        assert_eq!(tooltip_size(&details, false), [WIDTH, HEIGHT]);
+        assert_eq!(tooltip_size(&details, true), [DETAIL_WIDTH, HEIGHT + 6 + 3 * DETAIL_ROW]);
         assert_eq!(
-            tooltip_size([EndpointDetails::default(), details[1]], true),
-            [DETAIL_WIDTH, HEIGHT + 6 + DETAIL_ROW]
+            tooltip_size(
+                &RouteDetails {
+                    additional_destinations: 1,
+                    ..details
+                },
+                true
+            ),
+            [DETAIL_WIDTH, HEIGHT + 6 + 4 * DETAIL_ROW]
         );
-        assert_eq!(tooltip_size([EndpointDetails::default(); 2], true), [WIDTH, HEIGHT]);
+        assert_eq!(tooltip_size(&RouteDetails::default(), true), [WIDTH, HEIGHT]);
     }
 
     #[test]
