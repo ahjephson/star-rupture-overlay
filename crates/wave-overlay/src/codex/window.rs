@@ -19,7 +19,10 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Controls::{EM_SETCUEBANNER, EM_SETLIMITTEXT, WM_MOUSELEAVE},
+        Controls::{
+            DRAWITEMSTRUCT, EM_SETCUEBANNER, EM_SETLIMITTEXT, EM_SETMARGINS, ODS_FOCUS,
+            ODS_SELECTED, WM_MOUSELEAVE,
+        },
         Input::KeyboardAndMouse::*,
         WindowsAndMessaging::*,
     },
@@ -41,6 +44,7 @@ const TILE: u32 = rgb(39, 38, 37);
 const SEARCH_BACKGROUND: u32 = rgb(33, 31, 29);
 const DISABLED_SEARCH_BACKGROUND: u32 = rgb(24, 23, 22);
 const SEARCH_HINT: &str = "Search this tab";
+const SEARCH_CLEAR_WIDTH: i32 = 25;
 
 const WIDTH: i32 = 1140;
 const HEIGHT: i32 = 756;
@@ -212,6 +216,7 @@ impl History {
 
 struct State {
     edit: HWND,
+    clear_search: HWND,
     close_requested: bool,
     close_pressed: Option<Hit>,
     search_brush: Brush,
@@ -411,6 +416,7 @@ impl Window {
         let height = scale.pixels(HEIGHT);
         let mut state = Box::new(State {
             edit: null_mut(),
+            clear_search: null_mut(),
             close_requested: false,
             close_pressed: None,
             cursor,
@@ -480,7 +486,7 @@ impl Window {
                 WS_EX_CLIENTEDGE,
                 wide("EDIT").as_ptr(),
                 wide("").as_ptr(),
-                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | ES_AUTOHSCROLL as u32,
                 search.left,
                 search.top,
                 search.right - search.left,
@@ -493,10 +499,44 @@ impl Window {
             ensure!(!edit.is_null(), "Unable to create Codex search");
             SendMessageW(edit, WM_SETFONT, result.state.text.0 as usize, 0);
             SendMessageW(edit, EM_SETLIMITTEXT, 96, 0);
+            let button_width = scale.pixels(SEARCH_CLEAR_WIDTH);
+            let inset = GetSystemMetrics(SM_CXEDGE);
+            let vertical_inset = GetSystemMetrics(SM_CYEDGE);
+            SendMessageW(
+                edit,
+                EM_SETMARGINS,
+                EC_RIGHTMARGIN as usize,
+                (button_width as isize) << 16,
+            );
+            let clear_search = CreateWindowExW(
+                0,
+                wide("BUTTON").as_ptr(),
+                wide("Clear search").as_ptr(),
+                WS_CHILD | WS_CLIPSIBLINGS | BS_OWNERDRAW as u32,
+                search.right - inset - button_width,
+                search.top + vertical_inset,
+                button_width,
+                search.bottom - search.top - 2 * vertical_inset,
+                hwnd,
+                null_mut(),
+                module,
+                null_mut(),
+            );
+            ensure!(!clear_search.is_null(), "Unable to create Codex search clear button");
+            SetWindowPos(
+                clear_search,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
             let hint = wide(SEARCH_HINT);
             SendMessageW(edit, EM_SETCUEBANNER, 1, hint.as_ptr() as isize);
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
             (*ptr).edit = edit;
+            (*ptr).clear_search = clear_search;
             SetLayeredWindowAttributes(hwnd, TRANSPARENT_COLOUR, 236, LWA_ALPHA | LWA_COLORKEY);
             let points = scale.points(outline(0, 0, WIDTH, HEIGHT));
             let region = CreatePolygonRgn(points.as_ptr(), points.len() as i32, WINDING);
@@ -743,7 +783,7 @@ impl Window {
     }
 
     pub fn handles(&self, hwnd: HWND) -> bool {
-        hwnd == self.hwnd || hwnd == self.state.edit
+        hwnd == self.hwnd || hwnd == self.state.edit || hwnd == self.state.clear_search
     }
 }
 
@@ -1947,6 +1987,36 @@ fn paint(dc: HDC, s: &mut State) {
     d.label(&s.text, "CLOSE", label, INK, hint);
 }
 
+fn show_search_clear(button: HWND, visible: bool) {
+    // SAFETY: The Codex UI thread owns the button. Callers end their State borrow before
+    // the synchronous owner-draw notification.
+    unsafe {
+        let shown = GetWindowLongW(button, GWL_STYLE) as u32 & WS_VISIBLE != 0;
+        if shown == visible {
+            return;
+        }
+        if visible {
+            // Reveal without erasing to the system colour before the owner-drawn paint.
+            let flags = SWP_SHOWWINDOW
+                | SWP_NOREDRAW
+                | SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOACTIVATE
+                | SWP_NOZORDER;
+            if SetWindowPos(button, null_mut(), 0, 0, 0, 0, flags) != 0 {
+                RedrawWindow(
+                    button,
+                    null_mut(),
+                    null_mut(),
+                    RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW,
+                );
+            }
+        } else {
+            ShowWindow(button, SW_HIDE);
+        }
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: The synchronous creation structure and boxed State are owned by Window::open.
     if message == WM_NCCREATE {
@@ -2007,7 +2077,58 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
             }
             return s.search_brush.0 as isize;
         }
+        WM_CTLCOLORBTN if l as HWND == s.clear_search => {
+            // SAFETY: Win32 supplies the button's live drawing context.
+            unsafe { SetBkColor(w as HDC, SEARCH_BACKGROUND) };
+            return s.search_brush.0 as isize;
+        }
+        WM_DRAWITEM if l != 0 => {
+            // SAFETY: Win32 supplies a live DRAWITEMSTRUCT for the synchronous paint request.
+            let item = unsafe { &*(l as *const DRAWITEMSTRUCT) };
+            if item.hwndItem != s.clear_search {
+                return 0;
+            }
+            let active = item.itemState & (ODS_SELECTED | ODS_FOCUS) != 0;
+            let drawing = Drawing::scaled(item.hDC, 1.0);
+            drawing.fill(
+                item.rcItem,
+                if active {
+                    TILE
+                } else {
+                    SEARCH_BACKGROUND
+                },
+            );
+            drawing.label(
+                &s.text,
+                "×",
+                item.rcItem,
+                if active {
+                    CYAN
+                } else {
+                    DIM
+                },
+                DT_SINGLELINE | DT_CENTER | DT_VCENTER,
+            );
+            return 1;
+        }
         WM_ERASEBKGND => return 1,
+        WM_COMMAND
+            if l as HWND == s.clear_search
+                && ((w >> 16) & 0xffff) == BN_CLICKED as usize
+                && s.tab.search_enabled() =>
+        {
+            let edit = s.edit;
+            let clear = !s.query.is_empty();
+            // SAFETY: The State borrow has ended. SetWindowTextW runs the ordinary EN_CHANGE
+            // path synchronously before focus returns to the owned Edit.
+            unsafe {
+                if clear {
+                    SetWindowTextW(edit, [0u16].as_ptr());
+                }
+                SetFocus(edit);
+            }
+            return 0;
+        }
         WM_COMMAND
             if ((w >> 16) & 0xffff) == EN_CHANGE as usize
                 && l as HWND == s.edit
@@ -2022,6 +2143,10 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
                 s.top = 0;
                 s.corporation_level = None;
                 s.refresh(None);
+                show_search_clear(s.clear_search, !s.query.is_empty());
+                // SAFETY: Invalidation queues paint for the Codex window.
+                unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+                return 0;
             }
         }
         WM_APPCOMMAND => {
@@ -2149,7 +2274,9 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
     }
     if sync_search {
         let edit = s.edit;
+        let button = s.clear_search;
         let enabled = s.tab.search_enabled();
+        let clear_visible = enabled && !s.query.is_empty();
         let query = wide(if enabled {
             &s.query
         } else {
@@ -2170,6 +2297,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
             EnableWindow(edit, i32::from(enabled));
             SendMessageW(edit, EM_SETCUEBANNER, 1, hint.as_ptr() as isize);
             SetWindowTextW(edit, query.as_ptr());
+            show_search_clear(button, clear_visible);
             if enabled && !was_enabled && GetFocus() == hwnd {
                 SetFocus(edit);
             }
