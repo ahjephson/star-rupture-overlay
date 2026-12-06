@@ -89,7 +89,7 @@ impl Resident {
     }
 }
 
-async fn entity_position(
+pub(in crate::live_context) async fn entity_position(
     ctx: &Ctx,
     pages: u64,
     page_size: u32,

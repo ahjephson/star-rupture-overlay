@@ -550,29 +550,62 @@ unsafe fn draw_raid_content(
     raid: &raid::Row,
 ) {
     let font_name = wide("Oxanium");
-    let font_height = ((bottom - top) * 45 / 100).clamp(12, 26);
-    // SAFETY: The local font name and owned GDI font live through all drawing operations.
-    let font = GdiObject(unsafe {
-        CreateFontW(
-            -font_height,
-            0,
-            0,
-            0,
-            700,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            OUT_DEFAULT_PRECIS as u32,
-            CLIP_DEFAULT_PRECIS as u32,
-            CLEARTYPE_QUALITY as u32,
-            DEFAULT_PITCH as u32,
-            font_name.as_ptr(),
-        )
-    });
-    let old = font.select(dc);
-    let value = wide(&raid.value);
+    let mut font_height = ((bottom - top) * 45 / 100).clamp(12, 26);
     let title = wide(raid.label);
+    let value = wide(&raid.value);
+    let gap = if raid.value.is_empty() {
+        0
+    } else {
+        8
+    };
+    let available = width - 2 * (cut + 3);
+    let (font, value_width) = loop {
+        // SAFETY: The local font name is live during creation. The scoped font is restored
+        // before dropping and the DC belongs to this paint.
+        let font = GdiObject(unsafe {
+            CreateFontW(
+                -font_height,
+                0,
+                0,
+                0,
+                700,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                CLEARTYPE_QUALITY as u32,
+                DEFAULT_PITCH as u32,
+                font_name.as_ptr(),
+            )
+        });
+        let mut title_size = SIZE::default();
+        let mut value_size = SIZE::default();
+        {
+            let _selected = font.select(dc);
+            // SAFETY: Both bounded text buffers and extent outputs remain live for the calls.
+            unsafe {
+                GetTextExtentPoint32W(
+                    dc,
+                    title.as_ptr(),
+                    (title.len() - 1) as i32,
+                    &mut title_size,
+                );
+                GetTextExtentPoint32W(
+                    dc,
+                    value.as_ptr(),
+                    (value.len() - 1) as i32,
+                    &mut value_size,
+                );
+            }
+        }
+        if font_height <= 10 || title_size.cx + gap + value_size.cx <= available {
+            break (font, value_size.cx);
+        }
+        font_height -= 1;
+    };
+    let old = font.select(dc);
     let flag = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
     let mut bounds = RECT {
         left: cut + 3,
@@ -580,17 +613,11 @@ unsafe fn draw_raid_content(
         top,
         bottom: bottom - 3,
     };
-    let mut extent = SIZE::default();
     // SAFETY: The borrowed DC and all string/rectangle buffers are live and UI-thread-owned.
     unsafe {
-        GetTextExtentPoint32W(dc, value.as_ptr(), (value.len() - 1) as i32, &mut extent);
         SetTextColor(dc, rgb([245, 247, 248]));
         DrawTextW(dc, value.as_ptr(), (value.len() - 1) as i32, &mut bounds, DT_RIGHT | flag);
-        bounds.right -= if raid.value.is_empty() {
-            0
-        } else {
-            extent.cx + 8
-        };
+        bounds.right -= value_width + gap;
         SetTextColor(dc, rgb(raid.colour));
         DrawTextW(
             dc,
@@ -688,9 +715,11 @@ mod tests {
         let row = raid::row(
             starrupture_observation_model::raid::Status::Charging {
                 percent: 20,
-                seconds: Some(1800),
+                seconds: Some(86_400),
+                paused: false,
             },
             true,
+            starrupture_observation_model::wave::CountdownFormat::Minutes,
         );
         let base = 89;
         let height = panel_height(base, true, true);

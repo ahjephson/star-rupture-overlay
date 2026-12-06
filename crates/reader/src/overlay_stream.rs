@@ -334,7 +334,7 @@ fn run_raid(hub: Arc<Hub>, stop: Arc<StopSignal>) {
                 next = Instant::now() + Duration::from_secs(1);
                 if let Some(s) = session.as_ref().filter(|s| s.epoch == epoch) {
                     budget.renew(250);
-                    match s.live.raid_snapshot(&s.process, &s.base, &mut bindings).await {
+                    match s.live.local_raid_snapshot(&s.process, &s.base, &mut bindings).await {
                         Ok((time, rows)) => {
                             let value = estimate.update(time, &rows).map(|status| Sample {
                                 status,

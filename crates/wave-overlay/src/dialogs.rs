@@ -842,14 +842,13 @@ fn settings_tab(state: &State) {
                     EnableWindow(GetDlgItem(window, id), i32::from(checked(window, 187)));
                 }
                 if index == 1 && !matches!(id, 180 | 225 | 227) {
-                    let enabled = checked(
-                        window,
-                        if id == 226 {
-                            225
-                        } else {
-                            180
-                        },
-                    );
+                    let enabled = match id {
+                        226 => checked(window, 225),
+                        156 | 170 => {
+                            checked(window, 180) || (checked(window, 225) && checked(window, 226))
+                        }
+                        _ => checked(window, 180),
+                    };
                     EnableWindow(GetDlgItem(window, id), i32::from(enabled));
                 }
                 if index == 2 && id != 174 {
@@ -1380,7 +1379,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     || notification == CBN_SELCHANGE
                     || notification == EN_CHANGE =>
                 {
-                    if matches!(id, 150 | 152 | 174 | 180 | 181 | 187 | 216 | 225) {
+                    if matches!(id, 150 | 152 | 174 | 180 | 181 | 187 | 216 | 225 | 226) {
                         settings_tab(state);
                     }
                     dirty(state);
