@@ -204,6 +204,7 @@ pub fn run_with_navigation(
         status,
         Features {
             wave: true,
+            raid: false,
             tracker,
             setup,
             navigation,
@@ -213,6 +214,7 @@ pub fn run_with_navigation(
 /// Requested feature resources. Absent features do not create workers or load assets.
 pub struct Features {
     pub wave: bool,
+    pub raid: bool,
     pub tracker: Option<crate::recipe::Tracker>,
     pub setup: Option<Box<dyn crate::recipe::AssetSetup>>,
     pub navigation: Option<Arc<starrupture_observation_model::compass::Control>>,
@@ -301,6 +303,56 @@ fn run_landmarks(
                     }
                 }
                 due = Instant::now() + Duration::from_secs(1);
+            }
+            stop.wait_until(Instant::now() + Duration::from_millis(100));
+        }
+    });
+}
+
+fn run_raid(hub: Arc<Hub>, stop: Arc<StopSignal>) {
+    use starrupture_observation_model::raid::{Estimate, Sample};
+    let budget = platform::ReadBudget::new(stop.clone());
+    smol::block_on(async {
+        let mut session: Option<Session> = None;
+        let mut bindings = live_context::resident::RaidBindings::default();
+        let mut estimate = Estimate::default();
+        let mut next = Instant::now();
+        let mut last_error = None;
+        while !stop.is_requested() {
+            if session.as_ref().is_some_and(|s| !hub.current(s.epoch)) {
+                session = None;
+                bindings = Default::default();
+                estimate = Estimate::default();
+                last_error = None;
+                next = Instant::now();
+            }
+            if let Some(epoch) = hub.raid_epoch().filter(|_| Instant::now() >= next) {
+                if session.is_none() {
+                    budget.renew(250);
+                    session = attach_shared(&hub, budget.clone()).await.ok();
+                }
+                next = Instant::now() + Duration::from_secs(1);
+                if let Some(s) = session.as_ref().filter(|s| s.epoch == epoch) {
+                    budget.renew(250);
+                    match s.live.raid_snapshot(&s.process, &s.base, &mut bindings).await {
+                        Ok((time, rows)) => {
+                            let value = estimate.update(time, &rows).map(|status| Sample {
+                                status,
+                                observed_ms: clock_ms(),
+                            });
+                            hub.publish_raid(epoch, value);
+                            last_error = None;
+                        }
+                        Err(error) => {
+                            let reason = format!("{error:#}");
+                            if last_error.as_ref() != Some(&reason) {
+                                eprintln!("Monolith readiness observation unavailable: {reason}");
+                                last_error = Some(reason);
+                            }
+                            next = Instant::now() + Duration::from_secs(3);
+                        }
+                    }
+                }
             }
             stop.wait_until(Instant::now() + Duration::from_millis(100));
         }

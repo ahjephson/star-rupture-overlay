@@ -1,6 +1,7 @@
 //! Small, click-through compass surface. Owns reusable GDI buffers on the UI thread.
 mod marker;
 mod minimap;
+pub(crate) use minimap::layout as minimap_layout;
 use starrupture_observation_model::compass::{Arrival, Sample, relative};
 use std::{
     mem::{MaybeUninit, size_of},
@@ -57,10 +58,11 @@ impl Panel {
         sample: Option<Sample>,
         executable: Option<&std::path::Path>,
         settings: crate::preferences::MinimapSettings,
+        pins: crate::preferences::RecipeSettings,
     ) -> &'static str {
         if let Some(map) = &mut self.minimap {
             if let Some(path) = executable {
-                if let Err(e) = map.update(game, sample, path, settings) {
+                if let Err(e) = map.update(game, sample, path, settings, pins) {
                     map.hide();
                     eprintln!("Minimap rendering unavailable: {e}");
                     return "The minimap could not be displayed.";

@@ -26,6 +26,7 @@ pub enum Update {
     NoWorld,
     Menu(bool, u64, bool),
     Compass(Option<starrupture_observation_model::compass::Sample>),
+    Raid(Option<starrupture_observation_model::raid::Sample>),
     World(Box<Observation>),
     WaveUnavailable,
     Unavailable(String),
@@ -68,6 +69,7 @@ pub fn run_with_navigation(
         publish,
         starrupture_overlay_reader::overlay_stream::Features {
             wave: true,
+            raid: false,
             tracker,
             setup,
             navigation,
@@ -174,6 +176,14 @@ impl<F: FnMut(Update)> ObservationSink<F> {
                     return Err("Invalid navigation sample".into());
                 }
                 (self.publish)(Update::Compass(value));
+            }
+            Payload::Raid(value) => {
+                if value
+                    .is_some_and(|s| !s.valid(now) || s.observed_ms > message.sampled_at_unix_ms)
+                {
+                    return Err("Invalid Monolith readiness sample".into());
+                }
+                (self.publish)(Update::Raid(value));
             }
             Payload::WaveUnavailable => (self.publish)(Update::WaveUnavailable),
             Payload::NoWorld => (self.publish)(Update::NoWorld),

@@ -532,8 +532,8 @@ fn finish_panel(surface: &Surface, mut pixels: Vec<u8>, texts: Vec<Text>, frame:
                 p.fill(0);
                 continue;
             }
-            if x < 2 || x + 2 >= w || y + 2 >= h || y - top < 2 || diagonal - (x + y) < 2 {
-                p.copy_from_slice(&[218, 222, 220, 255]);
+            if x == 0 || x + 1 == w || y + 1 == h || y == top || x + y == diagonal {
+                p.copy_from_slice(&crate::window::HUD_BORDER_BGRA);
             } else if p[3] == 0 {
                 p[3] = 255;
             }
@@ -948,6 +948,12 @@ fn group_preview(directory: &Path, assets: &Assets, views: &[View]) -> Result<()
                     "Non-rightmost lower corner is not square"
                 );
             }
+            let body_top = (cut * w + w - 1) * 4;
+            ensure!(
+                pixels[body_top..body_top + 4] == crate::window::HUD_BORDER_BGRA
+                    && pixels[body_top - w * 4 + 3] == 0,
+                "Pin body top border must line up below the raised tab"
+            );
             if frame.top_tab {
                 ensure!(
                     pixels[3] == 255 && pixels[(w - 1) * 4 + 3] == 0,
@@ -1318,9 +1324,16 @@ pub(super) fn self_test_at(directory: &Path, asset_directory: &Path) -> Result<(
             bitmap(&directory.join("material-hover.bmp"), width, height, hover.pixels())?;
         }
         let pixels = surface.pixels();
+        ensure!(pixels.len() == width as usize * height as usize * 4, "Recipe render dimensions");
+        let side_edge = (height / 2 * width * 4) as usize;
+        let top_edge = 5 * 4;
+        let border = crate::window::HUD_BORDER_BGRA;
         ensure!(
-            pixels.len() == width as usize * height as usize * 4 && pixels[3] == 255,
-            "Recipe render dimensions/edge"
+            pixels[side_edge..side_edge + 4] == border
+                && pixels[side_edge + 4..side_edge + 8] != border
+                && pixels[top_edge..top_edge + 4] == border
+                && pixels[top_edge + width as usize * 4..][..4] != border,
+            "Recipe panel must have a one-pixel HUD border"
         );
         ensure!(
             pixels.as_chunks::<4>().0.iter().all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]),

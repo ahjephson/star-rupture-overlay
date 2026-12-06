@@ -26,6 +26,8 @@ pub struct Preferences {
     pub codex_enabled: bool,
     pub codex_shortcut: CodexShortcut,
     pub wave_enabled: bool,
+    pub raid_enabled: bool,
+    pub raid_estimate: bool,
     pub wave_stages: WaveStages,
     pub startup_notification: bool,
     pub compass: CompassSettings,
@@ -279,6 +281,8 @@ impl Default for Preferences {
             codex_enabled: true,
             codex_shortcut: CodexShortcut::default(),
             wave_enabled: true,
+            raid_enabled: true,
+            raid_estimate: false,
             wave_stages: WaveStages::default(),
             startup_notification: true,
             compass: CompassSettings::default(),
@@ -303,6 +307,8 @@ impl Default for RecipeSettings {
     }
 }
 impl RecipeSettings {
+    pub(crate) const LEFT_POSITION: u8 = 3;
+
     pub fn shortcut_label(self) -> String {
         let mut parts = Vec::new();
         if self.modifiers & 2 != 0 {
@@ -328,7 +334,7 @@ impl RecipeSettings {
             "Include Alt or Ctrl in the shortcut."
         );
         ensure!(
-            self.position <= 2 && [75, 100, 125, 150].contains(&self.scale),
+            self.position <= Self::LEFT_POSITION && [75, 100, 125, 150].contains(&self.scale),
             "Invalid recipe panel position or scale."
         );
         Ok(())
@@ -470,7 +476,7 @@ mod tests {
                 key: 0x4a,
                 modifiers: 3,
                 scale: 125,
-                position: 2,
+                position: RecipeSettings::LEFT_POSITION,
                 enabled: true,
                 double_click_pin: true
             }
@@ -567,9 +573,9 @@ mod feature_preferences_tests {
                 aim_delay_ms: 650,
                 size: RailTooltipSize::Large,
                 show_diagnostics: false,
+                show_endpoint_names: true,
             },
             ..old
-                show_endpoint_names: true,
         };
         let bytes = serde_json::to_vec(&configured).unwrap();
         assert_eq!(serde_json::from_slice::<Preferences>(&bytes).unwrap(), configured);

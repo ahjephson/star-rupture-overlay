@@ -8,4 +8,5 @@ pub mod wave;
 pub const READER_CONTRACT_VERSION: &str = "0.5.0";
 pub mod codex;
 pub mod compass;
+pub mod raid;
 pub mod recipe;

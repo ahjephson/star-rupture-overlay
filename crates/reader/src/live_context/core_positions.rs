@@ -155,7 +155,7 @@ async fn entity_position(
     Ok(point)
 }
 
-fn pointer(value: u64) -> Result<u64> {
+pub(in crate::live_context) fn pointer(value: u64) -> Result<u64> {
     ensure!(
         (0x10000..0x800000000000).contains(&value) && value.is_multiple_of(8),
         "Invalid Core storage pointer"
@@ -232,4 +232,4 @@ pub(in crate::live_context) async fn lookup<const N: usize>(
 
 #[path = "habitat_positions.rs"]
 mod habitat_positions;
-pub(in crate::live_context) use habitat_positions::HabitatCandidates;
+pub(in crate::live_context) use habitat_positions::{HabitatCandidates, array};

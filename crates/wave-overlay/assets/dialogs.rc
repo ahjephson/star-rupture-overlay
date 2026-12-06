@@ -31,6 +31,9 @@ BEGIN
     CONTROL "Cooling", 200, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 34, 174, 120, 10
     CONTROL "Growback", 201, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 160, 174, 126, 10
     CONTROL "Fadeout (timing unavailable)", 202, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 34, 188, 252, 10
+    GROUPBOX "Raid readiness", 227, 24, 210, 272, 46
+    CONTROL "Show Monolith charge", 225, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 34, 223, 252, 10
+    CONTROL "Show estimated time to raid readiness", 226, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 34, 238, 252, 10
     CONTROL "Enable &compass", 174, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 54, 262, 10
     LTEXT "Show compass", 192, 24, 76, 96, 10
     COMBOBOX 193, 132, 73, 154, 52, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP

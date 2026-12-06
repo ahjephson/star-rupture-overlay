@@ -353,12 +353,12 @@ fn endpoint_positions(tracks: &[ZiplineTrack]) -> Vec<[f64; 2]> {
     tracks.iter().flat_map(|track| track.ends.map(|[x, y, _]| [x, y])).collect()
 }
 
-async fn bytes<const N: usize>(ctx: &Ctx, address: u64) -> Result<[u8; N]> {
+pub(super) async fn bytes<const N: usize>(ctx: &Ctx, address: u64) -> Result<[u8; N]> {
     let mut result = [0; N];
     ctx.read_buf(address, &mut result).await?;
     Ok(result)
 }
-async fn stable_payload(ctx: &Ctx, address: u64, before: &[u8]) -> Result<()> {
+pub(super) async fn stable_payload(ctx: &Ctx, address: u64, before: &[u8]) -> Result<()> {
     if !before.is_empty() {
         let mut after = vec![0; before.len()];
         ctx.read_buf(address, &mut after).await?;
@@ -372,10 +372,10 @@ fn count_at(header: &[u8], offset: usize) -> Result<usize> {
     ensure!(count <= LIMIT && count <= capacity && capacity <= LIMIT * 2, "Landmark array bounds");
     Ok(count)
 }
-fn u32_at(row: &[u8], offset: usize) -> u32 {
+pub(super) fn u32_at(row: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(row[offset..offset + 4].try_into().unwrap())
 }
-fn u64_at(row: &[u8], offset: usize) -> u64 {
+pub(super) fn u64_at(row: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(row[offset..offset + 8].try_into().unwrap())
 }
 fn valid(point: [f64; 2]) -> bool {

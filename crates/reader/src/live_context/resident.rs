@@ -15,9 +15,12 @@ use std::path::Path as FilePath;
 mod fog;
 #[path = "landmarks.rs"]
 mod landmarks;
+#[path = "raid.rs"]
+mod raid;
 #[path = "zipline_path.rs"]
 mod zipline_path;
 pub(super) use landmarks::BUILD as LANDMARK_BUILD;
+pub(crate) use raid::Bindings as RaidBindings;
 #[path = "rail.rs"]
 pub(crate) mod rail;
 #[cfg(test)]

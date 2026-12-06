@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Mask {
     pub wave: bool,
+    pub raid: bool,
     pub compass: bool,
     pub recipe: bool,
     pub minimap: bool,
@@ -12,6 +13,7 @@ impl From<Preferences> for Mask {
     fn from(value: Preferences) -> Self {
         Self {
             wave: value.wave_enabled,
+            raid: value.raid_enabled,
             compass: value.compass_enabled,
             minimap: value.minimap.enabled,
             codex: value.codex_enabled,
@@ -21,7 +23,7 @@ impl From<Preferences> for Mask {
 }
 impl Mask {
     fn any(self) -> bool {
-        self.wave || self.compass || self.recipe || self.minimap || self.codex
+        self.wave || self.raid || self.compass || self.recipe || self.minimap || self.codex
     }
 }
 pub(super) struct Runtime {
@@ -82,6 +84,7 @@ impl Runtime {
         {
             let mut reading = app.shared.lock().unwrap_or_else(|e| e.into_inner());
             reading.value = None;
+            reading.raid = None;
             reading.menu = None;
             reading.compass = None;
             reading.minimap_sample = None;
@@ -132,6 +135,7 @@ pub(super) fn self_test_disabled(app: &mut App, window: HWND) -> Result<()> {
     let original = app.dialog_context.preferences.get();
     let mut disabled = original;
     disabled.wave_enabled = false;
+    disabled.raid_enabled = false;
     disabled.compass_enabled = false;
     disabled.codex_enabled = false;
     disabled.recipe_tracker.enabled = false;
@@ -155,6 +159,7 @@ pub(super) fn self_test_disabled(app: &mut App, window: HWND) -> Result<()> {
             minimap: false,
             codex: false,
             wave: true,
+            raid: true,
             compass: true,
             recipe: true,
         }),
@@ -238,6 +243,7 @@ mod tests {
         for bits in 0..32 {
             let preferences = Preferences {
                 wave_enabled: bits & 1 != 0,
+                raid_enabled: false,
                 compass_enabled: bits & 2 != 0,
                 codex_enabled: bits & 16 != 0,
                 recipe_tracker: crate::preferences::RecipeSettings {

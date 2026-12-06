@@ -156,7 +156,11 @@ impl Resident {
     }
 }
 
-async fn array<const N: usize>(ctx: &Ctx, slot: u64, limit: usize) -> Result<([u8; 16], Vec<u8>)> {
+pub(in crate::live_context) async fn array<const N: usize>(
+    ctx: &Ctx,
+    slot: u64,
+    limit: usize,
+) -> Result<([u8; 16], Vec<u8>)> {
     let header = bytes::<16>(ctx, slot).await?;
     let count = u32_at(&header, 8) as usize;
     let capacity = u32_at(&header, 12) as usize;

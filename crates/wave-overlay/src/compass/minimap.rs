@@ -23,7 +23,7 @@ use landmarks::{MARKERS, Marker};
 const MIN_SIDE: i32 = 200;
 const MIN_MEDIUM_SIDE: i32 = 224;
 const TILE: i32 = TILE_SIZE as i32;
-const MAX_SIDE: i32 = 432;
+const MAX_SIDE: i32 = crate::window::MAX_HUD_COLUMN_WIDTH;
 const TERRAIN_PIXELS_PER_FOG_CELL: i32 = TILE / FOG_TILE_SIDE as i32;
 const _: () = assert!(TILE % FOG_TILE_SIDE as i32 == 0);
 
@@ -206,6 +206,7 @@ impl Panel {
         sample: Option<Sample>,
         executable: &Path,
         settings: crate::preferences::MinimapSettings,
+        pins: crate::preferences::RecipeSettings,
     ) -> Result<()> {
         self.status = match sample.as_ref() {
             Some(s) if s.map_unlocked == Some(false) => "Waiting for the in-game map unlock.",
@@ -246,7 +247,9 @@ impl Panel {
             self.hide();
             return Ok(());
         }
-        let Some((side, dest)) = layout(rect, origin, settings.size.percent()) else {
+        let column_width =
+            crate::recipe_tracker::left_column_width([rect.right, rect.bottom], pins, false);
+        let Some((side, dest)) = layout(rect, origin, settings.size.percent(), column_width) else {
             self.hide();
             return Ok(());
         };
@@ -429,15 +432,20 @@ impl Panel {
     }
 }
 
-fn layout(rect: RECT, origin: POINT, scale: i32) -> Option<(i32, POINT)> {
+pub(crate) fn layout(
+    rect: RECT,
+    origin: POINT,
+    scale: i32,
+    column_width: Option<i32>,
+) -> Option<(i32, POINT)> {
     if rect.right < MIN_MEDIUM_SIDE * 2 || rect.bottom < MIN_MEDIUM_SIDE * 2 {
         return None;
     }
     let medium = (rect.bottom * 18 / 100).max(MIN_MEDIUM_SIDE);
-    let side = (medium * scale / 100).clamp(MIN_SIDE, MAX_SIDE);
-    // StarRupture anchors the player status at the lower left using height-relative margins.
-    let left_inset = rect.bottom * 49 / 1000;
-    let status_reserve = rect.bottom * 18 / 100;
+    let side = column_width.unwrap_or_else(|| (medium * scale / 100).clamp(MIN_SIDE, MAX_SIDE));
+    // Leave room above the health bar for the game's status effects.
+    let left_inset = crate::window::hud_edge_inset(rect.right);
+    let status_reserve = rect.bottom * 215 / 1000;
     Some((
         side,
         POINT {
@@ -506,12 +514,15 @@ fn compose(out: &mut [u8], frame: &Frame, tiles: &[Image], icons: &[Pixels; ICON
     if let Some(heading) = frame.heading {
         icon(out, frame.side, &icons[0], player, heading - frame.rotation, [0xE9, 0xE1, 0x77]);
     }
-    let border = [124, 116, 105, 255];
+    let border = crate::window::HUD_BORDER_BGRA;
+    let legend_divider = [124, 116, 105, 255];
     for (y, row) in out.chunks_exact_mut(side * 4).enumerate() {
         row[..4].copy_from_slice(&border);
         row[(side - 1) * 4..].copy_from_slice(&border);
-        if y == 0 || y == height - 1 {
+        if y == 0 || (y == height - 1 && footer.is_empty()) {
             row.as_chunks_mut::<4>().0.fill(border);
+        } else if y == height - 1 {
+            row[4..(side - 1) * 4].as_chunks_mut::<4>().0.fill(legend_divider);
         }
     }
     landmarks::paint_footer(footer, frame, icons, border);
@@ -662,7 +673,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_reserves_player_status_space_and_scales_with_height() {
+    fn layout_aligns_with_the_left_hud_and_clears_player_status() {
         let rect = |right, bottom| RECT {
             right,
             bottom,
@@ -672,14 +683,22 @@ mod tests {
             x: 800,
             y: 150,
         };
-        let (side, pos) = layout(rect(2560, 1440), origin, 100).unwrap();
-        assert_eq!((side, pos.x - origin.x, pos.y - origin.y), (259, 70, 922));
-        let (larger, pos) = layout(rect(3840, 2160), origin, 100).unwrap();
+        let (side, pos) = layout(rect(2560, 1440), origin, 100, None).unwrap();
+        assert_eq!((side, pos.x - origin.x, pos.y - origin.y), (259, 8, 872));
+        let pins = crate::preferences::RecipeSettings {
+            position: crate::preferences::RecipeSettings::LEFT_POSITION,
+            ..Default::default()
+        };
+        let width = crate::recipe_tracker::left_column_width([2560, 1440], pins, false).unwrap();
+        let (side, pos) = layout(rect(2560, 1440), origin, 85, Some(width)).unwrap();
+        assert_eq!((side, pos.x - origin.x, pos.y + side - origin.y), (300, 8, 1131));
+        let (larger, pos) = layout(rect(3840, 2160), origin, 100, None).unwrap();
         assert_eq!(larger, 388);
-        assert_eq!(pos.y + larger - origin.y, 2160 - 388);
-        assert!(layout(rect(640, 400), origin, 100).is_none());
+        assert_eq!(pos.x - origin.x, 12);
+        assert_eq!(pos.y + larger - origin.y, 2160 - 464);
+        assert!(layout(rect(640, 400), origin, 100, None).is_none());
         assert_eq!(
-            [85, 100, 120].map(|scale| layout(rect(1920, 1080), origin, scale).unwrap().0),
+            [85, 100, 120].map(|scale| layout(rect(1920, 1080), origin, scale, None).unwrap().0),
             [200, 224, 268]
         );
     }
@@ -751,6 +770,13 @@ mod tests {
             compose(&mut out, &frame, &[], &icons);
             let pixel = |x, y| &out[((y * side + x) * 4) as usize..][..4];
             assert_eq!(pixel(side / 2, map_height / 2), &[31, 26, 21, 255]);
+            let border = crate::window::HUD_BORDER_BGRA;
+            assert_eq!(pixel(side / 2, 0), &border);
+            assert_ne!(pixel(side / 2, 1), &border);
+            assert_eq!(pixel(0, map_height), &border);
+            assert_ne!(pixel(1, map_height), &border);
+            assert_ne!(pixel(side / 2, map_height - 1), &border);
+            assert_eq!(pixel(side / 2, side - 1), &border);
             let [icon_x, icon_y] = landmarks::legend_icon_center(side);
             assert_eq!(pixel(icon_x, map_height + icon_y), &[104, 205, 255, 255]);
         }

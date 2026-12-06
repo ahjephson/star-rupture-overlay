@@ -1,5 +1,5 @@
 //! HUD geometry, alpha composition and GDI drawing on the UI thread.
-use super::{rgb, wide};
+use super::{HUD_BORDER_RGB, raid, rgb, wide};
 use starrupture_observation_model::wave::HudFrame;
 use std::mem::size_of;
 use windows_sys::Win32::{
@@ -11,7 +11,15 @@ use windows_sys::Win32::{
 pub(super) const STAGE_TOP_PADDING: i32 = 4;
 const CONTENT_OFFSET_Y: i32 = 2;
 pub(super) const BACKGROUND_ALPHA: u8 = 230;
-const PANEL_EDGE: [u8; 3] = [220, 222, 218];
+
+pub(super) fn panel_height(base: i32, wave: bool, raid: bool) -> i32 {
+    match (wave, raid) {
+        (true, true) => base + (base * 2 / 5).max(27),
+        (true, false) => base,
+        (false, true) => (base * 3 / 5).max(46),
+        (false, false) => 0,
+    }
+}
 // Game-style panel: raised left tab, stepped top, one clipped corner.
 pub(super) fn panel_points(width: i32, height: i32, inset: i32) -> [POINT; 7] {
     let cut = (height / 8).max(5);
@@ -180,7 +188,12 @@ impl RenderSurface {
             height,
         })
     }
-    fn draw(&mut self, frame: &HudFrame) {
+    fn draw(
+        &mut self,
+        frame: Option<&HudFrame>,
+        wave_height: Option<i32>,
+        raid: Option<&raid::Row>,
+    ) {
         let rect = RECT {
             right: self.width,
             bottom: self.height,
@@ -190,7 +203,7 @@ impl RenderSurface {
         // selected and alive through this UI-thread-only slice access. GdiFlush finishes native
         // writes first.
         unsafe {
-            draw(self.dc.0, rect, frame);
+            draw_sections(self.dc.0, rect, frame, wave_height, raid);
             GdiFlush();
             // The selected top-down DIB owns width * height BGRA pixels until Drop.
             let pixels = std::slice::from_raw_parts_mut(
@@ -226,7 +239,14 @@ impl LayerRenderer {
     /// # Safety
     /// window must be the live overlay and screen a borrowed paint DC on its UI thread; this
     /// renderer and its bitmap may not be accessed concurrently.
-    pub(super) unsafe fn render(&mut self, window: HWND, screen: HDC, frame: &HudFrame) -> bool {
+    pub(super) unsafe fn render(
+        &mut self,
+        window: HWND,
+        screen: HDC,
+        frame: Option<&HudFrame>,
+        wave_height: Option<i32>,
+        raid: Option<&raid::Row>,
+    ) -> bool {
         let mut rect = RECT::default();
         // SAFETY: Win32 validates the borrowed handle where required; every output points to an
         // initialized local struct or bounded writable slice that stays live for the synchronous
@@ -237,7 +257,7 @@ impl LayerRenderer {
         let Some(surface) = self.surface(screen, rect.right.max(1), rect.bottom.max(1)) else {
             return false;
         };
-        surface.draw(frame);
+        surface.draw(frame, wave_height, raid);
         let source = POINT {
             x: 0,
             y: 0,
@@ -275,11 +295,19 @@ impl LayerRenderer {
 /// dc must remain valid for UI-thread drawing throughout this call, with exclusive access to
 /// its current object selections.
 pub(super) unsafe fn draw(dc: HDC, rect: RECT, frame: &HudFrame) {
+    // SAFETY: Forward the same valid borrowed paint DC on its owning UI thread.
+    unsafe { draw_sections(dc, rect, Some(frame), None, None) };
+}
+
+unsafe fn draw_sections(
+    dc: HDC,
+    rect: RECT,
+    frame: Option<&HudFrame>,
+    wave_height: Option<i32>,
+    raid: Option<&raid::Row>,
+) {
     let width = rect.right;
     let panel_height = rect.bottom;
-    let content_y = STAGE_TOP_PADDING + CONTENT_OFFSET_Y;
-    // Extra headroom must not enlarge fonts or spread the existing content.
-    let height = (panel_height - STAGE_TOP_PADDING).max(1);
     // SAFETY: The caller supplies a live UI-thread drawing DC; created pens, brushes and fonts are
     // scoped here, text buffers remain live, and selected objects are restored before owned objects
     // are deleted.
@@ -294,26 +322,64 @@ pub(super) unsafe fn draw(dc: HDC, rect: RECT, frame: &HudFrame) {
     // SAFETY: The caller supplies a live UI-thread drawing DC; created pens, brushes and fonts are
     // scoped here, text buffers remain live, and selected objects are restored before owned objects
     // are deleted.
-    let edge = GdiObject(unsafe { CreatePen(PS_SOLID, 1, rgb(PANEL_EDGE)) });
+    let edge = GdiObject(unsafe { CreatePen(PS_SOLID, 1, rgb(HUD_BORDER_RGB)) });
     let old_pen = edge.select(dc);
     // SAFETY: The caller supplies a live UI-thread drawing DC; created pens, brushes and fonts are
     // scoped here, text buffers remain live, and selected objects are restored before owned objects
     // are deleted.
     let old_brush = unsafe { SelectObject(dc, GetStockObject(NULL_BRUSH)) };
-    let c = (height / 8).max(5);
     let points = panel_points(width, panel_height, 1);
+    let wave_height = frame.map_or(0, |_| wave_height.unwrap_or(panel_height));
+    let wave_content_height = (wave_height - STAGE_TOP_PADDING).max(1);
+    let cut = if frame.is_some() {
+        (wave_content_height / 8).max(5)
+    } else {
+        (panel_height / 8).max(5)
+    };
+    let content_y = STAGE_TOP_PADDING + CONTENT_OFFSET_Y;
     // SAFETY: The caller supplies a live UI-thread drawing DC; created pens, brushes and fonts are
     // scoped here, text buffers remain live, and selected objects are restored before owned objects
     // are deleted.
     unsafe {
         Polygon(dc, points.as_ptr(), points.len() as i32);
-        MoveToEx(dc, c + 3, height / 2 - 2 + content_y, std::ptr::null_mut());
-        LineTo(dc, width - c - 3, height / 2 - 2 + content_y);
+        if frame.is_some() {
+            let divider = wave_content_height / 2 - 2 + content_y;
+            MoveToEx(dc, cut + 3, divider, std::ptr::null_mut());
+            LineTo(dc, width - cut - 3, divider);
+            if raid.is_some() {
+                MoveToEx(dc, cut + 3, wave_height - 1, std::ptr::null_mut());
+                LineTo(dc, width - cut - 3, wave_height - 1);
+            }
+        }
         drop(old_pen);
         SelectObject(dc, old_brush);
         drop(edge);
         SetBkMode(dc, TRANSPARENT as i32)
     };
+    // SAFETY: Both content sections use the live borrowed DC and disjoint vertical areas.
+    unsafe {
+        if let Some(frame) = frame {
+            draw_wave_content(dc, width, wave_content_height, content_y, cut, frame);
+        }
+        if let Some(raid) = raid {
+            let top = if wave_height == 0 {
+                panel_height / 8
+            } else {
+                wave_height
+            };
+            draw_raid_content(dc, width, top, panel_height, cut, raid);
+        }
+    }
+}
+
+unsafe fn draw_wave_content(
+    dc: HDC,
+    width: i32,
+    height: i32,
+    content_y: i32,
+    c: i32,
+    frame: &HudFrame,
+) {
     let font_name = wide("Oxanium");
     let small = (height as f64 * 0.30).round() as i32;
     let large = (height as f64 * 0.48).round() as i32;
@@ -475,6 +541,68 @@ pub(super) unsafe fn draw(dc: HDC, rect: RECT, frame: &HudFrame) {
     };
 }
 
+unsafe fn draw_raid_content(
+    dc: HDC,
+    width: i32,
+    top: i32,
+    bottom: i32,
+    cut: i32,
+    raid: &raid::Row,
+) {
+    let font_name = wide("Oxanium");
+    let font_height = ((bottom - top) * 45 / 100).clamp(12, 26);
+    // SAFETY: The local font name and owned GDI font live through all drawing operations.
+    let font = GdiObject(unsafe {
+        CreateFontW(
+            -font_height,
+            0,
+            0,
+            0,
+            700,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            CLEARTYPE_QUALITY as u32,
+            DEFAULT_PITCH as u32,
+            font_name.as_ptr(),
+        )
+    });
+    let old = font.select(dc);
+    let value = wide(&raid.value);
+    let title = wide(raid.label);
+    let flag = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
+    let mut bounds = RECT {
+        left: cut + 3,
+        right: width - cut - 3,
+        top,
+        bottom: bottom - 3,
+    };
+    let mut extent = SIZE::default();
+    // SAFETY: The borrowed DC and all string/rectangle buffers are live and UI-thread-owned.
+    unsafe {
+        GetTextExtentPoint32W(dc, value.as_ptr(), (value.len() - 1) as i32, &mut extent);
+        SetTextColor(dc, rgb([245, 247, 248]));
+        DrawTextW(dc, value.as_ptr(), (value.len() - 1) as i32, &mut bounds, DT_RIGHT | flag);
+        bounds.right -= if raid.value.is_empty() {
+            0
+        } else {
+            extent.cx + 8
+        };
+        SetTextColor(dc, rgb(raid.colour));
+        DrawTextW(
+            dc,
+            title.as_ptr(),
+            (title.len() - 1) as i32,
+            &mut bounds,
+            DT_LEFT | DT_END_ELLIPSIS | flag,
+        );
+    }
+    drop(old);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,7 +630,7 @@ mod tests {
         assert!(!screen.0.is_null());
         let warm_frame = super::super::preview("Moving");
         let mut warm = RenderSurface::new(screen.0, 220, 84).unwrap();
-        warm.draw(&warm_frame);
+        warm.draw(Some(&warm_frame), None, None);
         drop(warm);
         // SAFETY: The current-process pseudo-handle is borrowed for a scalar resource-count query
         // and must not be closed.
@@ -523,14 +651,14 @@ mod tests {
             ] {
                 let frame = super::super::preview(phase);
                 let reused = renderer.surface(screen.0, width, height).unwrap();
-                reused.draw(&frame);
+                reused.draw(Some(&frame), None, None);
                 let current = (reused.dc.0, reused._bitmap.0);
                 if let Some(previous) = handles {
                     assert_eq!(current, previous);
                 }
                 handles = Some(current);
                 let mut fresh = RenderSurface::new(screen.0, width, height).unwrap();
-                fresh.draw(&frame);
+                fresh.draw(Some(&frame), None, None);
                 let length = width as usize * height as usize * 4;
                 // SAFETY: The owned DIB exposes initialized width * height * 4 bytes; its bitmap
                 // remains selected and alive through this UI-thread-only slice access. GdiFlush
@@ -548,6 +676,44 @@ mod tests {
         // and must not be closed.
         let after = unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn combined_panel_fits_the_countdown_at_both_play_and_pause_widths() {
+        let _gdi = crate::fonts::GDI_TEST_LOCK.lock().unwrap();
+        let _fonts = crate::fonts::Fonts::load().unwrap();
+        // SAFETY: The screen DC is borrowed and released by the owned fixture.
+        let screen = ScreenDc(unsafe { GetDC(std::ptr::null_mut()) });
+        let wave = super::super::preview("waiting-hours");
+        let row = raid::row(
+            starrupture_observation_model::raid::Status::Charging {
+                percent: 20,
+                seconds: Some(1800),
+            },
+            true,
+        );
+        let base = 89;
+        let height = panel_height(base, true, true);
+        for width in [286, 224] {
+            let mut alone = RenderSurface::new(screen.0, width, base).unwrap();
+            alone.draw(Some(&wave), None, None);
+            let mut both = RenderSurface::new(screen.0, width, height).unwrap();
+            both.draw(Some(&wave), Some(base), Some(&row));
+            // SAFETY: Both top-down DIB allocations remain live after synchronous rendering.
+            let (alone, both) = unsafe {
+                (
+                    std::slice::from_raw_parts(alone.pixels.as_ptr(), (width * base * 4) as usize),
+                    std::slice::from_raw_parts(both.pixels.as_ptr(), (width * height * 4) as usize),
+                )
+            };
+            for y in 52..75 {
+                let start = ((y * width + width / 2) * 4) as usize;
+                let end = ((y * width + width - 12) * 4) as usize;
+                assert_eq!(&both[start..end], &alone[start..end], "timer row at width {width}");
+            }
+            let raid_pixels = &both[(base * width * 4) as usize..];
+            assert!(raid_pixels.as_chunks::<4>().0.iter().any(|p| p[2] == 117 && p[1] == 224));
+        }
     }
 
     #[test]

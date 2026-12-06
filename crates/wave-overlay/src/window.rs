@@ -10,6 +10,7 @@ use crate::{
 };
 use starrupture_observation_model::shutdown::StopSignal;
 mod diagnostics;
+mod raid;
 mod render;
 mod runtime;
 mod startup;
@@ -43,6 +44,17 @@ const READING_READY: u32 = WM_APP + 2;
 const COMPASS_READY: u32 = WM_APP + 40;
 const COMPASS_TIMER: usize = 2;
 const LAUNCH_GAME: u32 = WM_APP + 10;
+pub(crate) const MAX_HUD_COLUMN_WIDTH: i32 = 432;
+pub(crate) const HUD_BORDER_RGB: [u8; 3] = [220, 222, 218];
+pub(crate) const HUD_BORDER_BGRA: [u8; 4] = {
+    let [red, green, blue] = HUD_BORDER_RGB;
+    [blue, green, red, 255]
+};
+
+pub(crate) fn hud_edge_inset(width: i32) -> i32 {
+    (width as f64 * 0.003).round() as i32
+}
+
 fn pause_menu_layout(pause: Option<&PauseState>, previous: bool) -> bool {
     pause.map_or(previous, |p| p.menu_open)
 }
@@ -55,6 +67,7 @@ fn rgb(c: [u8; 3]) -> u32 {
 struct Reading {
     compass: Option<starrupture_observation_model::compass::Sample>,
     minimap_sample: Option<starrupture_observation_model::compass::Sample>,
+    raid: Option<starrupture_observation_model::raid::Sample>,
     navigation: Arc<starrupture_observation_model::compass::Control>,
     no_world: bool,
     gameplay_ready: bool,
@@ -66,6 +79,8 @@ struct Reading {
 struct App {
     runtime: Option<runtime::Runtime>,
     compass: crate::compass::Panel,
+    raid: Option<raid::Row>,
+    wave_height: Option<i32>,
     codex: crate::codex::Panel,
     recipe: crate::recipe_tracker::Panel,
     dialogs: Dialogs,
@@ -85,7 +100,6 @@ struct App {
     unlocked: bool,
     user_moved: bool,
     pause_position: bool,
-    last_rect: RECT,
     game: HWND,
 }
 /// # Safety
@@ -172,6 +186,7 @@ unsafe fn tick(window: HWND) {
             a.recipe.suspend();
             a.codex.close();
             a.compass.hide();
+            a.raid = None;
             a.countdown_eligible = false;
             // SAFETY: Only the owned overlay window is hidden; no Rust borrow crosses dispatch.
             unsafe {
@@ -185,8 +200,8 @@ unsafe fn tick(window: HWND) {
     let Some(a) = (unsafe { app(window) }) else {
         return;
     };
-    let (frame, pid, wave_available, gameplay_ready) = if let Some(phase) = &a.preview {
-        (preview(phase), 0, true, true)
+    let (frame, pid, wave_available, gameplay_ready, raid) = if let Some(phase) = &a.preview {
+        (preview(phase), 0, true, true, None)
     } else {
         let r = a.shared.lock().unwrap_or_else(|e| e.into_inner());
         let paused = match r.menu {
@@ -221,6 +236,7 @@ unsafe fn tick(window: HWND) {
             },
             r.value.is_some() && !waves_stopped(r.value.as_deref(), now_ms().max(0) as u64, 5000),
             r.gameplay_ready && !r.no_world,
+            r.raid.filter(|sample| sample.valid(now_ms().max(0) as u64)).map(|s| s.status),
         )
     };
     if a.frame != frame {
@@ -265,6 +281,7 @@ unsafe fn tick(window: HWND) {
             modal: a.codex.backdrop(),
             codex_window: a.codex.window_handle(),
             codex: a.codex.pin_context(),
+            minimap_size: a.dialog_context.preferences.get().minimap.size,
         },
     );
     *a.dialog_context.recipe_status.borrow_mut() = a.recipe.status.clone();
@@ -274,7 +291,12 @@ unsafe fn tick(window: HWND) {
         && wave_available
         && preferences.wave_enabled
         && preferences.wave_stages.shows(a.frame.stage);
-    if !a.countdown_eligible {
+    let raid = raid
+        .filter(|_| visible && preferences.raid_enabled)
+        .map(|status| raid::row(status, preferences.raid_estimate));
+    let fresh_raid = a.raid != raid;
+    a.raid = raid;
+    if !a.countdown_eligible && a.raid.is_none() {
         // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles;
         // native position/style values are scalar, and referenced menu/state objects remain alive
         // through synchronous dispatch.
@@ -285,6 +307,7 @@ unsafe fn tick(window: HWND) {
     // SAFETY: Win32 validates the borrowed handle where required; every output points to an
     // initialized local struct or bounded writable slice that stays live for the synchronous query.
     if unsafe { GetClientRect(a.game, &mut rect) } == 0 {
+        a.raid = None;
         a.countdown_eligible = false;
         // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles;
         // native position/style values are scalar, and referenced menu/state objects remain alive
@@ -301,53 +324,53 @@ unsafe fn tick(window: HWND) {
     unsafe { ClientToScreen(a.game, &mut origin) };
     let w = rect.right.max(1);
     let h = rect.bottom.max(1);
-    let width = ((w as f64 * 0.087).round() as i32).max(180);
-    let height = ((h as f64 * 0.059).round() as i32).max(60) + STAGE_TOP_PADDING;
-    if !a.user_moved {
-        let mut current = RECT::default();
-        // SAFETY: Win32 validates the borrowed handle where required; every output points to an
-        // initialized local struct or bounded writable slice that stays live for the synchronous
-        // query.
-        unsafe { GetWindowRect(window, &mut current) };
-        let gap = (w as f64 * 0.003).round() as i32;
-        let x = origin.x + gap;
-        // Menu mode offsets the HUD below the border by 80/1440 of client height.
-        // Play mode uses the same inset from the top and left edges.
-        let y = origin.y
-            + gap
-            + if a.pause_position {
-                (h as f64 * (80.0 / 1440.0)).round() as i32
-            } else {
-                0
-            };
-        if current.left != x
-            || current.top != y
-            || current.right - current.left != width
-            || current.bottom - current.top != height
-            // SAFETY: These Win32 queries use scalar values or borrowed handles, validate native
-            // handle identity themselves, and neither dereference Rust memory nor transfer
-            // ownership.
-            || unsafe { IsWindowVisible(window) } == 0
-        {
-            // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles;
-            // native position/style values are scalar, and referenced menu/state objects remain
-            // alive through synchronous dispatch.
-            unsafe {
-                SetWindowPos(
-                    window,
-                    std::ptr::null_mut(),
-                    x,
-                    y,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                )
-            };
-        }
+    let width = crate::recipe_tracker::left_column_width(
+        [w, h],
+        preferences.recipe_tracker,
+        a.pause_position,
+    )
+    .filter(|&width| width >= 180)
+    .unwrap_or_else(|| ((w as f64 * 0.087).round() as i32).max(180));
+    let base_height = ((h as f64 * 0.059).round() as i32).max(60) + STAGE_TOP_PADDING;
+    let wave_height = a.countdown_eligible.then_some(base_height);
+    let sections_changed = a.wave_height != wave_height || fresh_raid;
+    a.wave_height = wave_height;
+    let height = render::panel_height(base_height, a.countdown_eligible, a.raid.is_some());
+    let mut current = RECT::default();
+    // SAFETY: The owned timer HWND accepts this bounded writable RECT.
+    unsafe { GetWindowRect(window, &mut current) };
+    let resized = current.right - current.left != width || current.bottom - current.top != height;
+    let was_visible = unsafe { IsWindowVisible(window) } != 0;
+    let gap = hud_edge_inset(w);
+    let x = if a.user_moved {
+        current.left
+    } else {
+        origin.x + gap
+    };
+    let y = if a.user_moved {
+        current.top
+    } else if a.pause_position {
+        origin.y + gap + (h as f64 * (80.0 / 1440.0)).round() as i32
+    } else {
+        origin.y + gap
+    };
+    if current.left != x || current.top != y || resized || !was_visible {
+        // SAFETY: The UI thread owns the overlay HWND and only supplies scalar position values.
+        unsafe {
+            SetWindowPos(
+                window,
+                std::ptr::null_mut(),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        };
     }
     follow_wave(window, a.game, a.codex.backdrop());
-    if rect.right != a.last_rect.right || rect.bottom != a.last_rect.bottom {
-        a.last_rect = rect;
+    // Invalidate after showing the panel so a resize repaints even when the countdown is paused.
+    if sections_changed || resized || !was_visible {
         // SAFETY: The UI/fixture owns the dialog and its resource-template child handles; only
         // scalar enabled/theme/invalidation state is changed or queried, with no Rust pointer
         // retained.
@@ -497,8 +520,15 @@ unsafe fn paint(window: HWND) {
     // SAFETY: This WM_PAINT handler owns the live window; PAINTSTRUCT is writable local storage and
     // BeginPaint/EndPaint are paired on the same UI thread.
     unsafe {
-        if (a.preview.is_some() || a.dialog_context.preferences.get().wave_enabled)
-            && !a.renderer.render(window, dc, &a.frame)
+        let wave = a.preview.is_some() || a.countdown_eligible;
+        if (wave || a.raid.is_some())
+            && !a.renderer.render(
+                window,
+                dc,
+                wave.then_some(&a.frame),
+                a.wave_height,
+                a.raid.as_ref(),
+            )
         {
             eprintln!("Overlay: layered frame update failed: {}", std::io::Error::last_os_error());
         }
@@ -742,7 +772,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 && !a.hidden
                 && a.preview.is_none()
             {
-                if a.countdown_eligible {
+                if a.countdown_eligible || a.raid.is_some() {
                     follow_wave(window, a.game, a.codex.backdrop());
                 }
                 a.recipe.shortcut(
@@ -1212,6 +1242,7 @@ pub fn run() -> Result<()> {
     let shared = Arc::new(Mutex::new(Reading {
         compass: None,
         minimap_sample: None,
+        raid: None,
         navigation: Arc::new(Default::default()),
         no_world: false,
         gameplay_ready: false,
@@ -1247,6 +1278,8 @@ pub fn run() -> Result<()> {
     let mut app = Box::new(App {
         runtime: None,
         compass: crate::compass::Panel::default(),
+        raid: None,
+        wave_height: None,
         codex: crate::codex::Panel::with_cache(config.cache_directory.clone()),
         recipe: crate::recipe_tracker::Panel::new(),
         dialogs: Dialogs::default(),
@@ -1272,7 +1305,6 @@ pub fn run() -> Result<()> {
         unlocked: false,
         user_moved: false,
         pause_position: false,
-        last_rect: RECT::default(),
         game: std::ptr::null_mut(),
     });
     // SAFETY: The registered callback has the Win32 ABI, class/title strings remain live during
@@ -1414,7 +1446,7 @@ unsafe fn compass_tick(window: HWND) {
         );
         let backdrop = a.codex.backdrop();
         if previous_backdrop != backdrop {
-            if a.countdown_eligible {
+            if a.countdown_eligible || a.raid.is_some() {
                 follow_wave(window, a.game, backdrop);
             }
             a.recipe.follow(a.game, backdrop, a.codex.window_handle());
@@ -1460,8 +1492,13 @@ unsafe fn compass_tick(window: HWND) {
         a.compass.hide_compass();
         eprintln!("Compass rendering unavailable: {e}");
     }
-    let minimap_status =
-        a.compass.update_minimap(a.game, minimap_sample, executable.as_deref(), settings.minimap);
+    let minimap_status = a.compass.update_minimap(
+        a.game,
+        minimap_sample,
+        executable.as_deref(),
+        settings.minimap,
+        settings.recipe_tracker,
+    );
     if a.dialog_context.minimap_status.borrow().as_str() != minimap_status {
         *a.dialog_context.minimap_status.borrow_mut() = minimap_status.into();
         a.dialogs.minimap_status_changed();
@@ -1517,18 +1554,21 @@ fn reader(
                     r.value = None;
                     r.compass = None;
                     r.minimap_sample = None;
+                    r.raid = None;
                     r.gameplay_ready = false;
                 }
                 Update::Menu(menu, at, ready) => {
                     r.gameplay_ready = ready;
                     if !ready {
                         r.compass = None;
+                        r.raid = None;
                     }
                     if menu || !ready {
                         r.minimap_sample = None;
                     }
                     r.menu = Some((menu, at));
                 }
+                Update::Raid(value) => r.raid = value,
                 Update::World(value) => {
                     r.no_world = false;
                     r.value = Some(value);
@@ -1542,6 +1582,7 @@ fn reader(
                     r.value = None;
                     r.compass = None;
                     r.minimap_sample = None;
+                    r.raid = None;
                     eprintln!("No local gameplay world loaded; overlay hidden.");
                 }
                 Update::Unavailable(reason) => {
@@ -1553,6 +1594,7 @@ fn reader(
                     r.value = None;
                     r.compass = None;
                     r.minimap_sample = None;
+                    r.raid = None;
                 }
             }
             drop(r);
@@ -1580,6 +1622,7 @@ fn reader(
                 &publish,
                 starrupture_overlay_reader::overlay_stream::Features {
                     wave: features.wave,
+                    raid: features.raid,
                     tracker,
                     setup,
                     navigation: (features.compass || features.minimap).then_some(navigation),

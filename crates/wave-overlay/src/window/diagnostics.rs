@@ -55,6 +55,7 @@ pub(super) fn window_events_self_test() -> Result<()> {
         let shared = Arc::new(Mutex::new(Reading {
             compass: None,
             minimap_sample: None,
+            raid: None,
             navigation: Arc::new(Default::default()),
             no_world: false,
             gameplay_ready: true,
@@ -66,6 +67,8 @@ pub(super) fn window_events_self_test() -> Result<()> {
         let mut state = Box::new(App {
             runtime: None,
             compass: crate::compass::Panel::default(),
+            raid: None,
+            wave_height: None,
             codex: crate::codex::Panel::default(),
             recipe: crate::recipe_tracker::Panel::new(),
             dialogs: crate::dialogs::Dialogs::default(),
@@ -85,7 +88,6 @@ pub(super) fn window_events_self_test() -> Result<()> {
             unlocked: false,
             user_moved: false,
             pause_position: false,
-            last_rect: RECT::default(),
             game: std::ptr::null_mut(),
         });
         let game = Fixture(CreateWindowExW(
@@ -314,6 +316,8 @@ pub(super) fn window_self_test() -> Result<()> {
         let mut state = Box::new(App {
             runtime: None,
             compass: crate::compass::Panel::default(),
+            raid: None,
+            wave_height: None,
             codex: crate::codex::Panel::default(),
             recipe: crate::recipe_tracker::Panel::new(),
             dialogs: crate::dialogs::Dialogs::default(),
@@ -325,6 +329,7 @@ pub(super) fn window_self_test() -> Result<()> {
             shared: Arc::new(Mutex::new(Reading {
                 compass: None,
                 minimap_sample: None,
+                raid: None,
                 navigation: Arc::new(Default::default()),
                 no_world: false,
                 gameplay_ready: true,
@@ -343,7 +348,6 @@ pub(super) fn window_self_test() -> Result<()> {
             unlocked: false,
             user_moved: false,
             pause_position: false,
-            last_rect: RECT::default(),
             game: std::ptr::null_mut(),
         });
         let flags = crate::stacking::EXTENDED_STYLE;
@@ -370,7 +374,23 @@ pub(super) fn window_self_test() -> Result<()> {
             == app_icons.large as isize
             && SendMessageW(window, WM_GETICON, ICON_SMALL as usize, 0) == app_icons.small as isize;
         let screen = GetDC(std::ptr::null_mut());
-        let alpha_update = state.renderer.render(window, screen, &state.frame);
+        let alpha_update = state.renderer.render(window, screen, Some(&state.frame), None, None);
+        let raid = super::raid::Row {
+            label: "Monolith charge",
+            value: "20%".into(),
+            colour: [117, 224, 233],
+        };
+        let resized = SetWindowPos(
+            window,
+            std::ptr::null_mut(),
+            0,
+            0,
+            196,
+            80 + STAGE_TOP_PADDING,
+            SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
+        ) != 0;
+        let resize_repaint = resized
+            && state.renderer.render(window, screen, Some(&state.frame), Some(59), Some(&raid));
         ReleaseDC(std::ptr::null_mut(), screen);
         let locked = SendMessageW(window, WM_NCHITTEST, 0, 0) == HTTRANSPARENT as isize;
         state.unlocked = true;
@@ -388,6 +408,7 @@ pub(super) fn window_self_test() -> Result<()> {
         let focus_preserved = foreground == GetForegroundWindow();
         if !(assigned_icons
             && alpha_update
+            && resize_repaint
             && locked
             && movable
             && no_activate
@@ -408,6 +429,7 @@ pub(super) fn window_self_test() -> Result<()> {
                 "visibleOverlayLaunched": false,
                 "assignedWindowIcons": assigned_icons,
                 "perPixelLayerUpdate": alpha_update,
+                "resizedLayerUpdate": resize_repaint,
                 "backgroundAlpha": BACKGROUND_ALPHA,
                 "textAndBorderAlpha": 255,
                 "clickThroughHitTest": locked,

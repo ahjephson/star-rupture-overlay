@@ -249,6 +249,8 @@ fn selected(state: &State) -> Preferences {
     let choice = unsafe { SendDlgItemMessageW(state.window.get(), 111, CB_GETCURSEL, 0, 0) };
     Preferences {
         wave_enabled: checked(state.window.get(), 180),
+        raid_enabled: checked(state.window.get(), 225),
+        raid_estimate: checked(state.window.get(), 226),
         wave_stages: {
             let window = state.window.get();
             preferences::WaveStages {
@@ -355,7 +357,8 @@ fn selected(state: &State) -> Preferences {
                 key,
                 modifiers,
                 position: SendDlgItemMessageW(state.window.get(), 152, CB_GETCURSEL, 0, 0)
-                    .clamp(0, 2) as u8,
+                    .clamp(0, crate::preferences::RecipeSettings::LEFT_POSITION.into())
+                    as u8,
                 scale: [75, 100, 125, 150][SendDlgItemMessageW(
                     state.window.get(),
                     153,
@@ -553,6 +556,11 @@ fn settings_init(state: &State) {
     }
     let values = state.context.preferences.get();
     let stages = values.wave_stages;
+    // SAFETY: These scalar messages target the owned raid settings checkboxes.
+    unsafe {
+        SendDlgItemMessageW(window, 225, BM_SETCHECK, usize::from(values.raid_enabled), 0);
+        SendDlgItemMessageW(window, 226, BM_SETCHECK, usize::from(values.raid_estimate), 0);
+    }
     for (id, enabled) in WAVE_STAGE_FIELDS.into_iter().zip([
         stages.stable,
         stages.pre_wave,
@@ -634,8 +642,8 @@ fn settings_init(state: &State) {
         SendDlgItemMessageW(window, 220, CB_SETCURSEL, size, 0);
         SendDlgItemMessageW(window, 216, BM_SETCHECK, usize::from(rail.enabled), 0);
         SendDlgItemMessageW(window, 221, BM_SETCHECK, usize::from(rail.show_diagnostics), 0);
-        SendDlgItemMessageW(window, 218, EM_SETLIMITTEXT, 3, 0);
         SendDlgItemMessageW(window, 224, BM_SETCHECK, usize::from(rail.show_endpoint_names), 0);
+        SendDlgItemMessageW(window, 218, EM_SETLIMITTEXT, 3, 0);
         SendDlgItemMessageW(
             window,
             223,
@@ -672,7 +680,7 @@ fn settings_init(state: &State) {
         SendDlgItemMessageW(window, 157, BM_SETCHECK, usize::from(recipe.double_click_pin), 0);
 
         for (id, labels) in [
-            (152, vec!["Upper right", "Middle right", "Lower right"]),
+            (152, vec!["Upper right", "Middle right", "Lower right", "Left"]),
             (153, vec!["75%", "100%", "125%", "150%"]),
         ] {
             for label in labels {
@@ -808,7 +816,10 @@ fn settings_tab(state: &State) {
     }
     let groups = [
         vec![110, 111, 112, 113, 160, 161, 162, 164, 165, 191],
-        [180, 170, 156, 194, WAVE_SELECT_ALL].into_iter().chain(WAVE_STAGE_FIELDS).collect(),
+        [180, 170, 156, 194, WAVE_SELECT_ALL, 225, 226, 227]
+            .into_iter()
+            .chain(WAVE_STAGE_FIELDS)
+            .collect(),
         vec![174, 192, 193, 175, 181, 182, 183, 184, 185, 186],
         std::iter::once(150).chain(RECIPE_FIELDS).collect(),
         vec![187, 188, 189, 190],
@@ -830,8 +841,16 @@ fn settings_tab(state: &State) {
                 if index == 4 && id != 187 {
                     EnableWindow(GetDlgItem(window, id), i32::from(checked(window, 187)));
                 }
-                if index == 1 && id != 180 {
-                    EnableWindow(GetDlgItem(window, id), i32::from(checked(window, 180)));
+                if index == 1 && !matches!(id, 180 | 225 | 227) {
+                    let enabled = checked(
+                        window,
+                        if id == 226 {
+                            225
+                        } else {
+                            180
+                        },
+                    );
+                    EnableWindow(GetDlgItem(window, id), i32::from(enabled));
                 }
                 if index == 2 && id != 174 {
                     let enabled = checked(window, 174)
@@ -844,12 +863,26 @@ fn settings_tab(state: &State) {
             }
         }
     }
+    // SAFETY: The scalar selection query and enabled-state update use owned dialog controls.
+    let left_pins = unsafe { SendDlgItemMessageW(window, 152, CB_GETCURSEL, 0, 0) }
+        == isize::from(preferences::RecipeSettings::LEFT_POSITION);
+    // SAFETY: The size dropdown belongs to this settings dialog.
+    unsafe { EnableWindow(GetDlgItem(window, 207), i32::from(!left_pins)) };
+    text(
+        window,
+        206,
+        if left_pins {
+            "Size follows left pins"
+        } else {
+            "Size"
+        },
+    );
     text(window, 213, &state.context.minimap_status.borrow());
     let recipe = tab == 3;
     let has_status = !state.context.recipe_status.borrow().is_empty();
     let base_height = match tab {
         0 => 226,
-        1 => 237,
+        1 => 285,
         2 => 230,
         4 => 162,
         5 => 250,
@@ -1342,12 +1375,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     SETTINGS,
                     110 | 111 | 150 | 151 | 152 | 153 | 156 | 157 | 174 | 180 | 181 | 183 | 185
                     | 187 | 189 | 191 | 193 | 204 | 205 | 207 | 209 | 210 | 211 | 212 | 215 | 216
-                    | 223 | 218 | 220 | 221 | 224,
+                    | 223 | 218 | 220 | 221 | 224 | 225 | 226,
                 ) if notification == BN_CLICKED
                     || notification == CBN_SELCHANGE
                     || notification == EN_CHANGE =>
                 {
-                    if matches!(id, 150 | 174 | 180 | 181 | 187 | 216) {
+                    if matches!(id, 150 | 152 | 174 | 180 | 181 | 187 | 216 | 225) {
                         settings_tab(state);
                     }
                     dirty(state);

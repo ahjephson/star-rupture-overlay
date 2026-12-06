@@ -43,6 +43,7 @@ pub enum Payload {
     Ready,
     Menu(MenuSample),
     Compass(Option<crate::compass::Sample>),
+    Raid(Option<crate::raid::Sample>),
     World(Box<WorldSample>),
     WaveUnavailable,
     NoWorld,

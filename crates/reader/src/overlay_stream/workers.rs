@@ -20,7 +20,8 @@ struct State {
     epoch: u64,
     revision: u64,
     seed: Option<Arc<Seed>>,
-    slots: [Option<Payload>; 3],
+    slots: [Option<Payload>; 4],
+    gameplay_ready: bool,
     invalid: Option<String>,
     minimap_position: Option<[f64; 2]>,
     landmarks: Option<PublishedLandmarks>,
@@ -39,7 +40,7 @@ pub(super) struct Hub {
 pub(super) struct Batch {
     pub revision: u64,
     pub seed: Option<Arc<Seed>>,
-    pub slots: [Option<Payload>; 3],
+    pub slots: [Option<Payload>; 4],
     pub invalid: Option<String>,
     pub no_world: bool,
     pub status: Option<GameStatus>,
@@ -66,7 +67,8 @@ impl Hub {
                 epoch: 0,
                 revision: 0,
                 seed: None,
-                slots: [None, None, None],
+                slots: [None, None, None, None],
+                gameplay_ready: false,
                 invalid: None,
                 minimap_position: None,
                 landmarks: None,
@@ -99,7 +101,8 @@ impl Hub {
         }));
         s.invalid = None;
         s.no_world = false;
-        s.slots = [None, None, None];
+        s.slots = [None, None, None, None];
+        s.gameplay_ready = false;
         s.minimap_position = None;
         s.landmarks = None;
         s.fog = None;
@@ -155,7 +158,8 @@ impl Hub {
             Payload::Unavailable(reason) if role == Role::Connection => {
                 s.reset_recipes();
                 s.seed = None;
-                s.slots = [None, None, None];
+                s.slots = [None, None, None, None];
+                s.gameplay_ready = false;
                 s.minimap_position = None;
                 s.landmarks = None;
                 s.fog = None;
@@ -166,7 +170,8 @@ impl Hub {
             Payload::NoWorld if role == Role::Connection => {
                 s.reset_recipes();
                 s.seed = None;
-                s.slots = [None, None, None];
+                s.slots = [None, None, None, None];
+                s.gameplay_ready = false;
                 s.minimap_position = None;
                 s.landmarks = None;
                 s.fog = None;
@@ -176,7 +181,13 @@ impl Hub {
             }
             payload if s.seed.is_some() => {
                 let slot = match (&role, &payload) {
-                    (Role::Connection, Payload::Menu(_)) => 0,
+                    (Role::Connection, Payload::Menu(menu)) => {
+                        s.gameplay_ready = menu.gameplay_ready;
+                        if !menu.gameplay_ready {
+                            s.slots[3] = None;
+                        }
+                        0
+                    }
                     (Role::Connection, Payload::World(_) | Payload::WaveUnavailable) => 1,
                     (Role::Compass, Payload::Compass(sample)) => {
                         if let Some(position) =
@@ -193,6 +204,20 @@ impl Hub {
             _ => {}
         }
         Ok(())
+    }
+    pub fn raid_epoch(&self) -> Option<u64> {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.seed.as_ref().filter(|_| s.gameplay_ready).map(|seed| seed.epoch)
+    }
+    pub fn publish_raid(
+        &self,
+        epoch: u64,
+        value: Option<starrupture_observation_model::raid::Sample>,
+    ) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.gameplay_ready && s.seed.as_ref().is_some_and(|seed| seed.epoch == epoch) {
+            s.slots[3] = Some(Payload::Raid(value));
+        }
     }
     pub fn requested_landmarks(&self) -> Option<(u64, [f64; 2])> {
         let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -381,11 +406,12 @@ pub(super) fn run(
 ) -> Result<()> {
     let super::Features {
         wave,
+        raid,
         tracker,
         setup,
         navigation,
     } = features;
-    if !wave && tracker.is_none() && setup.is_none() && navigation.is_none() {
+    if !wave && !raid && tracker.is_none() && setup.is_none() && navigation.is_none() {
         return Ok(());
     }
     ensure!(!platform::is_elevated()?, "Do not run overlay elevated");
@@ -395,6 +421,15 @@ pub(super) fn run(
     let mut group = Group::new(stop.clone());
     group.wave = wave;
     group.spawn(Role::Connection, directory, hub.clone(), None, None, None)?;
+    if raid {
+        let hub = hub.clone();
+        let stop = stop.clone();
+        group.handles.push(
+            std::thread::Builder::new()
+                .name("overlay-raid".into())
+                .spawn(move || super::run_raid(hub, stop))?,
+        );
+    }
     if navigation.is_some() {
         if let Some(control) = navigation.as_ref().filter(|control| control.minimap_enabled()) {
             let hub = hub.clone();

@@ -41,6 +41,86 @@ pub(super) fn tile(width: i32, height: i32, count: usize, index: usize) -> [i32;
     [(width - size) / 2, (controls(width) + HEADER * scale + index as f64 * row) as i32, size]
 }
 const PAUSE_GUTTER: f64 = 0.096;
+const SLOT_GAP: f64 = 6.0;
+const COLUMN_SPAN: f64 = WIDTH * 3.0 + SLOT_GAP * 2.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Placement {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub(super) struct LeftSlots {
+    pub left: i32,
+    pub width: i32,
+    pub gap: i32,
+}
+
+impl LeftSlots {
+    pub fn span(&self) -> i32 {
+        3 * self.width + 2 * self.gap
+    }
+
+    pub fn height(&self, bottom: i32, tallest_count: usize) -> Option<i32> {
+        let scale = self.width as f64 / WIDTH;
+        let head = controls(self.width) as i32;
+        let height_limit = bottom - 20;
+        let minimum = head + (HEADER * scale).ceil() as i32 + 20 * tallest_count as i32 + 4;
+        if height_limit < minimum {
+            return None;
+        }
+        let natural = head + ((HEADER + ROW * tallest_count as f64 + 4.0) * scale).round() as i32;
+        Some(natural.min(height_limit))
+    }
+
+    pub fn place(&self, origin: [i32; 2], index: usize, bottom: i32, height: i32) -> Placement {
+        Placement {
+            x: origin[0] + self.left + index as i32 * (self.width + self.gap),
+            y: origin[1] + bottom - height,
+            width: self.width,
+            height,
+        }
+    }
+}
+
+fn requested_pin_scale(height: i32, preference: u16) -> f64 {
+    (height as f64 / 1440.0).clamp(0.65, 2.0) * preference as f64 / 100.0
+}
+
+pub(super) fn left_slots(
+    [width, height]: [i32; 2],
+    preference: u16,
+    pause: bool,
+) -> Option<LeftSlots> {
+    if width <= 40 || height <= 40 {
+        return None;
+    }
+    let left = crate::window::hud_edge_inset(width);
+    let available = if pause {
+        (width as f64 * PAUSE_GUTTER).floor() as i32
+    } else {
+        width
+    };
+    let available = (available - left - 14).min(crate::window::MAX_HUD_COLUMN_WIDTH);
+    let requested = requested_pin_scale(height, preference);
+    let minimum = if pause {
+        requested.min(0.5)
+    } else {
+        200.0 / COLUMN_SPAN
+    };
+    let scale = requested.max(minimum).min(available as f64 / COLUMN_SPAN);
+    if scale < minimum {
+        return None;
+    }
+    let slots = LeftSlots {
+        left,
+        width: (WIDTH * scale).floor() as i32,
+        gap: (SLOT_GAP * scale).floor().max(3.0) as i32,
+    };
+    (slots.span() <= available).then_some(slots)
+}
 pub(super) const HEADER: f64 = 128.0;
 pub(super) const ROW: f64 = 74.0;
 pub(super) fn fit(
@@ -54,9 +134,9 @@ pub(super) fn fit(
     if w <= 40 || h <= 40 || pins == 0 || pins > 3 {
         return None;
     }
-    let requested = (h as f64 / 1440.0).clamp(0.65, 2.0) * preference as f64 / 100.0;
+    let requested = requested_pin_scale(h, preference);
     let natural = HEADER + ROW * ingredients as f64 + 4.0;
-    // The pause menu's right-side settings pane leaves a narrow outer gutter.
+    // The pause menu leaves a narrow gutter at each outer edge.
     // Other game UIs retain the full normal layout.
     let available = if pause {
         (w as f64 * PAUSE_GUTTER - 28.0).max(0.0)
@@ -64,8 +144,9 @@ pub(super) fn fit(
         w as f64 - 28.0
     };
     let group = WIDTH * pins as f64 + 6.0 * pins.saturating_sub(1) as f64;
+    let height_budget = h - 80;
     let width_fit = available / group;
-    let height_fit = ((h - 80) as f64).max(0.0) / (natural + 10.0);
+    let height_fit = (height_budget as f64).max(0.0) / (natural + 10.0);
     let factor = requested.min(width_fit).min(height_fit);
     // Keep the group readable even when the normal preference is larger.
     if factor < requested.min(0.65) {
@@ -140,5 +221,45 @@ mod tests {
         assert!(fit([0, 0], 1, 5, 100, false).is_none());
         assert!(fit([2560, 1440], 2, 5, 100, true).is_some());
         assert!(fit([2560, 720], 3, 20, 100, false).is_none());
+    }
+    #[test]
+    fn left_group_stays_outside_pause_menu() {
+        for client in [[1920, 1080], [2560, 1440]] {
+            let gutter = (client[0] as f64 * PAUSE_GUTTER).floor() as i32;
+            let slots = left_slots(client, 100, true).unwrap();
+            assert!(slots.left + slots.span() <= gutter - 14);
+        }
+    }
+    #[test]
+    fn left_slots_share_the_tallest_height_and_keep_their_fixed_width() {
+        let slots = left_slots([2560, 1440], 100, false).unwrap();
+        let origin = [400, 100];
+        let bottom = 800;
+        let height = slots.height(bottom, 4).unwrap();
+        let first = slots.place(origin, 0, bottom, height);
+        assert_eq!(first.x, origin[0] + 8);
+        assert_eq!(first.width, 96);
+        assert_eq!(slots.span(), 300);
+        for counts in [&[2][..], &[2, 4], &[2, 4, 3]] {
+            let tallest = *counts.iter().max().unwrap();
+            let height = slots.height(bottom, tallest).unwrap();
+            let cards: Vec<_> =
+                (0..counts.len()).map(|index| slots.place(origin, index, bottom, height)).collect();
+            assert_eq!(cards[0].x, first.x);
+            assert_eq!(cards[0].height == first.height, tallest == 4);
+            assert!(cards.iter().all(|card| card.y == cards[0].y && card.height == height));
+            assert!(cards.iter().all(|card| card.y + card.height == origin[1] + bottom));
+            assert!(cards.iter().all(|card| card.width == first.width));
+        }
+        let last = slots.place(origin, 2, bottom, height);
+        assert_eq!(last.x + last.width, first.x + slots.span());
+    }
+
+    #[test]
+    fn the_tallest_left_pin_is_constrained_by_available_height() {
+        let slots = left_slots([1280, 720], 150, false).unwrap();
+        let height = slots.height(380, 6).unwrap();
+        assert_eq!(height, 360);
+        assert_eq!(slots.place([0, 0], 0, 380, height).y, 20);
     }
 }

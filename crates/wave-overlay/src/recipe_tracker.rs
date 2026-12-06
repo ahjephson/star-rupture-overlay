@@ -1,5 +1,8 @@
 //! Native recipe panel and foreground-scoped shortcut. Owns only app resources.
-use crate::{desktop::wide, preferences::RecipeSettings};
+use crate::{
+    desktop::wide,
+    preferences::{MinimapSize, RecipeSettings},
+};
 use anyhow::{Context, Result, ensure};
 use starrupture_observation_model::recipe::{Catalogue, Control, View};
 use std::{cell::RefCell, collections::BTreeMap, mem::size_of, path::Path, rc::Rc, sync::Arc};
@@ -185,7 +188,7 @@ impl Assets {
         &mut self,
         prepared: &starrupture_assets::codex::Prepared,
         cards: &[crate::codex::pins::Card],
-        geometry: layout::Layout,
+        placements: &[layout::Placement],
     ) {
         let catalogue = &prepared.catalogue;
         if self.card_image_build != catalogue.context.game_hash {
@@ -193,11 +196,10 @@ impl Assets {
             self.card_image_build.clone_from(&catalogue.context.game_hash);
         }
         let mut needed = std::collections::BTreeSet::new();
-        let header = layout::header_icon_size(geometry.width);
-        for card in cards {
-            needed.insert((card.icon.as_str(), header));
+        for (card, placement) in cards.iter().zip(placements) {
+            needed.insert((card.icon.as_str(), layout::header_icon_size(placement.width)));
             let [_, _, tile] =
-                layout::tile(geometry.width, geometry.height, card.materials.len(), 0);
+                layout::tile(placement.width, placement.height, card.materials.len(), 0);
             for material in &card.materials {
                 if let Some(item) = catalogue.items.get(&material.amount.item) {
                     needed.insert((item.icon.as_str(), (tile - 4) as usize));
@@ -205,8 +207,8 @@ impl Assets {
             }
         }
         self.lock_icon.clone_from(&catalogue.lock_icon);
-        if let Some(lock) = self.lock_icon.as_deref() {
-            needed.insert((lock, layout::lock_icon_size(geometry.width)));
+        if let (Some(lock), Some(placement)) = (self.lock_icon.as_deref(), placements.first()) {
+            needed.insert((lock, layout::lock_icon_size(placement.width)));
         }
         self.card_images.retain(|id, images| {
             images.retain(|side, _| needed.contains(&(id.as_str(), *side)));
@@ -309,11 +311,23 @@ mod pin_icon_tests {
 
 type CardContext =
     (Arc<starrupture_assets::codex::Prepared>, Arc<starrupture_overlay_reader::codex::Progress>);
+pub(crate) fn left_column_width(
+    client: [i32; 2],
+    settings: RecipeSettings,
+    pause: bool,
+) -> Option<i32> {
+    if settings.position != RecipeSettings::LEFT_POSITION {
+        return None;
+    }
+    layout::left_slots(client, settings.scale, pause).map(|slots| slots.span())
+}
+
 pub(crate) struct Presentation {
     pub pause: bool,
     pub modal: HWND,
     pub codex_window: HWND,
     pub codex: Option<CardContext>,
+    pub minimap_size: MinimapSize,
 }
 pub struct Panel {
     windows: [HWND; 3],
@@ -598,6 +612,7 @@ impl Panel {
             modal,
             codex_window,
             codex,
+            minimap_size,
         } = presentation;
         self.cursor.borrow_mut().observe(game, process);
         self.shortcut(owner, game, settings);
@@ -628,7 +643,7 @@ impl Panel {
             })
             .unwrap_or_default();
         let total_pins = views.len() + cards.len();
-        if total_pins == 0 {
+        if total_pins == 0 || total_pins > 3 {
             if let Some(assets) = self.assets.as_mut() {
                 assets.clear_images();
             }
@@ -659,34 +674,72 @@ impl Panel {
             self.hide();
             return;
         }
-        let count = views
+        let tallest_count = views
             .iter()
             .filter_map(|v| v.snapshot.as_ref().map(|s| s.ingredients.len()))
             .chain(cards.iter().map(|card| card.materials.len()))
             .max()
             .unwrap_or(0);
-        let Some(geometry) =
-            layout::fit([rect.right, rect.bottom], total_pins, count, settings.scale, pause)
-        else {
-            self.hide();
-            return;
-        };
+        let client = [rect.right, rect.bottom];
+        let left = settings.position == RecipeSettings::LEFT_POSITION;
+        let mut placements = [layout::Placement::default(); 3];
+        let placements = &mut placements[..total_pins];
+        if left {
+            let Some(slots) = layout::left_slots(client, settings.scale, pause) else {
+                self.hide();
+                return;
+            };
+            let column_width = left_column_width(client, settings, false);
+            let bottom = crate::compass::minimap_layout(
+                rect,
+                POINT::default(),
+                minimap_size.percent(),
+                column_width,
+            )
+            .map_or(rect.bottom - 8, |(_, point)| point.y - 24);
+            let Some(height) = slots.height(bottom, tallest_count) else {
+                self.hide();
+                return;
+            };
+            for (index, placement) in placements.iter_mut().enumerate() {
+                *placement = slots.place([origin.x, origin.y], index, bottom, height);
+            }
+        } else {
+            let Some(geometry) =
+                layout::fit(client, total_pins, tallest_count, settings.scale, pause)
+            else {
+                self.hide();
+                return;
+            };
+            let top = match settings.position {
+                0 => 20,
+                2 => (rect.bottom - geometry.height - 20).max(10),
+                _ => (rect.bottom - geometry.height) / 2,
+            };
+            let right = origin.x + rect.right - geometry.right_margin;
+            for (index, placement) in placements.iter_mut().enumerate() {
+                *placement = layout::Placement {
+                    x: right - geometry.width - (geometry.width + geometry.gap) * index as i32,
+                    y: origin.y + top,
+                    width: geometry.width,
+                    height: geometry.height,
+                };
+            }
+        }
         if let Err(error) = self.assets.as_mut().unwrap().prepare_views(&views) {
             self.status = error.to_string();
             self.hide();
             return;
         }
         if let Some((prepared, _)) = &codex {
-            self.assets.as_mut().unwrap().prepare_cards(prepared, &cards, geometry);
+            self.assets.as_mut().unwrap().prepare_cards(
+                prepared,
+                &cards,
+                &placements[views.len()..],
+            );
         } else {
             self.assets.as_mut().unwrap().card_images.clear();
         }
-        let group_y = origin.y
-            + match settings.position {
-                0 => 20,
-                2 => (rect.bottom - geometry.height - 20).max(10),
-                _ => (rect.bottom - geometry.height) / 2,
-            };
         // SAFETY: These Win32 queries use scalar values or borrowed handles, validate native handle
         // identity themselves, and neither dereference Rust memory nor transfer ownership.
         let foreground = unsafe { GetForegroundWindow() };
@@ -714,28 +767,25 @@ impl Panel {
                 || self.item_hover.borrow().owns(pointer_root));
         let point = [pointer.x, pointer.y];
         let target = if pointer_valid {
-            items::hit(
-                &views,
-                &cards,
-                geometry,
-                origin.x + rect.right - geometry.right_margin,
-                group_y,
-                point,
-            )
+            items::hit(&views, &cards, placements, point)
         } else {
             None
         };
-        for index in 0..total_pins {
+        for (
+            index,
+            &layout::Placement {
+                x,
+                y,
+                width,
+                height,
+            },
+        ) in placements.iter().enumerate()
+        {
             if let Err(error) = self.window(index) {
                 self.status = error.to_string();
                 self.hide();
                 return;
             }
-            let x = origin.x + rect.right
-                - geometry.right_margin
-                - geometry.width
-                - (geometry.width + geometry.gap) * index as i32;
-            let height = geometry.height;
             // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles;
             // native position/style values are scalar, and referenced menu/state objects remain
             // alive through synchronous dispatch.
@@ -744,19 +794,24 @@ impl Panel {
                     self.windows[index],
                     std::ptr::null_mut(),
                     x,
-                    group_y,
-                    geometry.width,
+                    y,
+                    width,
                     height,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
-            let frame = layout::frame(index, total_pins);
+            let frame_index = if left {
+                total_pins - 1 - index
+            } else {
+                index
+            };
+            let frame = layout::frame(frame_index, total_pins);
             let (id, result) = if let Some(view) = views.get(index) {
                 let result = render(
                     self.windows[index],
                     self.assets.as_ref().unwrap(),
                     view,
-                    geometry.width,
+                    width,
                     height,
                     frame,
                     target.as_ref().filter(|t| t.panel == index).map(|t| t.ingredient),
@@ -768,7 +823,7 @@ impl Panel {
                     self.windows[index],
                     self.assets.as_ref().unwrap(),
                     card,
-                    [geometry.width, height],
+                    [width, height],
                     frame,
                     &codex.as_ref().unwrap().0.catalogue,
                     target.as_ref().filter(|t| t.panel == index).map(|t| t.ingredient),
@@ -789,7 +844,7 @@ impl Panel {
                 game,
                 self.windows[index],
                 id,
-                [x + geometry.width - close::SIZE - 6, group_y + layout::control_y(geometry.width)],
+                [x + width - close::SIZE - 6, y + layout::control_y(width)],
                 interactive,
             ) {
                 self.status = error.to_string();
@@ -835,7 +890,7 @@ impl Panel {
                 [origin.x, origin.y, origin.x + rect.right, origin.y + rect.bottom],
                 font,
                 game,
-                // Panels stack from right to left. Anchor above the group, keeping the hovered tile's position.
+                // Anchor above the group while keeping the hovered tile's position.
                 self.windows[0],
             ) {
                 self.status = format!("Item tooltip unavailable: {error:#}");
