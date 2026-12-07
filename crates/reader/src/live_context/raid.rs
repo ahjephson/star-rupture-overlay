@@ -238,7 +238,7 @@ impl Resident {
         cache: &mut Bindings,
     ) -> Result<(f64, Vec<Monolith>)> {
         let (time, mut rows) = self.raid_snapshot(process, base, cache).await?;
-        // The in-game alert takes over during any active raid.
+        // The active-raid status is global and needs no position lookup.
         if rows.iter().any(|row| row.state == 4) {
             return Ok((time, rows));
         }

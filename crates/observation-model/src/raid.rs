@@ -14,6 +14,7 @@ pub enum Status {
         paused: bool,
     },
     Ready,
+    InProgress,
     Cooldown,
     NoNearbyMonolith,
 }
@@ -115,7 +116,7 @@ impl Estimate {
         }
         if monoliths.iter().any(|m| m.state == 4) {
             *self = Self::default();
-            return None;
+            return Some(Status::InProgress);
         }
         let charging = monoliths
             .iter()
@@ -267,7 +268,7 @@ mod tests {
             charge,
         };
         assert_eq!(e.update(1.0, &[m(1, 3, 0.5)]), Some(Status::Ready));
-        assert_eq!(e.update(2.0, &[m(1, 4, 1.0), m(2, 3, 0.5)]), None);
+        assert_eq!(e.update(2.0, &[m(1, 4, 1.0), m(2, 3, 0.5)]), Some(Status::InProgress));
         assert_eq!(e.update(3.0, &[m(1, 1, 0.0), m(2, 2, 0.01)]), Some(Status::Cooldown));
         assert_eq!(e.update(4.0, &[m(1, 0, 0.0)]), None);
     }

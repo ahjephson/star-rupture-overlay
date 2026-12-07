@@ -20,10 +20,16 @@ pub(super) fn panel_height(base: i32, wave: bool, raid: bool) -> i32 {
         (false, false) => 0,
     }
 }
-// Game-style panel: raised left tab, stepped top, one clipped corner.
+fn panel_trim(width: i32, height: i32) -> (i32, i32, i32) {
+    // The in-game Inventory frame's tab spans 35% of its body, with a ~2.6% step.
+    let tab = width * 35 / 100;
+    let cut = (width / 25).min(height / 8).max(5);
+    let step = (width * 26 / 1000).max(5).min(cut);
+    (tab, step, cut)
+}
+
 pub(super) fn panel_points(width: i32, height: i32, inset: i32) -> [POINT; 7] {
-    let cut = (height / 8).max(5);
-    let tab = width * 26 / 100;
+    let (tab, step, cut) = panel_trim(width, height);
     let right = width - 1 - inset;
     let bottom = height - 1 - inset;
     [
@@ -36,12 +42,12 @@ pub(super) fn panel_points(width: i32, height: i32, inset: i32) -> [POINT; 7] {
             y: inset,
         },
         POINT {
-            x: tab + cut,
-            y: inset + cut,
+            x: tab + step,
+            y: inset + step,
         },
         POINT {
             x: right,
-            y: inset + cut,
+            y: inset + step,
         },
         POINT {
             x: right,
@@ -58,11 +64,11 @@ pub(super) fn panel_points(width: i32, height: i32, inset: i32) -> [POINT; 7] {
     ]
 }
 fn panel_contains(x: usize, y: usize, width: usize, height: usize) -> bool {
-    let cut = (height / 8).max(5);
-    let tab = width * 26 / 100;
+    let (tab, step, cut) = panel_trim(width as i32, height as i32);
+    let (tab, step, cut) = (tab as usize, step as usize, cut as usize);
     x < width
         && y < height
-        && (x <= tab || y >= (x - tab).min(cut))
+        && (x <= tab || y >= (x - tab).min(step))
         && x + y <= width.saturating_sub(1) + height.saturating_sub(1) - cut
 }
 fn layer_alpha(pixels: &mut [u8], width: usize, height: usize) {
@@ -331,24 +337,20 @@ unsafe fn draw_sections(
     let points = panel_points(width, panel_height, 1);
     let wave_height = frame.map_or(0, |_| wave_height.unwrap_or(panel_height));
     let wave_content_height = (wave_height - STAGE_TOP_PADDING).max(1);
-    let cut = if frame.is_some() {
-        (wave_content_height / 8).max(5)
-    } else {
-        (panel_height / 8).max(5)
-    };
-    let content_y = STAGE_TOP_PADDING + CONTENT_OFFSET_Y;
+    let (_, step, cut) = panel_trim(width, panel_height);
+    let inset = cut + 3;
+    let wave_divider = wave_content_height / 2 - 2 + STAGE_TOP_PADDING + CONTENT_OFFSET_Y;
     // SAFETY: The caller supplies a live UI-thread drawing DC; created pens, brushes and fonts are
     // scoped here, text buffers remain live, and selected objects are restored before owned objects
     // are deleted.
     unsafe {
         Polygon(dc, points.as_ptr(), points.len() as i32);
         if frame.is_some() {
-            let divider = wave_content_height / 2 - 2 + content_y;
-            MoveToEx(dc, cut + 3, divider, std::ptr::null_mut());
-            LineTo(dc, width - cut - 3, divider);
+            MoveToEx(dc, inset, wave_divider, std::ptr::null_mut());
+            LineTo(dc, width - inset, wave_divider);
             if raid.is_some() {
-                MoveToEx(dc, cut + 3, wave_height - 1, std::ptr::null_mut());
-                LineTo(dc, width - cut - 3, wave_height - 1);
+                MoveToEx(dc, inset, wave_height - 1, std::ptr::null_mut());
+                LineTo(dc, width - inset, wave_height - 1);
             }
         }
         drop(old_pen);
@@ -359,25 +361,41 @@ unsafe fn draw_sections(
     // SAFETY: Both content sections use the live borrowed DC and disjoint vertical areas.
     unsafe {
         if let Some(frame) = frame {
-            draw_wave_content(dc, width, wave_content_height, content_y, cut, frame);
+            let stage = RECT {
+                left: inset,
+                right: width - inset,
+                top: step + 1,
+                bottom: wave_divider,
+            };
+            let countdown = RECT {
+                top: wave_divider + 1,
+                bottom: wave_height - 1,
+                ..stage
+            };
+            draw_wave_content(dc, stage, countdown, wave_content_height, frame);
         }
         if let Some(raid) = raid {
             let top = if wave_height == 0 {
-                panel_height / 8
+                step + 1
             } else {
                 wave_height
             };
-            draw_raid_content(dc, width, top, panel_height, cut, raid);
+            let bounds = RECT {
+                left: inset,
+                right: width - inset,
+                top,
+                bottom: panel_height - 1,
+            };
+            draw_raid_content(dc, bounds, raid);
         }
     }
 }
 
 unsafe fn draw_wave_content(
     dc: HDC,
-    width: i32,
+    mut title: RECT,
+    countdown: RECT,
     height: i32,
-    content_y: i32,
-    c: i32,
     frame: &HudFrame,
 ) {
     let font_name = wide("Oxanium");
@@ -410,12 +428,7 @@ unsafe fn draw_wave_content(
     // are deleted.
     unsafe { SetTextColor(dc, rgb(frame.colour)) };
     let stage = wide(frame.stage);
-    let mut title = RECT {
-        left: c + 3,
-        top: height / 9 + content_y,
-        right: width - c,
-        bottom: height / 2 + content_y,
-    };
+
     // SAFETY: The caller supplies a live UI-thread drawing DC; created pens, brushes and fonts are
     // scoped here, text buffers remain live, and selected objects are restored before owned objects
     // are deleted.
@@ -425,7 +438,7 @@ unsafe fn draw_wave_content(
             stage.as_ptr(),
             (stage.len() - 1) as i32,
             &mut title,
-            DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
         )
     };
     drop(old);
@@ -458,10 +471,8 @@ unsafe fn draw_wave_content(
     unsafe { SetTextColor(dc, rgb([245, 247, 248])) };
     let label = wide(frame.next_label);
     let mut line = RECT {
-        left: c + 3,
-        top: height / 2 + content_y,
-        right: width / 2 + width / 10,
-        bottom: height - c + content_y,
+        right: countdown.right - (countdown.right - countdown.left) * 2 / 5,
+        ..countdown
     };
     // SAFETY: The caller supplies a live UI-thread drawing DC; created pens, brushes and fonts are
     // scoped here, text buffers remain live, and selected objects are restored before owned objects
@@ -478,8 +489,12 @@ unsafe fn draw_wave_content(
         drop(font)
     };
     let mut digit_height = large;
-    let timer_width = width - c - 3 - width / 2;
-    let timer_height = height - c - (height / 2 - 2);
+    let mut timer = RECT {
+        left: (countdown.left + countdown.right) / 2,
+        ..countdown
+    };
+    let timer_width = timer.right - timer.left;
+    let timer_height = timer.bottom - timer.top;
     let text = wide(&frame.countdown);
     let digits = loop {
         // SAFETY: The caller supplies a live UI-thread drawing DC; created pens, brushes and fonts
@@ -519,12 +534,7 @@ unsafe fn draw_wave_content(
         digit_height -= 1;
     };
     let old = digits.select(dc);
-    let mut timer = RECT {
-        left: width / 2,
-        top: height / 2 - 2 + content_y,
-        right: width - c - 3,
-        bottom: height - c + content_y,
-    };
+
     // SAFETY: The caller supplies a live UI-thread drawing DC; created pens, brushes and fonts are
     // scoped here, text buffers remain live, and selected objects are restored before owned objects
     // are deleted.
@@ -541,16 +551,9 @@ unsafe fn draw_wave_content(
     };
 }
 
-unsafe fn draw_raid_content(
-    dc: HDC,
-    width: i32,
-    top: i32,
-    bottom: i32,
-    cut: i32,
-    raid: &raid::Row,
-) {
+unsafe fn draw_raid_content(dc: HDC, mut bounds: RECT, raid: &raid::Row) {
     let font_name = wide("Oxanium");
-    let mut font_height = ((bottom - top) * 45 / 100).clamp(12, 26);
+    let mut font_height = ((bounds.bottom - bounds.top) * 45 / 100).clamp(12, 26);
     let title = wide(raid.label);
     let value = wide(&raid.value);
     let gap = if raid.value.is_empty() {
@@ -558,7 +561,7 @@ unsafe fn draw_raid_content(
     } else {
         8
     };
-    let available = width - 2 * (cut + 3);
+    let available = bounds.right - bounds.left;
     let (font, value_width) = loop {
         // SAFETY: The local font name is live during creation. The scoped font is restored
         // before dropping and the DC belongs to this paint.
@@ -607,12 +610,7 @@ unsafe fn draw_raid_content(
     };
     let old = font.select(dc);
     let flag = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
-    let mut bounds = RECT {
-        left: cut + 3,
-        right: width - cut - 3,
-        top,
-        bottom: bottom - 3,
-    };
+
     // SAFETY: The borrowed DC and all string/rectangle buffers are live and UI-thread-owned.
     unsafe {
         SetTextColor(dc, rgb([245, 247, 248]));
@@ -740,6 +738,24 @@ mod tests {
                 let end = ((y * width + width - 12) * 4) as usize;
                 assert_eq!(&both[start..end], &alone[start..end], "timer row at width {width}");
             }
+            let points = panel_points(width, height, 0);
+            let wave_points = panel_points(width, base, 0);
+            assert_eq!(points[1].x, width * 35 / 100);
+            assert_eq!(points[2].y, (width * 26 / 1000).max(5));
+            assert_eq!(points[2].y, wave_points[2].y);
+
+            let stride = (width * 4) as usize;
+            let divider = (base - STAGE_TOP_PADDING) / 2 - 2 + STAGE_TOP_PADDING + CONTENT_OFFSET_Y;
+            let countdown_rows = (divider + 1..base - 1)
+                .filter(|&y| {
+                    let start = y as usize * stride + (width as usize / 2) * 4;
+                    let end = (y as usize + 1) * stride;
+                    both[start..end].as_chunks::<4>().0.iter().any(|p| p[..3] == [248, 247, 245])
+                })
+                .collect::<Vec<_>>();
+            let top_gap = countdown_rows.first().unwrap() - divider - 1;
+            let bottom_gap = base - 2 - countdown_rows.last().unwrap();
+            assert!((top_gap - bottom_gap).abs() <= 5, "countdown padding at width {width}");
             let raid_pixels = &both[(base * width * 4) as usize..];
             assert!(raid_pixels.as_chunks::<4>().0.iter().any(|p| p[2] == 117 && p[1] == 224));
         }
