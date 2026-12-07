@@ -46,7 +46,7 @@ struct Presentation {
     stage: &'static str,
     next_label: &'static str,
     colour: [u8; 3],
-    seconds: Option<u64>,
+    remaining: Option<f64>,
 }
 impl Presentation {
     fn frame(self, seconds: Option<u64>, format: CountdownFormat) -> HudFrame {
@@ -92,7 +92,59 @@ impl Key {
         }
     }
 }
-/// Suppresses an isolated one-second upward correction until a new observation confirms it.
+// Wait samples can change in half-second steps. Keep a stable simulation deadline through
+// that jitter and gently correct ordinary clock drift instead of moving the next tick.
+const COUNTDOWN_JITTER_SECONDS: f64 = 0.55;
+const RESYNC_SECONDS: f64 = 2.0;
+const MAX_PROJECTION_MS: u64 = 350;
+
+struct CountdownClock {
+    deadline: f64,
+    anchor_ms: u64,
+    remaining: f64,
+    rate: f64,
+}
+
+impl CountdownClock {
+    fn new(v: &Observation, remaining: f64) -> Self {
+        Self {
+            deadline: v.clocks.simulation_seconds + remaining,
+            anchor_ms: v.window.completed_ms,
+            remaining,
+            rate: v.clocks.time_dilation,
+        }
+    }
+
+    fn remaining_at(&self, at_ms: u64) -> f64 {
+        let elapsed = at_ms.saturating_sub(self.anchor_ms).min(MAX_PROJECTION_MS);
+        (self.remaining - elapsed as f64 * self.rate / 1000.0).max(0.0)
+    }
+
+    fn reconcile(&mut self, v: &Observation, remaining: f64) {
+        let at_ms = v.window.completed_ms;
+        let observed_deadline = v.clocks.simulation_seconds + remaining;
+        if (self.deadline - observed_deadline).abs() > COUNTDOWN_JITTER_SECONDS {
+            self.deadline = observed_deadline;
+        }
+        let expected = (self.deadline - v.clocks.simulation_seconds).max(0.0);
+        let predicted = self.remaining_at(at_ms);
+        let error = predicted - expected;
+        if error.abs() >= RESYNC_SECONDS || at_ms - self.anchor_ms > MAX_PROJECTION_MS {
+            *self = Self::new(v, remaining);
+            return;
+        }
+        let correction = if error.abs() < 0.05 {
+            0.0
+        } else {
+            (error * 0.15).clamp(-0.05, 0.05)
+        };
+        self.anchor_ms = at_ms;
+        self.remaining = predicted;
+        self.rate = v.clocks.time_dilation * (1.0 + correction);
+    }
+}
+
+/// Smooths validated running countdowns and debounces isolated upward corrections.
 #[derive(Default)]
 pub struct HudPresenter {
     key: Option<Key>,
@@ -100,6 +152,7 @@ pub struct HudPresenter {
     simulation: Option<f64>,
     seconds: Option<u64>,
     pending: Option<u64>,
+    clock: Option<CountdownClock>,
 }
 impl HudPresenter {
     pub fn update(
@@ -118,7 +171,7 @@ impl HudPresenter {
         format: CountdownFormat,
     ) -> HudFrame {
         let frame = presentation(value, now_ms, stale_after_ms);
-        let Some((v, seconds)) = value.zip(frame.seconds) else {
+        let Some((v, remaining)) = value.zip(frame.remaining) else {
             *self = Self::default();
             return frame.frame(None, format);
         };
@@ -128,18 +181,36 @@ impl HudPresenter {
             *self = Self::default();
             self.key = Some(Key::new(v, frame.stage));
         }
+        let running = v.pause.paused == Some(false)
+            && v.clocks.time_dilation.is_finite()
+            && v.clocks.time_dilation > 0.0;
+        if !running {
+            self.clock = None;
+        }
         let observation = Some(v.window.completed_ms);
         if self.observation != observation || self.seconds.is_none() {
+            let seconds = remaining.floor() as u64;
             if self.seconds.is_some_and(|p| seconds == p + 1) && self.pending != Some(seconds) {
                 self.pending = Some(seconds);
             } else {
+                if running {
+                    if let Some(clock) = &mut self.clock {
+                        clock.reconcile(v, remaining);
+                    } else {
+                        self.clock = Some(CountdownClock::new(v, remaining));
+                    }
+                }
                 self.seconds = Some(seconds);
                 self.pending = None;
             }
             self.observation = observation;
             self.simulation = Some(v.clocks.simulation_seconds);
         }
-        frame.frame(self.seconds, format)
+        let seconds = self
+            .clock
+            .as_ref()
+            .map_or(self.seconds, |clock| Some(clock.remaining_at(now_ms).floor() as u64));
+        frame.frame(seconds, format)
     }
 }
 pub fn style(phase: &str) -> (&'static str, [u8; 3]) {
@@ -200,7 +271,7 @@ fn presentation(value: Option<&Observation>, now_ms: u64, stale_after_ms: u64) -
             stage,
             colour,
             next_label: "Next stage in",
-            seconds: None,
+            remaining: None,
         };
     };
     let w = &v.wave;
@@ -227,14 +298,13 @@ fn presentation(value: Option<&Observation>, now_ms: u64, stale_after_ms: u64) -
         } else {
             "Next stage in"
         },
-        seconds: time
-            .filter(|n| n.is_finite() && (0.0..=604800.0).contains(n) && verification.supported())
-            .map(|n| n.floor() as u64),
+        remaining: time
+            .filter(|n| n.is_finite() && (0.0..=604800.0).contains(n) && verification.supported()),
     }
 }
 pub fn hud(v: &Observation, now_ms: u64, stale_after_ms: u64) -> HudFrame {
     let frame = presentation(Some(v), now_ms, stale_after_ms);
-    let seconds = frame.seconds;
+    let seconds = frame.remaining.map(|remaining| remaining.floor() as u64);
     frame.frame(seconds, CountdownFormat::default())
 }
 pub fn display(v: &Observation, now_ms: u64, stale_after_ms: u64) -> DisplayFrame {
@@ -444,6 +514,90 @@ mod tests {
         v.wave.rupture_remaining_seconds = Some(60.99);
         assert_eq!(hud(&v, 1000, 5000).countdown, "01:00");
     }
+    fn running_countdown() -> Observation {
+        let mut v = source();
+        v.wave.phase = Phase::Waiting;
+        v.wave.rupture_verification = Verification::Verified;
+        v.wave.rupture_remaining_seconds = Some(120.5);
+        v.pause.paused = Some(false);
+        v.clocks.simulation_seconds = 200.0;
+        v.clocks.time_dilation = 1.0;
+        v
+    }
+
+    #[test]
+    fn half_second_samples_do_not_shift_the_display_tick() {
+        let mut v = running_countdown();
+        let mut presenter = HudPresenter::default();
+        let intervals = [267, 264, 252, 250, 264, 267, 251, 265];
+        let mut next_sample = 0;
+        let mut previous = String::new();
+        let mut ticks = Vec::new();
+        for elapsed in (0..=8_000).step_by(50) {
+            if elapsed >= next_sample {
+                let actual_elapsed = next_sample as f64 / 1000.0;
+                v.window.completed_ms = 1000 + next_sample;
+                v.clocks.simulation_seconds = 200.0 + actual_elapsed;
+                v.wave.rupture_remaining_seconds =
+                    Some(120.5 - (actual_elapsed * 2.0).floor() / 2.0);
+                next_sample += intervals[((next_sample / 250) as usize) % intervals.len()];
+            }
+            let frame = presenter.update(Some(&v), 1000 + elapsed, 5000);
+            if frame.countdown != previous {
+                ticks.push(elapsed);
+                previous = frame.countdown;
+            }
+        }
+        assert_eq!(&ticks[..3], &[0, 550, 1550]);
+        assert!(ticks[1..].windows(2).all(|time| time[1] - time[0] == 1000), "{ticks:?}");
+    }
+
+    #[test]
+    fn countdown_freezes_on_paused_unknown_or_late_samples_and_resumes_from_game_time() {
+        let mut v = running_countdown();
+        let mut presenter = HudPresenter::default();
+        assert_eq!(presenter.update(Some(&v), 1000, 5000).countdown, "02:00");
+        assert_eq!(presenter.update(Some(&v), 1800, 5000).countdown, "02:00");
+        v.window.completed_ms = 2000;
+        v.clocks.simulation_seconds = 200.1;
+        v.pause.paused = Some(true);
+        assert_eq!(presenter.update(Some(&v), 3900, 5000).countdown, "02:00");
+        v.window.completed_ms = 4000;
+        v.pause.paused = None;
+        assert_eq!(presenter.update(Some(&v), 5900, 5000).countdown, "02:00");
+        v.window.completed_ms = 6000;
+        v.pause.paused = Some(false);
+        assert_eq!(presenter.update(Some(&v), 6000, 5000).countdown, "02:00");
+        v.window.completed_ms = 6300;
+        v.clocks.simulation_seconds = 200.4;
+        assert_eq!(presenter.update(Some(&v), 6550, 5000).countdown, "01:59");
+        assert_eq!(presenter.update(Some(&v), 12_000, 5000).countdown, "--:--");
+    }
+
+    #[test]
+    fn running_countdown_accepts_stage_changes_and_verified_corrections() {
+        let mut v = running_countdown();
+        let mut presenter = HudPresenter::default();
+        assert_eq!(presenter.update(Some(&v), 1000, 5000).countdown, "02:00");
+        v.window.completed_ms = 1260;
+        v.clocks.simulation_seconds = 200.26;
+        v.wave.rupture_remaining_seconds = Some(115.0);
+        assert_eq!(presenter.update(Some(&v), 1260, 5000).countdown, "01:55");
+        v.window.completed_ms = 1500;
+        v.clocks.simulation_seconds = 200.5;
+        v.wave.phase = Phase::Fadeout;
+        v.wave.fadeout_duration_seconds = Some(80.0);
+        v.wave.next_phase_remaining_seconds = Some(73.05);
+        v.wave.stage_verification = Verification::ProgressEstimate;
+        let frame = presenter.update(Some(&v), 1750, 5000);
+        assert_eq!((frame.stage, frame.countdown.as_str()), ("INCINERATING", "00:00"));
+        v.window.completed_ms = 1760;
+        v.clocks.simulation_seconds = 200.76;
+        v.wave.next_phase_remaining_seconds = Some(72.8);
+        let frame = presenter.update(Some(&v), 1760, 5000);
+        assert_eq!((frame.stage, frame.countdown.as_str()), ("COOLING", "01:12"));
+    }
+
     #[test]
     fn stopped_waves_hide_only_with_current_evidence() {
         let mut v = source();
