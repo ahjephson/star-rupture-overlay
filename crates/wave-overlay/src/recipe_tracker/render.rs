@@ -148,8 +148,11 @@ fn image_rect(
         }
     }
 }
+const WRAP_TEXT: u32 = DT_WORDBREAK | DT_NOPREFIX;
+
 enum TextLayout {
     Centered,
+    PinTitle,
     Counter {
         line_advance: i32,
     },
@@ -163,12 +166,31 @@ struct Text {
     layout: TextLayout,
 }
 impl Text {
+    fn pin_title(name: &str, width: i32) -> Self {
+        let scale = f64::from(width) / layout::WIDTH;
+        let header_top = layout::controls(width) as i32;
+        Self {
+            value: name.into(),
+            rect: RECT {
+                left: 6,
+                top: header_top + (80.0 * scale) as i32,
+                right: width - 6,
+                bottom: header_top + (124.0 * scale) as i32,
+            },
+            size: (13.0 * scale).round().max(8.0) as i32,
+            colour: [245, 244, 240],
+            outline: true,
+            layout: TextLayout::PinTitle,
+        }
+    }
+
     fn draw(&self, dc: HDC) {
         // SAFETY: The drawing DC is live on this UI thread; local text/geometry buffers match their
         // lengths. Owned GDI objects are restored/deselected before deletion; stock/system objects
         // remain borrowed.
         unsafe {
             let name = wide("Nippo");
+            let value = wide(&self.value);
             let mut size = self.size;
             let mut selected = std::ptr::null_mut();
             let mut font = std::ptr::null_mut();
@@ -193,36 +215,39 @@ impl Text {
                     return;
                 }
                 selected = SelectObject(dc, font);
-                let mut longest = 0;
-                for line in self.value.lines() {
-                    let line = wide(line);
-                    let mut extent = SIZE::default();
-                    GetTextExtentPoint32W(dc, line.as_ptr(), line.len() as i32 - 1, &mut extent);
-                    longest = longest.max(extent.cx);
-                }
+                let width = self.rect.right - self.rect.left;
+                let height = self.rect.bottom - self.rect.top;
                 let mut measured = RECT {
                     left: 0,
                     top: 0,
-                    right: self.rect.right - self.rect.left,
+                    right: width,
                     bottom: 0,
                 };
-                let value = wide(&self.value);
-                let fits_height = match self.layout {
-                    TextLayout::Centered => {
-                        DrawTextW(
+                if matches!(self.layout, TextLayout::PinTitle | TextLayout::Centered) {
+                    DrawTextW(
+                        dc,
+                        value.as_ptr(),
+                        value.len() as i32 - 1,
+                        &mut measured,
+                        DT_CALCRECT | WRAP_TEXT,
+                    );
+                }
+                let fits_width = if matches!(self.layout, TextLayout::PinTitle) {
+                    measured.right <= width
+                } else {
+                    self.value.lines().all(|line| {
+                        let line = wide(line);
+                        let mut extent = SIZE::default();
+                        GetTextExtentPoint32W(
                             dc,
-                            value.as_ptr(),
-                            value.len() as i32 - 1,
-                            &mut measured,
-                            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+                            line.as_ptr(),
+                            line.len() as i32 - 1,
+                            &mut extent,
                         );
-                        measured.bottom <= self.rect.bottom - self.rect.top
-                    }
-                    TextLayout::Counter {
-                        ..
-                    } => true,
+                        extent.cx <= width - 4
+                    })
                 };
-                if longest <= self.rect.right - self.rect.left - 4 && fits_height || size == 8 {
+                if (fits_width && measured.bottom <= height) || size == 8 {
                     break;
                 }
                 SelectObject(dc, selected);
@@ -258,6 +283,7 @@ impl Text {
                 DrawTextW(dc, value.as_ptr(), value.len() as i32 - 1, &mut r, flags);
             };
             match self.layout {
+                TextLayout::PinTitle => draw_line(&self.value, self.rect, DT_CENTER | WRAP_TEXT),
                 TextLayout::Centered => {
                     let flags = DT_CENTER
                         | DT_NOPREFIX
@@ -332,19 +358,7 @@ fn draw_panel(
             );
             image_rect(&mut pixels, [w, h], &assets.header_frame, frame_rect, None);
             lock(&mut pixels, [w, h], assets, width / 2, hy + header / 2, scale);
-            texts.push(Text {
-                value: recipe.name.replacen(' ', "\n", 1),
-                rect: RECT {
-                    left: 8,
-                    top: layout::controls(width) as i32 + (80.0 * scale) as i32,
-                    right: width - 8,
-                    bottom: layout::controls(width) as i32 + (120.0 * scale) as i32,
-                },
-                size: (14.0 * scale) as i32,
-                colour: [240, 240, 235],
-                outline: false,
-                layout: TextLayout::Centered,
-            });
+            texts.push(Text::pin_title(&recipe.name, width));
             for (index, item) in snapshot.ingredients.iter().enumerate() {
                 let [x, y, tile] = layout::tile(width, height, count, index);
                 let complete = fresh && item.remaining == 0;
@@ -589,15 +603,7 @@ pub(super) fn render_card(
         outline: true,
         layout: TextLayout::Centered,
     };
-    let mut texts = vec![text(
-        card.name.clone(),
-        4,
-        hy + (80.0 * scale) as i32,
-        width - 4,
-        hy + (124.0 * scale) as i32,
-        (13.0 * scale) as i32,
-        [245, 244, 240],
-    )];
+    let mut texts = vec![Text::pin_title(&card.name, width)];
     if card.locked == Some(true) {
         lock(&mut pixels, dimensions, assets, width / 2, hy + header / 2, scale);
     }
@@ -1349,6 +1355,31 @@ pub(super) fn self_test_at(directory: &Path, asset_directory: &Path) -> Result<(
         header[26..28].copy_from_slice(&1u16.to_le_bytes());
         header[28..30].copy_from_slice(&32u16.to_le_bytes());
         header.extend(pixels);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pin_titles_only_wrap_when_they_need_the_extra_line() {
+        let _gdi = crate::fonts::GDI_TEST_LOCK.lock().unwrap();
+        let _fonts = crate::fonts::Fonts::load().unwrap();
+        for (name, expected) in [("Steel Bar", 1), ("Reinforced Housing", 2)] {
+            let surface = Surface::new(96, 200).unwrap();
+            let title = Text::pin_title(name, surface.width);
+            title.draw(surface.dc);
+            let pixels = surface.pixels();
+            let mut previous = false;
+            let mut lines = 0;
+            for row in pixels.chunks_exact(96 * 4) {
+                let has_text = row.chunks_exact(4).any(|p| p[2] > 180);
+                lines += usize::from(has_text && !previous);
+                previous = has_text;
+            }
+            assert_eq!(lines, expected, "{name}");
+        }
+    }
+}
         std::fs::write(directory.join(format!("{name}.bmp")), header)?;
     }
     Ok(())
