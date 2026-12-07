@@ -181,7 +181,9 @@ fn is_hud_peer(window: HWND, owner: u32) -> bool {
         let mut class = [0u16; 48];
         let length = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
         length > 0
-            && class[..length as usize].iter().copied().eq("StarRuptureRecipeClose".encode_utf16())
+            && ["StarRuptureRecipeClose", crate::recipe_tracker::ITEM_LINK_CLASS]
+                .iter()
+                .any(|name| class[..length as usize].iter().copied().eq(name.encode_utf16()))
     }
 }
 

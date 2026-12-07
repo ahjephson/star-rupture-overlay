@@ -19,8 +19,12 @@ pub(super) fn frame(index: usize, count: usize) -> Frame {
     }
 }
 pub(super) const WIDTH: f64 = 96.0;
+pub(super) fn header_icon(width: i32) -> [i32; 3] {
+    let size = (62.0 * f64::from(width) / WIDTH) as i32;
+    [(width - size) / 2, controls(width) as i32, size]
+}
 pub(super) fn header_icon_size(width: i32) -> usize {
-    ((62.0 * width as f64 / WIDTH) as i32 - 4) as usize
+    (header_icon(width)[2] - 4) as usize
 }
 pub(super) fn lock_icon_size(width: i32) -> usize {
     (32.0 * width as f64 / WIDTH).round().max(12.0) as usize

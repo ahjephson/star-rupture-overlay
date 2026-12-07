@@ -7,7 +7,7 @@ mod rail_tip;
 mod view;
 mod window;
 use anyhow::{Context, Result, ensure};
-pub(crate) use panel::{HOTKEY, Panel};
+pub(crate) use panel::{HOTKEY, Panel, Visibility};
 use starrupture_assets::codex::{NativeContext, Prepared, Store};
 use starrupture_observation_model::shutdown::StopSignal;
 use std::{

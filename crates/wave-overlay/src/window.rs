@@ -285,6 +285,7 @@ unsafe fn tick(window: HWND) {
             modal: a.codex.backdrop(),
             codex_window: a.codex.window_handle(),
             codex: a.codex.pin_context(),
+            link_items: a.dialog_context.preferences.get().codex_enabled,
             minimap_size: a.dialog_context.preferences.get().minimap.size,
         },
     );
@@ -826,6 +827,17 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
             // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
             unsafe { tick(window) };
+            0
+        }
+        crate::recipe_tracker::ITEM_CLICK => {
+            // SAFETY: This message belongs to the live overlay and is dispatched on its UI thread.
+            if let Some(a) = unsafe { app(window) }
+                && !a.hidden
+                && a.dialog_context.preferences.get().codex_enabled
+                && let Some(item) = a.recipe.take_clicked_item()
+            {
+                a.codex.request_item(item);
+            }
             0
         }
         crate::recipe_tracker::MOUSE_CLICK => {
@@ -1478,7 +1490,11 @@ unsafe fn compass_tick(window: HWND) {
             window,
             (a.game, pid),
             shortcut,
-            pid != 0 && !a.hidden && !a.pause_position,
+            crate::codex::Visibility {
+                visible: pid != 0 && !a.hidden,
+                paused: a.pause_position,
+                codex_enabled: settings.codex_enabled,
+            },
             (a.recipe.tracker(), a.recipe.game_cursor()),
             settings.rail_tooltip,
         );

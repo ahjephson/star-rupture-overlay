@@ -14,6 +14,8 @@ use windows_sys::Win32::{
 };
 
 pub const MOUSE_CLICK: u32 = mouse::MESSAGE;
+pub const ITEM_CLICK: u32 = item_links::MESSAGE;
+pub(crate) use item_links::CLASS as ITEM_LINK_CLASS;
 const HOTKEY: i32 = 0x5243;
 struct Image {
     width: usize,
@@ -327,6 +329,7 @@ pub(crate) struct Presentation {
     pub modal: HWND,
     pub codex_window: HWND,
     pub codex: Option<CardContext>,
+    pub link_items: bool,
     pub minimap_size: MinimapSize,
 }
 pub struct Panel {
@@ -335,6 +338,7 @@ pub struct Panel {
     mouse: mouse::Input,
     cursor: Rc<RefCell<cursor::GameCursor>>,
     item_hover: RefCell<items::Hover>,
+    item_links: Option<item_links::Layer>,
     hotkey_owner: HWND,
     assets: Option<Assets>,
     pub control: Arc<Control>,
@@ -372,6 +376,7 @@ impl Panel {
             mouse: mouse::Input::default(),
             cursor: Rc::new(RefCell::new(cursor::GameCursor::default())),
             item_hover: RefCell::new(items::Hover::default()),
+            item_links: None,
             hotkey_owner: std::ptr::null_mut(),
             assets,
             control: Arc::new(Control::default()),
@@ -561,8 +566,15 @@ impl Panel {
             self.control.mouse_at(point);
         }
     }
+    pub fn take_clicked_item(&self) -> Option<String> {
+        self.item_links.as_ref()?.take_item()
+    }
+
     pub fn hide(&self) {
         self.item_hover.borrow_mut().hide();
+        if let Some(layer) = &self.item_links {
+            layer.disable();
+        }
         for window in self.windows {
             if !window.is_null() {
                 // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison
@@ -597,6 +609,9 @@ impl Panel {
             button.follow(game);
         }
         self.item_hover.borrow_mut().follow(game, codex_window);
+        if let Some(layer) = &self.item_links {
+            layer.follow();
+        }
     }
     pub fn tick(
         &mut self,
@@ -612,6 +627,7 @@ impl Panel {
             modal,
             codex_window,
             codex,
+            link_items,
             minimap_size,
         } = presentation;
         self.cursor.borrow_mut().observe(game, process);
@@ -764,6 +780,7 @@ impl Panel {
             && (pointer_root == game
                 || pointer_root == modal
                 || self.windows.contains(&pointer_root)
+                || self.item_links.as_ref().is_some_and(|layer| layer.owns(pointer_root))
                 || self.item_hover.borrow().owns(pointer_root));
         let point = [pointer.x, pointer.y];
         let target = if pointer_valid {
@@ -864,6 +881,74 @@ impl Panel {
                 button.hide();
             }
         }
+        if interactive
+            && link_items
+            && let Some((prepared, _)) = &codex
+        {
+            let assets = &self.assets.as_ref().unwrap().catalogue;
+            let known = &prepared.catalogue.items;
+            let mut links = Vec::new();
+            for (index, placement) in placements.iter().enumerate() {
+                let mut add = |item: &str, x: i32, y: i32, size: i32| {
+                    if known.contains_key(item) {
+                        links.push(item_links::Link {
+                            item: item.into(),
+                            bounds: [
+                                placement.x + x,
+                                placement.y + y,
+                                placement.x + x + size,
+                                placement.y + y + size,
+                            ],
+                        });
+                    }
+                };
+                if let Some(view) = views.get(index) {
+                    let snapshot = view.snapshot.as_ref().unwrap();
+                    if let Some(recipe) = assets.recipes.get(&snapshot.recipe_id) {
+                        let [x, y, size] = layout::header_icon(placement.width);
+                        add(&recipe.item_id, x, y, size);
+                    }
+                    for (ingredient, item) in snapshot.ingredients.iter().enumerate() {
+                        let [x, y, size] = layout::tile(
+                            placement.width,
+                            placement.height,
+                            snapshot.ingredients.len(),
+                            ingredient,
+                        );
+                        add(&item.item_id, x, y, size);
+                    }
+                } else {
+                    let card = &cards[index - views.len()];
+                    if let Some(recipe) = prepared.catalogue.recipes.get(&card.key) {
+                        let [x, y, size] = layout::header_icon(placement.width);
+                        add(&recipe.output.item, x, y, size);
+                    }
+                    for (ingredient, material) in card.materials.iter().enumerate() {
+                        let [x, y, size] = layout::tile(
+                            placement.width,
+                            placement.height,
+                            card.materials.len(),
+                            ingredient,
+                        );
+                        add(&material.amount.item, x, y, size);
+                    }
+                }
+            }
+            let updated = (|| -> Result<()> {
+                if self.item_links.is_none() && !links.is_empty() {
+                    self.item_links = Some(item_links::Layer::new(owner)?);
+                }
+                if let Some(layer) = &mut self.item_links {
+                    layer.show(game, codex_window, self.windows[0], links)?;
+                }
+                Ok(())
+            })();
+            if let Err(error) = updated {
+                eprintln!("Pin item links unavailable: {error:#}");
+            }
+        } else if let Some(layer) = &self.item_links {
+            layer.disable();
+        }
         let hover = self.item_hover.get_mut();
         if hover.select(target.clone(), std::time::Instant::now())
             && let Some(target) = target
@@ -902,6 +987,7 @@ impl Panel {
 
 mod close;
 pub(crate) mod cursor;
+mod item_links;
 mod items;
 mod layout;
 mod mouse;

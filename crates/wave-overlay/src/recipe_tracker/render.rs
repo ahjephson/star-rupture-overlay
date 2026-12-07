@@ -342,9 +342,7 @@ fn draw_panel(
         && view.message.is_empty();
     if let Some(snapshot) = &view.snapshot {
         if let Some(recipe) = cat.recipes.get(&snapshot.recipe_id) {
-            let header = (62.0 * scale) as i32;
-            let hx = (width - header) / 2;
-            let hy = layout::controls(width) as i32;
+            let [hx, hy, header] = layout::header_icon(width);
             let frame_rect = [hx, hy, header, (74.0 * scale).round() as i32];
             image_rect(&mut pixels, [w, h], &assets.header_background, frame_rect, None);
             image(
@@ -573,9 +571,7 @@ pub(super) fn render_card(
     let dimensions = [width as usize, height as usize];
     let mut pixels = [29, 27, 24, 235].repeat(dimensions[0] * dimensions[1]);
     let scale = width as f64 / layout::WIDTH;
-    let header = (62.0 * scale) as i32;
-    let hx = (width - header) / 2;
-    let hy = layout::controls(width) as i32;
+    let [hx, hy, header] = layout::header_icon(width);
     let bounds = [hx, hy, header, (74.0 * scale).round() as i32];
     image_rect(&mut pixels, dimensions, &assets.header_background, bounds, None);
     if let Some(icon) = assets.card_image(&card.icon, layout::header_icon_size(width)) {
@@ -1355,6 +1351,10 @@ pub(super) fn self_test_at(directory: &Path, asset_directory: &Path) -> Result<(
         header[26..28].copy_from_slice(&1u16.to_le_bytes());
         header[28..30].copy_from_slice(&32u16.to_le_bytes());
         header.extend(pixels);
+        std::fs::write(directory.join(format!("{name}.bmp")), header)?;
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
@@ -1379,8 +1379,4 @@ mod tests {
             assert_eq!(lines, expected, "{name}");
         }
     }
-}
-        std::fs::write(directory.join(format!("{name}.bmp")), header)?;
-    }
-    Ok(())
 }

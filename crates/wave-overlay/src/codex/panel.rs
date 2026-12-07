@@ -152,13 +152,21 @@ pub(crate) struct Panel {
     rail_tip: Option<rail_tip::Window>,
     backdrop: Option<Backdrop>,
     requested: Option<Instant>,
+    requested_item: Option<String>,
     open: bool,
+    opened_from_pin: bool,
     registration: Option<CodexShortcut>,
     retry: Option<Instant>,
     attempts: u8,
     pid: u32,
     game: HWND,
     blocked: u64,
+}
+
+pub(crate) struct Visibility {
+    pub visible: bool,
+    pub paused: bool,
+    pub codex_enabled: bool,
 }
 
 impl Panel {
@@ -198,6 +206,8 @@ impl Panel {
         self.backdrop = None;
         self.banner = None;
         self.requested = None;
+        self.requested_item = None;
+        self.opened_from_pin = false;
         if self.open {
             if let Some(window) = &mut self.window {
                 window.hide(self.game, self.pid);
@@ -285,11 +295,16 @@ impl Panel {
         owner: HWND,
         session: (HWND, u32),
         shortcut: Option<CodexShortcut>,
-        visible: bool,
+        visibility: Visibility,
         inputs: (Option<Tracker>, Cursor),
         rail_settings: RailTooltipSettings,
     ) {
         let (game, pid) = session;
+        let Visibility {
+            visible,
+            paused,
+            codex_enabled,
+        } = visibility;
         let (tracker, cursor) = inputs;
         let rail_options = rail_settings.enabled.then(|| RailOptions {
             delay: Duration::from_millis(u64::from(rail_settings.aim_delay_ms)),
@@ -300,12 +315,14 @@ impl Panel {
             *worker.rail_options.lock().unwrap_or_else(|e| e.into_inner()) = rail_options;
         }
         if self.open
-            && (shortcut.is_none() || self.window.as_ref().is_some_and(Window::close_requested))
+            && (!codex_enabled
+                || (!self.opened_from_pin && shortcut.is_none())
+                || self.window.as_ref().is_some_and(Window::close_requested))
         {
             self.close();
         }
         let focused = crate::compass::focused(game);
-        let in_game = visible && focused && crate::compass::gameplay_cursor();
+        let in_game = visible && !paused && focused && crate::compass::gameplay_cursor();
         self.register(
             owner,
             if in_game && !self.open {
@@ -314,7 +331,8 @@ impl Panel {
                 None
             },
         );
-        if !visible || pid == 0 {
+        let pin_access = codex_enabled && (self.opened_from_pin || self.requested_item.is_some());
+        if !visible || pid == 0 || (paused && !pin_access) {
             self.close();
             return;
         }
@@ -333,11 +351,15 @@ impl Panel {
         self.attempts = 0;
         let entered_screen = reading.blocked != self.blocked;
         self.blocked = reading.blocked;
-        if !reading.gameplay || entered_screen || reading.at.elapsed() > Duration::from_secs(2) {
+        if (entered_screen && self.requested_item.is_none())
+            || (!reading.gameplay && !pin_access)
+            || reading.at.elapsed() > Duration::from_secs(2)
+        {
             self.close();
             return;
         }
-        if !rail_settings.enabled
+        if !reading.gameplay
+            || !rail_settings.enabled
             || self.open
             || (focused && !in_game)
             || (!rail_settings.show_diagnostics
@@ -386,13 +408,24 @@ impl Panel {
             window.update(progress.clone());
             window.pins(tracker.as_ref(), pid);
         }
-        if self.requested.is_some() && !in_game {
+        let pin_request = self.requested_item.is_some() && codex_enabled;
+        // SAFETY: Foreground is borrowed only to validate this explicit click request.
+        let codex_focused = self.open && unsafe { GetForegroundWindow() } == self.window_handle();
+        if self.requested.is_some() && !(in_game || (pin_request && (focused || codex_focused))) {
             self.close();
             return;
         }
         if let Some(requested) = self.requested.take() {
+            let item = self.requested_item.take();
             self.banner = None;
             self.register(owner, None);
+            if self.open
+                && let (Some(window), Some(item)) = (&mut self.window, &item)
+            {
+                window.open_item(item, true);
+                return;
+            }
+            self.opened_from_pin = item.is_some();
             self.backdrop = Backdrop::open(game, cursor.clone());
             if self.backdrop.is_none() {
                 return;
@@ -402,10 +435,13 @@ impl Panel {
             }
             if let Some(window) = &mut self.window {
                 window.update(progress);
+                if let Some(item) = &item {
+                    window.open_item(item, false);
+                }
                 window.pins(tracker.as_ref(), pid);
                 window.show(game);
             } else {
-                match Window::open(game, reading.catalogue, progress, cursor) {
+                match Window::open(game, reading.catalogue, progress, cursor, item) {
                     Ok(mut window) => {
                         window.pins(tracker.as_ref(), pid);
                         self.window = Some(window);
@@ -423,6 +459,11 @@ impl Panel {
             self.open = true;
             eprintln!("Codex opened in {} ms.", requested.elapsed().as_millis());
         }
+    }
+
+    pub fn request_item(&mut self, item: String) {
+        self.requested_item = Some(item);
+        self.requested = Some(Instant::now());
     }
 
     pub fn pressed(&mut self, game: HWND, hotkey: isize) {

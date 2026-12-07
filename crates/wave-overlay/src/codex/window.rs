@@ -42,9 +42,13 @@ pub(super) const FOOTER_CLICK: u32 = WM_APP + 4;
 pub(super) const PANEL: u32 = rgb(12, 11, 10);
 const TILE: u32 = rgb(39, 38, 37);
 const SEARCH_BACKGROUND: u32 = rgb(33, 31, 29);
-const DISABLED_SEARCH_BACKGROUND: u32 = rgb(24, 23, 22);
+
 const SEARCH_HINT: &str = "Search this tab";
 const SEARCH_CLEAR_WIDTH: i32 = 25;
+const SEARCH_TOP: i32 = 101;
+const LIST_TOP_WITH_SEARCH: i32 = 140;
+const ROW_PITCH: i32 = 57;
+const ROW_HEIGHT: i32 = 53;
 
 const WIDTH: i32 = 1140;
 const HEIGHT: i32 = 756;
@@ -219,8 +223,9 @@ struct State {
     clear_search: HWND,
     close_requested: bool,
     close_pressed: Option<Hit>,
+    scroll_drag: Option<ScrollDrag>,
     search_brush: Brush,
-    disabled_search_brush: Brush,
+
     cursor: Cursor,
     tab: Tab,
     query: String,
@@ -369,8 +374,16 @@ impl State {
             .min(self.rows.len().saturating_sub(count));
     }
 
+    fn list_top(&self) -> i32 {
+        if self.tab.search_enabled() {
+            LIST_TOP_WITH_SEARCH
+        } else {
+            SEARCH_TOP
+        }
+    }
+
     fn visible_rows(&self) -> usize {
-        ((HEIGHT - 177) / 57) as usize
+        ((HEIGHT - 37 - self.list_top()) / ROW_PITCH) as usize
     }
 
     fn split(&self) -> i32 {
@@ -384,6 +397,7 @@ impl Window {
         prepared: Arc<Prepared>,
         progress: Arc<Progress>,
         cursor: Cursor,
+        item: Option<String>,
     ) -> Result<Self> {
         let class = wide("StarRuptureOverlayCodex");
         // SAFETY: The current module and shared cursor are borrowed. The class callback lives for the process.
@@ -419,9 +433,10 @@ impl Window {
             clear_search: null_mut(),
             close_requested: false,
             close_pressed: None,
+            scroll_drag: None,
             cursor,
             search_brush: Brush::new(SEARCH_BACKGROUND),
-            disabled_search_brush: Brush::new(DISABLED_SEARCH_BACKGROUND),
+
             tab: Tab::Production,
             query: String::new(),
             prepared,
@@ -453,7 +468,7 @@ impl Window {
             small: Font::new(scale.pixels(14), 400),
             scale,
         });
-        state.refresh(None);
+        state.refresh(item.map(Entry::Item));
         let x = origin.x + (client_width - width) / 2;
         let y = origin.y + (client_height - height) / 2;
         // SAFETY: Class/title strings remain live. State is boxed through HWND destruction.
@@ -481,7 +496,7 @@ impl Window {
         };
         // SAFETY: The child Edit lives as long as its parent. All message arguments are local or scalar.
         unsafe {
-            let search = scale.rect(rect(22, 101, result.state.split() - 12, 129));
+            let search = scale.rect(rect(22, SEARCH_TOP, result.state.split() - 12, 129));
             let edit = CreateWindowExW(
                 WS_EX_CLIENTEDGE,
                 wide("EDIT").as_ptr(),
@@ -560,6 +575,32 @@ impl Window {
             SetFocus(edit);
         }
         Ok(result)
+    }
+
+    pub fn open_item(&mut self, item: &str, from_open_window: bool) {
+        if !self.state.prepared.catalogue.items.contains_key(item) {
+            return;
+        }
+        let state = &mut *self.state;
+        let source = state.location();
+        state.tab = Tab::Production;
+        state.query.clear();
+        state.corporation_level = None;
+        state.top = 0;
+        state.hover = None;
+        state.refresh(Some(Entry::Item(item.into())));
+        let destination = state.location();
+        if from_open_window
+            && (source.tab != destination.tab
+                || source.entry != destination.entry
+                || !source.query.is_empty())
+        {
+            state.history.follow(source, destination);
+        }
+        let (edit, button) = (state.edit, state.clear_search);
+        sync_search_controls(self.hwnd, edit, button, Some(String::new()));
+        // SAFETY: Invalidation queues repaint for this owned window.
+        unsafe { InvalidateRect(self.hwnd, null_mut(), 0) };
     }
 
     pub fn update(&mut self, progress: Arc<Progress>) {
@@ -927,6 +968,35 @@ impl Drawing {
             DeleteObject(brush);
         }
     }
+    fn completed_progress_bar(&self, bounds: RECT) {
+        self.fill(bounds, rgb(45, 94, 100));
+        let clip = self.1.rect(bounds);
+        let height = bounds.bottom - bounds.top;
+        let stripe = Brush::new(CYAN);
+        // SAFETY: Save and restore the live paint DC around the clip and brush selection.
+        unsafe {
+            let saved = SaveDC(self.0);
+            if saved == 0 || stripe.0.is_null() {
+                if saved != 0 {
+                    RestoreDC(self.0, saved);
+                }
+                return;
+            }
+            IntersectClipRect(self.0, clip.left, clip.top, clip.right, clip.bottom);
+            SelectObject(self.0, stripe.0);
+            SelectObject(self.0, GetStockObject(NULL_PEN));
+            for x in (bounds.left..bounds.right + height).step_by(10) {
+                let points = self.1.points([
+                    point(x, bounds.top),
+                    point(x + 5, bounds.top),
+                    point(x + 5 - height, bounds.bottom),
+                    point(x - height, bounds.bottom),
+                ]);
+                Polygon(self.0, points.as_ptr(), points.len() as i32);
+            }
+            RestoreDC(self.0, saved);
+        }
+    }
     pub(super) fn polygon<const N: usize>(&self, points: &[POINT; N], colour: u32, edge: u32) {
         let points = self.1.points(*points);
         // SAFETY: Points are bounded stack/slice data. GDI objects are restored before release.
@@ -1196,12 +1266,13 @@ impl State {
     }
 
     fn scrollbars(&self) -> [Option<Scrollbar>; 2] {
-        let height = self.visible_rows() as i32 * 57 - 4;
+        let top = self.list_top();
+        let height = self.visible_rows() as i32 * ROW_PITCH - (ROW_PITCH - ROW_HEIGHT);
         [
             Scrollbar::new(
                 self.split() - 9,
-                140,
-                140 + height,
+                top,
+                top + height,
                 self.top as i32,
                 self.rows.len().saturating_sub(self.visible_rows()) as i32,
                 self.visible_rows() as i32,
@@ -1215,6 +1286,23 @@ impl State {
                 self.detail_bottom() - self.scroll_top(),
             ),
         ]
+    }
+
+    fn set_scroll_offset(&mut self, pane: usize, offset: i32) {
+        if pane == 0 {
+            self.top = offset as usize;
+        } else {
+            self.scroll = offset;
+        }
+    }
+
+    fn drag_scrollbar(&mut self, drag: ScrollDrag, y: i32) {
+        let thumb_top = y - drag.grab;
+        if let Some(bar) = &self.scrollbars()[drag.pane]
+            && thumb_top != bar.thumb.top
+        {
+            self.set_scroll_offset(drag.pane, bar.offset(thumb_top));
+        }
     }
 
     fn measure_details(&mut self) {
@@ -1328,9 +1416,17 @@ impl State {
         if self.pin_button.is_some() && within(self.pin_bounds()) {
             return self.pin_key.as_deref().filter(|key| self.pin_enabled(key)).map(|_| Hit::Pin);
         }
-        if within(rect(22, 140, self.split() - 12, 140 + self.visible_rows() as i32 * 57)) {
-            let row = self.top + ((y - 140) / 57) as usize;
-            return (row < self.rows.len() && (y - 140) % 57 < 53).then_some(Hit::Row(row));
+        let list_top = self.list_top();
+        if within(rect(
+            22,
+            list_top,
+            self.split() - 12,
+            list_top + self.visible_rows() as i32 * ROW_PITCH,
+        )) {
+            let offset = y - list_top;
+            let row = self.top + (offset / ROW_PITCH) as usize;
+            return (row < self.rows.len() && offset % ROW_PITCH < ROW_HEIGHT)
+                .then_some(Hit::Row(row));
         }
         let left = self.split() + 20;
         if !(left..WIDTH - 22).contains(&x) {
@@ -1436,6 +1532,12 @@ struct DetailSize {
     title: i32,
 }
 
+#[derive(Clone, Copy)]
+struct ScrollDrag {
+    pane: usize,
+    grab: i32,
+}
+
 struct Scrollbar {
     bounds: RECT,
     thumb: RECT,
@@ -1457,13 +1559,16 @@ impl Scrollbar {
         })
     }
 
-    fn offset(&self, y: i32) -> i32 {
-        let height = self.thumb.bottom - self.thumb.top;
-        let travel = self.bounds.bottom - self.bounds.top - height;
+    fn offset(&self, thumb_top: i32) -> i32 {
+        let travel = self.bounds.bottom - self.bounds.top - self.thumb_height();
         if travel == 0 {
             return 0;
         }
-        ((y - self.bounds.top - height / 2) * self.max / travel).clamp(0, self.max)
+        (thumb_top - self.bounds.top).clamp(0, travel) * self.max / travel
+    }
+
+    fn thumb_height(&self) -> i32 {
+        self.thumb.bottom - self.thumb.top
     }
 }
 
@@ -1735,9 +1840,10 @@ fn paint(dc: HDC, s: &mut State) {
     }
     d.fill(rect(split, 100, split + 1, h - 38), rgb(94, 91, 88));
     let visible = s.visible_rows();
+    let list_top = s.list_top();
     let inner = DT_END_ELLIPSIS | DT_SINGLELINE;
     for (i, row) in s.rows.iter().enumerate().skip(s.top).take(visible) {
-        let y = 140 + (i - s.top) as i32 * 57;
+        let y = list_top + (i - s.top) as i32 * ROW_PITCH;
         let selected = s.selected == i;
         let fill = if selected {
             rgb(31, 61, 66)
@@ -1746,9 +1852,9 @@ fn paint(dc: HDC, s: &mut State) {
         } else {
             rgb(28, 27, 26)
         };
-        d.fill(rect(22, y, split - 12, y + 53), fill);
+        d.fill(rect(22, y, split - 12, y + ROW_HEIGHT), fill);
         if selected {
-            d.fill(rect(22, y, 24, y + 53), CYAN);
+            d.fill(rect(22, y, 24, y + ROW_HEIGHT), CYAN);
         }
         d.icon(
             &mut s.images,
@@ -1837,10 +1943,28 @@ fn paint(dc: HDC, s: &mut State) {
             inner,
         );
         if s.producer.is_none() {
-            d.label(&s.small, &row.summary, rect(x + 86, 153, w - 21, 173), DIM, inner);
-            if let Entry::Corporation(id) = &row.key
-                && let Some((current, target)) =
-                    super::view::corporation_progress(&s.prepared.catalogue, &s.progress, id)
+            let corporation = match &row.key {
+                Entry::Corporation(id) => Some(id.as_str()),
+                _ => None,
+            };
+            let maxed = corporation
+                .is_some_and(|id| view::corporation_maxed(&s.prepared.catalogue, &s.progress, id));
+            d.label(
+                &s.small,
+                &row.summary,
+                rect(x + 86, 153, w - 21, 173),
+                if maxed {
+                    CYAN
+                } else {
+                    DIM
+                },
+                inner,
+            );
+            let bar = rect(x + 86, 176, w - 23, 182);
+            if maxed {
+                d.completed_progress_bar(bar);
+            } else if let Some((current, target)) = corporation
+                .and_then(|id| view::corporation_progress(&s.prepared.catalogue, &s.progress, id))
             {
                 let label = format!(
                     "{} / {} reputation",
@@ -1854,13 +1978,11 @@ fn paint(dc: HDC, s: &mut State) {
                     CYAN,
                     DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
                 );
-                let left = x + 86;
-                let right = w - 23;
-                d.fill(rect(left, 176, right, 182), rgb(53, 59, 63));
-                let width =
-                    i64::from(right - left) * i64::from(current.min(target)) / i64::from(target);
+                d.fill(bar, rgb(53, 59, 63));
+                let width = i64::from(bar.right - bar.left) * i64::from(current.min(target))
+                    / i64::from(target);
                 if width > 0 {
-                    d.fill(rect(left, 176, left + width as i32, 182), CYAN);
+                    d.fill(rect(bar.left, bar.top, bar.left + width as i32, bar.bottom), CYAN);
                 }
             }
         }
@@ -1947,7 +2069,10 @@ fn paint(dc: HDC, s: &mut State) {
         s.details = details;
         d.label(&s.small, &s.pin_notice, rect(x, h - 31, w - 188, h - 8), ORANGE, inner);
     }
-    for scrollbar in s.scrollbars().into_iter().flatten() {
+    for (pane, scrollbar) in s.scrollbars().into_iter().enumerate() {
+        let Some(scrollbar) = scrollbar else {
+            continue;
+        };
         d.fill(
             rect(
                 scrollbar.thumb.left + 1,
@@ -1957,7 +2082,15 @@ fn paint(dc: HDC, s: &mut State) {
             ),
             HOVER,
         );
-        d.fill(scrollbar.thumb, INK);
+        let active = s.scroll_drag.is_some_and(|drag| drag.pane == pane);
+        d.fill(
+            scrollbar.thumb,
+            if active {
+                CYAN
+            } else {
+                INK
+            },
+        );
     }
     let x = close_hint_bounds().left + 3;
     let y = h + 7;
@@ -2064,11 +2197,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
             unsafe { SetCursor(s.cursor.borrow().handle()) };
             return 1;
         }
-        WM_CTLCOLORSTATIC if l as HWND == s.edit && !s.tab.search_enabled() => {
-            // SAFETY: The Edit control supplies a live drawing context.
-            unsafe { SetBkColor(w as HDC, DISABLED_SEARCH_BACKGROUND) };
-            return s.disabled_search_brush.0 as isize;
-        }
+
         WM_CTLCOLOREDIT if l as HWND == s.edit => {
             // SAFETY: The Edit control supplies a live drawing context.
             unsafe {
@@ -2185,17 +2314,32 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
                         && (bar.bounds.top..bar.bounds.bottom).contains(&y)
                 })
             {
-                if index == 0 {
-                    s.top = scrollbar.offset(y) as usize;
-                } else {
-                    s.scroll = scrollbar.offset(y);
-                }
                 s.hover = None;
+                if (scrollbar.thumb.top..scrollbar.thumb.bottom).contains(&y) {
+                    s.scroll_drag = Some(ScrollDrag {
+                        pane: index,
+                        grab: y - scrollbar.thumb.top,
+                    });
+                    // SAFETY: This UI thread owns the live HWND. No State borrow is used after
+                    // capture, which can notify the previous capture owner synchronously.
+                    unsafe {
+                        InvalidateRect(hwnd, null_mut(), 0);
+                        SetCapture(hwnd);
+                    }
+                    return 0;
+                }
+                s.set_scroll_offset(index, scrollbar.offset(y - scrollbar.thumb_height() / 2));
             } else if let Some(hit) = s.hit(x, y) {
                 sync_search = s.activate(hit);
             }
         }
         WM_MOUSEMOVE => {
+            if let Some(drag) = s.scroll_drag {
+                s.drag_scrollbar(drag, s.scale.logical((l >> 16) as i16 as i32));
+                // SAFETY: Invalidation queues paint on the live Codex window.
+                unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+                return 0;
+            }
             if !s.tracking_mouse {
                 let mut event = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -2250,6 +2394,33 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
             }
             return 0;
         }
+        WM_LBUTTONUP if s.scroll_drag.is_some() => {
+            if let Some(drag) = s.scroll_drag.take() {
+                s.drag_scrollbar(drag, s.scale.logical((l >> 16) as i16 as i32));
+            }
+            // SAFETY: The State borrow has ended before ReleaseCapture can send
+            // WM_CAPTURECHANGED back into this procedure.
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+            }
+            return 0;
+        }
+        WM_CANCELMODE if s.scroll_drag.take().is_some() => {
+            // SAFETY: The State borrow has ended before capture is released.
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+            }
+            return 0;
+        }
+        WM_CAPTURECHANGED => {
+            s.scroll_drag = None;
+        }
         WM_LBUTTONUP => {
             let x = s.scale.logical(l as i16 as i32);
             let y = s.scale.logical((l >> 16) as i16 as i32);
@@ -2273,42 +2444,52 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
         unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
     }
     if sync_search {
-        let edit = s.edit;
-        let button = s.clear_search;
-        let enabled = s.tab.search_enabled();
-        let clear_visible = enabled && !s.query.is_empty();
-        let query = wide(if enabled {
-            &s.query
-        } else {
-            ""
-        });
-        let hint = wide(if enabled {
-            SEARCH_HINT
-        } else {
-            ""
-        });
-        // SAFETY: The State borrow has ended. The owned windows receive only scalars and
-        // live UTF-16 buffers. Synchronous edit notifications see the selected tab.
-        unsafe {
-            let was_enabled = IsWindowEnabled(edit) != 0;
-            if !enabled && GetFocus() == edit {
-                SetFocus(hwnd);
-            }
-            EnableWindow(edit, i32::from(enabled));
-            SendMessageW(edit, EM_SETCUEBANNER, 1, hint.as_ptr() as isize);
-            SetWindowTextW(edit, query.as_ptr());
-            show_search_clear(button, clear_visible);
-            if enabled && !was_enabled && GetFocus() == hwnd {
-                SetFocus(edit);
-            }
-        }
+        let (edit, button) = (s.edit, s.clear_search);
+        let query = s.tab.search_enabled().then(|| s.query.clone());
+        sync_search_controls(hwnd, edit, button, query);
     }
     result
+}
+
+fn sync_search_controls(hwnd: HWND, edit: HWND, button: HWND, query: Option<String>) {
+    // SAFETY: No State borrow survives dispatch. The owned windows receive only scalars and
+    // live UTF-16 buffers. Synchronous edit notifications see the selected tab.
+    unsafe {
+        if let Some(query) = query {
+            let was_enabled = IsWindowEnabled(edit) != 0;
+            EnableWindow(edit, 1);
+            SetWindowTextW(edit, wide(&query).as_ptr());
+            ShowWindow(edit, SW_SHOWNA);
+            show_search_clear(button, !query.is_empty());
+            if !was_enabled && GetFocus() == hwnd {
+                SetFocus(edit);
+            }
+        } else {
+            let focus = GetFocus();
+            if focus == edit || focus == button {
+                SetFocus(hwnd);
+            }
+            show_search_clear(button, false);
+            ShowWindow(edit, SW_HIDE);
+            EnableWindow(edit, 0);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrollbar_drag_maps_thumb_position_to_scroll_range() {
+        for (offset, max, visible) in [(5, 10, 10), (240, 480, 480)] {
+            let bar = Scrollbar::new(20, 100, 300, offset, max, visible).unwrap();
+            assert_eq!(bar.offset(bar.thumb.top), offset);
+            assert_eq!(bar.offset(50), 0);
+            assert_eq!(bar.offset(200), max);
+            assert_eq!(bar.offset(350), max);
+        }
+    }
 
     #[test]
     fn history_retraces_link_endpoints_and_discards_forward_after_a_new_link() {
@@ -2354,7 +2535,17 @@ mod tests {
             let scale = Scale::for_client(width, height).unwrap();
             assert_eq!((scale.pixels(WIDTH), scale.pixels(HEIGHT)), (pane_width, pane_height));
             assert!((height - pane_height) / 2 + scale.pixels(WINDOW_HEIGHT) <= height);
-            for boundary in [22, 55, 65, 89, 140, 201, WIDTH * 42 / 100, HEIGHT - 34] {
+            for boundary in [
+                22,
+                55,
+                65,
+                89,
+                SEARCH_TOP,
+                LIST_TOP_WITH_SEARCH,
+                201,
+                WIDTH * 42 / 100,
+                HEIGHT - 34,
+            ] {
                 let pixel = scale.pixels(boundary);
                 assert!(scale.logical(pixel - 1) < boundary);
                 assert!(scale.logical(pixel) >= boundary);

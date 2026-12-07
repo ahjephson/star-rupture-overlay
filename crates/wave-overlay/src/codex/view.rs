@@ -138,6 +138,14 @@ pub(super) fn corporation_progress(c: &Catalogue, p: &Progress, id: &str) -> Opt
     (next.reputation > 0).then_some((*reputation, next.reputation))
 }
 
+pub(super) fn corporation_maxed(c: &Catalogue, p: &Progress, id: &str) -> bool {
+    c.corporations.get(id).is_some_and(|corporation| {
+        p.corporations.get(&corporation.native_name).is_some_and(|current| {
+            corporation.levels.iter().map(|level| level.level).max() == Some(*current)
+        })
+    })
+}
+
 fn item_row(c: &Catalogue, id: &str) -> Option<Row> {
     let item = c.items.get(id)?;
     Some(Row::new(
@@ -345,7 +353,11 @@ pub(super) fn rows(c: &Catalogue, p: &Progress, tab: Tab, query: &str) -> Vec<Ro
                 result.push(Row::new(
                     Entry::Corporation(id.clone()),
                     &corporation.name,
-                    format!("Level {level}"),
+                    if corporation_maxed(c, p, id) {
+                        "Level max".into()
+                    } else {
+                        format!("Level {level}")
+                    },
                     corporation.icon.as_deref(),
                     false,
                 ));
@@ -1054,7 +1066,10 @@ mod tests {
             assert_eq!(levels[index].heading, expected);
         }
 
+        assert!(!corporation_maxed(&catalogue, &progress, id));
         progress.corporations.insert(native_name.into(), 6);
+        assert!(corporation_maxed(&catalogue, &progress, id));
+        assert_eq!(rows(&catalogue, &progress, Tab::Corporations, "")[0].summary, "Level max");
         assert!(
             corporation_level_index(&details(&catalogue, &progress, &row, None), None).is_none()
         );
@@ -1109,6 +1124,7 @@ mod tests {
         assert!(super::super::pins::delivery_complete(&catalogue, &progress, &pin));
 
         progress.corporations.clear();
+        assert!(!corporation_maxed(&catalogue, &progress, id));
         assert!(details(&catalogue, &progress, &row, None).is_empty());
     }
 
