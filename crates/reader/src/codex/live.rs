@@ -234,7 +234,12 @@ pub fn observe(
     context: &NativeContext,
     upgrade_recipes: &BTreeSet<String>,
     rail_options: impl Fn() -> Option<super::RailOptions>,
-    mut publish: impl FnMut(bool, Option<Progress>, Option<super::RailObservation>),
+    mut publish: impl FnMut(
+        bool,
+        Option<Progress>,
+        Option<super::RailObservation>,
+        Option<CorporationProgress>,
+    ),
 ) -> Result<()> {
     let budget = crate::platform::ReadBudget::new(stop.clone());
     let process = crate::platform::find_game(budget.clone())?;
@@ -332,6 +337,7 @@ pub fn observe(
 
         let mut hints = BTreeMap::new();
         let mut next_progress = Instant::now();
+        let mut next_dialog_progress = next_progress;
         let mut next_rail_bind = Instant::now();
         let mut rail = None;
         while !stop.is_requested() {
@@ -344,8 +350,8 @@ pub fn observe(
             for link in [&world, &state, &technology, &recipe_owner] {
                 link.check(&ctx).await?;
             }
-            let gameplay = ctx.read::<u8>(pause_address).await? & pause_mask == 0
-                && ui.gameplay(&ctx, &base).await.unwrap_or(false);
+            let paused = ctx.read::<u8>(pause_address).await? & pause_mask != 0;
+            let gameplay = !paused && ui.gameplay(&ctx, &base).await.unwrap_or(false);
             let options = rail_options();
             if gameplay
                 && options.is_some()
@@ -386,11 +392,27 @@ pub fn observe(
             };
             budget.renew(750);
             if !gameplay {
-                publish(false, None, None);
+                let corporation_progress = if !paused && Instant::now() >= next_dialog_progress {
+                    // The world can still accrue reputation behind a gameplay dialog.
+                    // Reuse the bound corporation rows without reading the full Codex.
+                    next_dialog_progress = Instant::now() + Duration::from_secs(1);
+                    let sample = corporations.read(&ctx).await.ok();
+                    world.check(&ctx).await?;
+                    state.check(&ctx).await?;
+                    ensure!(
+                        ctx.read::<u64>(base.controller.address + 32).await? == level,
+                        "Codex world changed"
+                    );
+                    let still_running = ctx.read::<u8>(pause_address).await? & pause_mask == 0;
+                    sample.filter(|_| still_running && !stop.is_requested())
+                } else {
+                    None
+                };
+                publish(false, None, None, corporation_progress);
                 next_progress = Instant::now();
             } else if Instant::now() >= next_progress {
                 if rail_source.is_some() {
-                    publish(true, None, rail_source.clone());
+                    publish(true, None, rail_source.clone(), None);
                 }
                 let owned_equipment = if let Some((proof, entries)) = &quest {
                     let address = proof.0.address;
@@ -433,10 +455,16 @@ pub fn observe(
                 };
                 let gameplay = ctx.read::<u8>(pause_address).await? & pause_mask == 0
                     && ui.gameplay(&ctx, &base).await.unwrap_or(false);
-                publish(gameplay, gameplay.then_some(progress), rail_source.filter(|_| gameplay));
+                publish(
+                    gameplay,
+                    gameplay.then_some(progress),
+                    rail_source.filter(|_| gameplay),
+                    None,
+                );
                 next_progress = Instant::now() + Duration::from_secs(1);
+                next_dialog_progress = next_progress;
             } else {
-                publish(true, None, rail_source);
+                publish(true, None, rail_source, None);
             }
             stop.wait_until(Instant::now() + Duration::from_millis(80));
         }

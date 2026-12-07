@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Default)]
-pub(super) struct Readings {
+pub struct CorporationProgress {
     pub levels: BTreeMap<String, u32>,
     pub reputation: BTreeMap<String, u32>,
 }
@@ -83,11 +83,11 @@ impl Corporations {
         })
     }
 
-    pub(super) async fn read(&self, ctx: &Ctx) -> Result<Readings> {
+    pub(super) async fn read(&self, ctx: &Ctx) -> Result<CorporationProgress> {
         self.owner.check(ctx).await?;
         let (data, header, bytes) = self.rows.bytes(ctx).await?;
         ensure!(bytes.len() / self.rows.stride <= 32, "Corporation count bound");
-        let mut result = Readings::default();
+        let mut result = CorporationProgress::default();
         for (i, row) in bytes.chunks_exact(self.rows.stride).enumerate() {
             if row[self.hidden] & self.hidden_mask != 0 {
                 continue;

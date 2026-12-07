@@ -2,6 +2,7 @@
 mod core;
 mod corporations;
 pub use core::Core;
+pub use corporations::CorporationProgress;
 mod live;
 pub use crate::live_context::resident::rail::{
     BuildingEndpoint as RailBuildingEndpoint, Observation as RailObservation,

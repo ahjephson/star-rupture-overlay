@@ -102,7 +102,7 @@ fn run(
         &catalogue.catalogue.context,
         &super::pins::upgrade_recipes(&catalogue.catalogue),
         || *rail_options.lock().unwrap_or_else(|e| e.into_inner()),
-        |gameplay, sample, rail| {
+        |gameplay, sample, rail, corporation_progress| {
             if !gameplay && previous {
                 blocked = blocked.wrapping_add(1);
             }
@@ -111,6 +111,15 @@ fn run(
                 && progress.as_deref() != Some(&sample)
             {
                 progress = Some(Arc::new(sample));
+            }
+            if let Some(sample) = corporation_progress
+                && let Some(progress) = &mut progress
+                && (progress.corporations != sample.levels
+                    || progress.corporation_reputation != sample.reputation)
+            {
+                let progress = Arc::make_mut(progress);
+                progress.corporations = sample.levels;
+                progress.corporation_reputation = sample.reputation;
             }
             let observation = Observation {
                 at: Instant::now(),

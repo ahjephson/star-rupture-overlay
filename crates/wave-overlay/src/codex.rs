@@ -91,7 +91,7 @@ pub fn self_test(directory: &Path, live: bool) -> Result<()> {
                 &result.catalogue.context,
                 &pins::upgrade_recipes(&result.catalogue),
                 || None,
-                |_, value, _| {
+                |_, value, _, _| {
                     if value.is_some() {
                         sample = value;
                         stop.request();
