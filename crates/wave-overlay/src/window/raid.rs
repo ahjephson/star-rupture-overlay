@@ -1,4 +1,4 @@
-//! Text for the raid readiness row in the timer panel.
+//! Text for the base attack readiness row in the timer panel.
 use starrupture_observation_model::{raid::Status, wave::CountdownFormat};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub(super) fn row(status: Status, estimate: bool, format: CountdownFormat) -> Ro
             };
             (label, value, [117, 224, 230])
         }
-        Status::Ready => ("Raid ready", "100%".into(), [255, 189, 87]),
+        Status::Ready => ("Base attack ready", "100%".into(), [255, 189, 87]),
         Status::InProgress => ("Under attack", String::new(), [255, 109, 100]),
         Status::Cooldown => ("Cooldown", String::new(), [117, 224, 230]),
         Status::NoNearbyMonolith => ("No active Monolith nearby", String::new(), [117, 224, 230]),
@@ -80,7 +80,7 @@ mod tests {
         assert_eq!(row(paused, true, hours).label, "Charge paused");
         assert_eq!(row(paused, true, hours).value, row(long, true, hours).value);
         assert_eq!(row(paused, false, hours).value, "20%");
-        assert_eq!(row(Status::Ready, true, hours).label, "Raid ready");
+        assert_eq!(row(Status::Ready, true, hours).label, "Base attack ready");
         let active = row(Status::InProgress, true, hours);
         assert_eq!(active.label, "Under attack");
         assert!(active.value.is_empty());
