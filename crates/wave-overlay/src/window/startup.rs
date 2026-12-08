@@ -1,5 +1,11 @@
 //! Launch feedback lives on the UI thread and uses the existing tray icon.
 use super::*;
+use crate::{
+    desktop::panel,
+    dialogs::updates::{self, UpdateCheck},
+};
+use semver::Version;
+use std::cmp::Ordering;
 
 const MIN_SPLASH_TIME: Duration = Duration::from_millis(800);
 const STARTUP_LIMIT: Duration = Duration::from_secs(3);
@@ -8,7 +14,14 @@ const STARTUP_LIMIT: Duration = Duration::from_secs(3);
 pub(super) struct Startup {
     began: Option<Instant>,
     splash: Option<Splash>,
-    launch_notification: bool,
+    update_check: Option<UpdateCheck>,
+    pending_ready: bool,
+    notification_action: Option<NotificationAction>,
+}
+
+pub(super) enum NotificationAction {
+    LaunchGame,
+    ViewRelease(Version),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,14 +105,21 @@ impl Readiness {
 }
 
 impl Startup {
-    pub fn start(&mut self) {
-        self.launch_notification = false;
-        self.splash = Splash::open();
-        self.began = Some(Instant::now());
+    pub fn start(&mut self, show_splash: bool, check_updates: bool) {
+        if show_splash {
+            self.splash = Splash::open(true);
+            self.began = Some(Instant::now());
+        }
+        if check_updates {
+            match UpdateCheck::start() {
+                Ok(check) => self.update_check = check,
+                Err(error) => eprintln!("Could not start startup update check: {error}"),
+            }
+        }
     }
 
-    pub fn take_launch_notification(&mut self) -> bool {
-        std::mem::take(&mut self.launch_notification)
+    pub fn take_notification_action(&mut self) -> Option<NotificationAction> {
+        self.notification_action.take()
     }
 
     pub fn update(
@@ -109,22 +129,53 @@ impl Startup {
         preferences: Preferences,
         starting_game: bool,
     ) {
-        let Some(began) = self.began else {
-            return;
-        };
-        let elapsed = began.elapsed();
-        let readiness = Readiness::from_connection(connection);
-        if readiness.startup_complete(elapsed, self.splash.is_some()) {
+        if let Some(began) = self.began {
+            let elapsed = began.elapsed();
+            let readiness = Readiness::from_connection(connection);
+            if !readiness.startup_complete(elapsed, self.splash.is_some()) {
+                if let Some(splash) = &self.splash {
+                    splash.update(readiness, elapsed);
+                }
+                return;
+            }
             self.began = None;
             self.splash = None;
-            if preferences.startup_notification {
-                let (title, message, flags, starts_game) = readiness.notification(starting_game);
-                self.launch_notification = notify(owner, title, message, flags) && starts_game;
-            }
-            return;
+            self.pending_ready = preferences.startup_notification;
         }
-        if let Some(splash) = &self.splash {
-            splash.update(readiness, elapsed);
+        if let Some(check) = &self.update_check {
+            if preferences.check_updates_on_startup {
+                let Some(result) = check.poll() else {
+                    return;
+                };
+                let newer = result.and_then(|version| {
+                    Ok((updates::compare_installed(&version)? == Ordering::Less).then_some(version))
+                });
+                match newer {
+                    Ok(Some(version))
+                        if notify(
+                            owner,
+                            "StarRupture Overlay update available",
+                            &format!(
+                                "Version {version} is available. Click to view the release notes."
+                            ),
+                            NIIF_USER,
+                        ) =>
+                    {
+                        self.pending_ready = false;
+                        self.notification_action = Some(NotificationAction::ViewRelease(version));
+                    }
+                    Err(error) => eprintln!("Could not check for updates at startup: {error:#}"),
+                    _ => {}
+                }
+            }
+            self.update_check = None;
+        }
+        if std::mem::take(&mut self.pending_ready) && preferences.startup_notification {
+            let (title, message, flags, launches_game) =
+                Readiness::from_connection(connection).notification(starting_game);
+            if flags != NIIF_NONE && notify(owner, title, message, flags) && launches_game {
+                self.notification_action = Some(NotificationAction::LaunchGame);
+            }
         }
     }
 }
@@ -150,7 +201,6 @@ fn notify(owner: HWND, title: &str, message: &str, flags: u32) -> bool {
 
 const WIDTH: i32 = 420;
 const HEIGHT: i32 = 260;
-const BACKGROUND: [u8; 3] = [15, 16, 19];
 
 struct Art {
     dpi: Cell<i32>,
@@ -158,6 +208,7 @@ struct Art {
     text: Cell<Readiness>,
     step: Cell<u32>,
     animate: bool,
+    fonts: Cell<[HFONT; 2]>,
 }
 
 impl Art {
@@ -171,7 +222,7 @@ struct Splash {
     art: Box<Art>,
 }
 impl Splash {
-    fn open() -> Option<Self> {
+    fn open(visible: bool) -> Option<Self> {
         let class = wide("StarRuptureOverlayStartup");
         let mut monitor = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -209,6 +260,7 @@ impl Splash {
                 text: Cell::new(Readiness::Checking),
                 step: Cell::new(0),
                 animate: animate != 0,
+                fonts: Cell::new([std::ptr::null_mut(); 2]),
             });
             let work = monitor.rcWork;
             let x = (work.left + work.right) / 2;
@@ -239,6 +291,35 @@ impl Splash {
             let height = splash.art.px(HEIGHT);
             let icon_size = splash.art.px(120);
             splash.art.icon.set(crate::icons::load(icon_size, icon_size).ok()?);
+            let family = wide(panel::FONT_FAMILY);
+            splash.art.fonts.set([(24, 600), (15, 400)].map(|(size, weight)| {
+                CreateFontW(
+                    -splash.art.px(size),
+                    0,
+                    0,
+                    0,
+                    weight,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET as u32,
+                    0,
+                    0,
+                    ANTIALIASED_QUALITY as u32,
+                    0,
+                    family.as_ptr(),
+                )
+            }));
+            let points = shell_points(&splash.art);
+            let region = CreatePolygonRgn(points.as_ptr(), points.len() as i32, WINDING);
+            if region.is_null() {
+                return None;
+            }
+            // Windows takes ownership only when the region is applied successfully.
+            if SetWindowRgn(window, region, 0) == 0 {
+                DeleteObject(region);
+                return None;
+            }
             if SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA) == 0
                 || SetWindowPos(
                     window,
@@ -247,7 +328,12 @@ impl Splash {
                     y - height / 2,
                     width,
                     height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    SWP_NOACTIVATE
+                        | if visible {
+                            SWP_SHOWWINDOW
+                        } else {
+                            0
+                        },
                 ) == 0
             {
                 return None;
@@ -274,7 +360,12 @@ impl Splash {
 impl Drop for Splash {
     fn drop(&mut self) {
         // SAFETY: The owned window is destroyed before its callback state is freed.
-        unsafe { DestroyWindow(self.window) };
+        unsafe {
+            DestroyWindow(self.window);
+            for font in self.art.fonts.get().into_iter().filter(|font| !font.is_null()) {
+                DeleteObject(font);
+            }
+        }
     }
 }
 
@@ -290,6 +381,13 @@ unsafe extern "system" fn splash_proc(window: HWND, message: u32, w: WPARAM, l: 
             }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
             WM_ERASEBKGND => 1,
+            WM_PRINT | WM_PRINTCLIENT if w != 0 => {
+                if let Some(art) = (GetWindowLongPtrW(window, GWLP_USERDATA) as *const Art).as_ref()
+                {
+                    paint_splash(w as HDC, art);
+                }
+                0
+            }
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
                 let dc = BeginPaint(window, &mut paint);
@@ -318,6 +416,29 @@ unsafe extern "system" fn splash_proc(window: HWND, message: u32, w: WPARAM, l: 
     }
 }
 
+pub(super) fn capture(directory: &std::path::Path) -> Result<()> {
+    let splash = Splash::open(false).ok_or("Could not create diagnostic splash window")?;
+    let first = directory.join("startup.bmp");
+    splash.update(Readiness::Waiting, Duration::from_millis(200));
+    crate::dialogs::capture(splash.window, &first)?;
+    if splash.art.animate {
+        let next = directory.join("startup-next.bmp");
+        splash.update(Readiness::Waiting, Duration::from_millis(700));
+        crate::dialogs::capture(splash.window, &next)?;
+        if std::fs::read(first)? == std::fs::read(next)? {
+            return Err("Splash animation did not advance after startup readiness".into());
+        }
+        println!("Splash animation advanced across two rendered frames after startup readiness.");
+    } else {
+        println!("Windows animation preference disables splash motion.");
+    }
+    Ok(())
+}
+
+fn shell_points(art: &Art) -> [POINT; 7] {
+    panel::frame_points([art.px(WIDTH) + 1, art.px(HEIGHT) + 1], art.px(270), art.px(17))
+}
+
 /// # Safety
 /// The supplied DC is live on the splash's UI thread.
 unsafe fn paint_splash(dc: HDC, art: &Art) {
@@ -332,17 +453,32 @@ unsafe fn paint_splash(dc: HDC, art: &Art) {
     // SAFETY: Brushes, pens and fonts stay live while borrowed by the DC. Selected objects
     // are restored before deletion, and text buffers stay live through each DrawTextW call.
     unsafe {
-        let brush = CreateSolidBrush(rgb(BACKGROUND));
-        FillRect(dc, &rect(0, 0, WIDTH, HEIGHT), brush);
-        DeleteObject(brush);
-        let edge = CreateSolidBrush(rgb([63, 68, 73]));
-        FrameRect(dc, &rect(0, 0, WIDTH, HEIGHT), edge);
-        DeleteObject(edge);
+        let saved = SaveDC(dc);
+        if saved == 0 {
+            return;
+        }
+        panel::fill(dc, &rect(0, 0, WIDTH, HEIGHT), panel::OUTSIDE);
+        panel::polygon(dc, &shell_points(art), panel::FRAME, panel::FRAME);
+        panel::fill(dc, &rect(1, 43, WIDTH - 1, 205), panel::BODY);
+        for y in [43, 205] {
+            let mut divider = rect(1, y, WIDTH - 1, y + 1);
+            divider.bottom = divider.top + 1;
+            panel::fill(dc, &divider, panel::RULE);
+        }
+        let frame = panel::frame_points([px(WIDTH) - 2, px(HEIGHT) - 2], px(270) - 1, px(17) - 1);
+        let [a, b, c, d, e, f, g] = frame.map(|p| POINT {
+            x: p.x + 1,
+            y: p.y + 1,
+        });
+        let outline = [a, b, c, d, e, f, g, a];
+        SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCPenColor(dc, panel::EDGE);
+        Polyline(dc, outline.as_ptr(), outline.len() as i32);
         let icon_size = px(120);
         DrawIconEx(
             dc,
             px(150),
-            px(32),
+            px(64),
             art.icon.get(),
             icon_size,
             icon_size,
@@ -350,67 +486,55 @@ unsafe fn paint_splash(dc: HDC, art: &Art) {
             std::ptr::null_mut(),
             DI_NORMAL,
         );
-        if art.animate && !art.text.get().terminal() {
+        // Readiness can arrive before the minimum splash interval finishes.
+        // Keep animating for the visible lifetime of the splash.
+        if art.animate {
             let angle = f64::from(art.step.get()) * std::f64::consts::TAU / 12.0;
             let point = |offset: f64| {
                 (
                     px(210 + (72.0 * (angle + offset).cos()).round() as i32),
-                    px(92 + (72.0 * (angle + offset).sin()).round() as i32),
+                    px(124 + (72.0 * (angle + offset).sin()).round() as i32),
                 )
             };
             let (x1, y1) = point(0.0);
             let (x2, y2) = point(-0.5);
             let colour = if art.step.get() < 6 {
-                [215, 145, 53]
+                panel::AMBER
             } else {
-                [87, 186, 198]
+                panel::CYAN
             };
-            let pen = CreatePen(PS_SOLID, px(1).max(1), rgb(colour));
+            let pen = CreatePen(PS_SOLID, px(1).max(1), colour);
             if !pen.is_null() {
                 let previous = SelectObject(dc, pen);
-                Arc(dc, px(138), px(20), px(282), px(164), x1, y1, x2, y2);
+                Arc(dc, px(138), px(52), px(282), px(196), x1, y1, x2, y2);
                 SelectObject(dc, previous);
                 DeleteObject(pen);
             }
         }
         SetBkMode(dc, TRANSPARENT as i32);
-        for (value, mut bounds, size, weight, colour) in [
-            ("StarRupture Overlay", rect(16, 170, 404, 205), 24, 600, [244, 245, 247]),
-            (status, rect(16, 209, 404, 236), 15, 400, [183, 196, 204]),
-        ] {
-            let family = wide("Segoe UI");
-            let font = CreateFontW(
-                -px(size),
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                0,
-                0,
-                ANTIALIASED_QUALITY as u32,
-                0,
-                family.as_ptr(),
-            );
+        for ((value, mut bounds, colour, align), font) in [
+            ("StarRupture Overlay", rect(19, 4, 269, 36), panel::INK, DT_LEFT),
+            (status, rect(16, 212, 404, 236), panel::MUTED, DT_CENTER),
+        ]
+        .into_iter()
+        .zip(art.fonts.get())
+        {
             if font.is_null() {
                 continue;
             }
             let previous = SelectObject(dc, font);
             let value = wide(value);
-            SetTextColor(dc, rgb(colour));
+            SetTextColor(dc, colour);
             DrawTextW(
                 dc,
                 value.as_ptr(),
                 -1,
                 &mut bounds,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             SelectObject(dc, previous);
-            DeleteObject(font);
         }
+        RestoreDC(dc, saved);
     }
 }
 

@@ -28,7 +28,7 @@ fn panel_trim(width: i32, height: i32) -> (i32, i32, i32) {
     (tab, step, cut)
 }
 
-pub(super) fn panel_points(width: i32, height: i32, inset: i32) -> [POINT; 7] {
+pub(crate) fn panel_points(width: i32, height: i32, inset: i32) -> [POINT; 7] {
     let (tab, step, cut) = panel_trim(width, height);
     let right = width - 1 - inset;
     let bottom = height - 1 - inset;

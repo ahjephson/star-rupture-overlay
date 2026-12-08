@@ -43,11 +43,11 @@ unsafe extern "system" fn notify(
     if target.is_null() || source == target || !relevant(event, object, child) {
         return;
     }
-    // SAFETY: Only scalar event data/IDs are queued to the retained UI HWND; no pointer to a Rust
-    // stack value or borrow crosses the asynchronous message boundary.
     if event == EVENT_SYSTEM_FOREGROUND {
         FOREGROUND_CHANGED.store(true, Ordering::Relaxed);
     }
+    // SAFETY: The callback posts only scalar values to the registered UI window. No borrow
+    // crosses the asynchronous message boundary.
     if !PENDING.swap(true, Ordering::Relaxed) && unsafe { PostMessageW(target, CHANGED, 0, 0) } == 0
     {
         PENDING.store(false, Ordering::Relaxed);

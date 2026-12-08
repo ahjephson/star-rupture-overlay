@@ -1371,8 +1371,8 @@ mod tests {
             let pixels = surface.pixels();
             let mut previous = false;
             let mut lines = 0;
-            for row in pixels.chunks_exact(96 * 4) {
-                let has_text = row.chunks_exact(4).any(|p| p[2] > 180);
+            for row in pixels.as_chunks::<{ 96 * 4 }>().0 {
+                let has_text = row.as_chunks::<4>().0.iter().any(|p| p[2] > 180);
                 lines += usize::from(has_text && !previous);
                 previous = has_text;
             }

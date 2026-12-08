@@ -368,7 +368,6 @@ impl Drop for Panel {
 impl Panel {
     pub fn new() -> Self {
         let assets = None;
-        let status = "Start StarRupture and load your world to prepare the recipe tracker.".into();
         let setup_state = Arc::new(std::sync::Mutex::new(setup::State::default()));
         Self {
             windows: [std::ptr::null_mut(); 3],
@@ -381,7 +380,7 @@ impl Panel {
             assets,
             control: Arc::new(Control::default()),
             hotkey: None,
-            status,
+            status: String::new(),
             last_settings: RecipeSettings::default(),
             setup_state,
             setup_revision: 0,

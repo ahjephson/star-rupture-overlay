@@ -74,13 +74,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             WM_LBUTTONDOWN => {
                 if state.interactive() {
                     *state.pressed.borrow_mut() = state.clicked_item(window, l);
-                    // SAFETY: Request a mouse-leave notification for this owned click surface.
                     let mut tracking = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
                         hwndTrack: window,
                         dwHoverTime: 0,
                     };
+                    // SAFETY: The initialized request references the owned click window and remains writable for the call.
                     unsafe { TrackMouseEvent(&mut tracking) };
                 }
                 return 0;
@@ -158,11 +158,9 @@ impl Layer {
             state,
             anchor: std::ptr::null_mut(),
         };
-        // SAFETY: Alpha 1 keeps icon hit-testing enabled with no visible layer over the tiles.
-        ensure!(
-            unsafe { SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA) } != 0,
-            "Pin item click transparency"
-        );
+        // SAFETY: hwnd is the newly created, owned layered window. The attributes are scalars.
+        let alpha_set = unsafe { SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA) } != 0;
+        ensure!(alpha_set, "Pin item click transparency");
         Ok(layer)
     }
 

@@ -12,6 +12,7 @@ use starrupture_observation_model::shutdown::StopSignal;
 mod diagnostics;
 mod raid;
 mod render;
+pub(crate) use render::panel_points as hud_panel_points;
 mod runtime;
 mod startup;
 
@@ -345,6 +346,7 @@ unsafe fn tick(window: HWND) {
     // SAFETY: The owned timer HWND accepts this bounded writable RECT.
     unsafe { GetWindowRect(window, &mut current) };
     let resized = current.right - current.left != width || current.bottom - current.top != height;
+    // SAFETY: This queries the owned timer window by handle.
     let was_visible = unsafe { IsWindowVisible(window) } != 0;
     let gap = hud_edge_inset(w);
     let x = if a.user_moved {
@@ -555,70 +557,56 @@ unsafe fn menu(window: HWND) {
     let unlocked = a.unlocked;
     let launching = a.launch.pending();
     let context = a.dialog_context.clone();
-    // SAFETY: The popup/menu header are retained by this UI-thread owner; text and MENUITEMINFO
-    // buffers are initialized and live through each call, and the menu is destroyed before its
-    // item-data owner.
-    let m = unsafe { CreatePopupMenu() };
-    if m.is_null() {
-        return;
-    }
-    let header = Box::new(crate::status::MenuHeader::new(window, &connection, launching));
-    // SAFETY: The popup/menu header are retained by this UI-thread owner; text and MENUITEMINFO
-    // buffers are initialized and live through each call, and the menu is destroyed before its
-    // item-data owner.
-    unsafe {
-        header.append(m);
-        AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-        if running {
-            AppendMenuW(
-                m,
-                MF_STRING,
+    use crate::status::{MenuEntry, TrayMenu};
+    let mut entries = Vec::new();
+    let action = |id, label, divider_after| MenuEntry {
+        id,
+        label,
+        disabled: false,
+        divider_after,
+    };
+    if running {
+        entries.extend([
+            action(
                 1,
-                wide(if hidden {
+                if hidden {
                     "Show overlay"
                 } else {
                     "Hide overlay"
-                })
-                .as_ptr(),
-            );
-            AppendMenuW(
-                m,
-                MF_STRING,
+                },
+                false,
+            ),
+            action(
                 2,
-                wide(if unlocked {
+                if unlocked {
                     "Lock position"
                 } else {
                     "Unlock to move"
-                })
-                .as_ptr(),
-            );
-            AppendMenuW(m, MF_STRING, 3, wide("Reset position").as_ptr());
-        } else if connection.can_launch() {
-            AppendMenuW(
-                m,
-                MF_STRING
-                    | if launching {
-                        MF_GRAYED
-                    } else {
-                        0
-                    },
-                5,
-                wide(if launching {
-                    "Starting StarRupture…"
-                } else {
-                    "Start StarRupture"
-                })
-                .as_ptr(),
-            );
-        }
-        if running || connection.can_launch() {
-            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-        }
-        AppendMenuW(m, MF_STRING, 6, wide("Settings…").as_ptr());
-        AppendMenuW(m, MF_STRING, 7, wide("About…").as_ptr());
-        AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(m, MF_STRING, 4, wide("Exit").as_ptr());
+                },
+                false,
+            ),
+            action(3, "Reset position", true),
+        ]);
+    } else if connection.can_launch() {
+        entries.push(MenuEntry {
+            id: 5,
+            label: if launching {
+                "Starting StarRupture…"
+            } else {
+                "Start StarRupture"
+            },
+            disabled: launching,
+            divider_after: true,
+        });
     }
+    entries.extend([
+        action(6, "Settings…", false),
+        action(7, "About…", true),
+        action(4, "Exit", false),
+    ]);
+    let Some(menu) = TrayMenu::new(window, &connection, launching, entries) else {
+        return;
+    };
     let mut cursor = POINT::default();
     // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles; native
     // position/style values are scalar, and referenced menu/state objects remain alive through
@@ -632,7 +620,7 @@ unsafe fn menu(window: HWND) {
     // synchronous dispatch.
     let choice = unsafe {
         TrackPopupMenu(
-            m,
+            menu.handle(),
             TPM_RETURNCMD | TPM_RIGHTBUTTON,
             cursor.x,
             cursor.y,
@@ -641,12 +629,9 @@ unsafe fn menu(window: HWND) {
             std::ptr::null(),
         )
     };
-    // SAFETY: Only scalar event data/IDs are queued to the retained UI HWND; no pointer to a Rust
-    // stack value or borrow crosses the asynchronous message boundary.
-    unsafe {
-        DestroyMenu(m);
-        PostMessageW(window, WM_NULL, 0, 0);
-    }
+    drop(menu);
+    // SAFETY: The queued message contains no pointers or owned data.
+    unsafe { PostMessageW(window, WM_NULL, 0, 0) };
     match choice {
         1 => {
             // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
@@ -716,7 +701,7 @@ unsafe fn menu(window: HWND) {
 /// WM_NCCREATE must receive the App box retained through the message loop.
 unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isize) -> isize {
     // SAFETY: The message uses a live native menu structure and item data backed by the retained
-    // MenuHeader; the synchronous handler does not retain either pointer.
+    // menu rows; the synchronous handler does not retain either pointer.
     if let Some(result) = unsafe { crate::status::menu_message(message, l) } {
         return result;
     }
@@ -928,18 +913,31 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 && let Some(a) = unsafe { app(window) }
             {
                 let notification_clicked = l as u32 == NIN_BALLOONUSERCLICK;
-                if notification_clicked && a.startup.take_launch_notification() {
-                    // SAFETY: The window is live and the queued message carries only scalar IDs.
-                    unsafe { PostMessageW(window, LAUNCH_GAME, 0, 0) };
+                let action = if notification_clicked {
+                    a.startup.take_notification_action()
                 } else {
-                    let kind = if notification_clicked {
-                        dialogs::ABOUT
-                    } else {
-                        dialogs::SETTINGS
-                    };
-                    let context = a.dialog_context.clone();
-                    // SAFETY: The App borrow has ended before the dialog accesses it.
-                    unsafe { open_dialog(window, kind, context) };
+                    None
+                };
+                match action {
+                    Some(startup::NotificationAction::LaunchGame) => {
+                        // SAFETY: The window is live and the queued message carries only scalar IDs.
+                        unsafe { PostMessageW(window, LAUNCH_GAME, 0, 0) };
+                    }
+                    Some(startup::NotificationAction::ViewRelease(version)) => {
+                        if let Err(error) = dialogs::updates::open_release(window, &version) {
+                            eprintln!("Could not open update release notes: {error}");
+                        }
+                    }
+                    None => {
+                        let kind = if notification_clicked {
+                            dialogs::ABOUT
+                        } else {
+                            dialogs::SETTINGS
+                        };
+                        let context = a.dialog_context.clone();
+                        // SAFETY: The App borrow has ended before the dialog accesses it.
+                        unsafe { open_dialog(window, kind, context) };
+                    }
                 }
             };
             0
@@ -1090,12 +1088,21 @@ pub fn run() -> Result<()> {
             let dir = args.next().ok_or("Missing recipe diagnostic directory")?;
             return Ok(starrupture_overlay_reader::recipe::probe(std::path::Path::new(&dir))?);
         }
+        if first == "--self-test-updates" {
+            if args.next().is_some() {
+                return Err("Unexpected update test argument".into());
+            }
+            println!("Latest stable version: {}", crate::dialogs::latest_stable()?);
+            return Ok(());
+        }
         if first == "--self-test-dialogs" {
             let directory = args.next().ok_or("Missing dialog test directory")?;
             if args.next().is_some() {
                 return Err("Unexpected dialog test argument".into());
             }
-            return Ok(crate::dialogs::self_test(std::path::Path::new(&directory))?);
+            let directory = std::path::Path::new(&directory);
+            crate::dialogs::self_test(directory)?;
+            return startup::capture(directory);
         }
         if first == "--self-test-recipe-identity" {
             let directory =
@@ -1418,9 +1425,8 @@ pub fn run() -> Result<()> {
         if !minimap {
             crate::desktop::refresh_launch_targets();
         }
-        if !windows_startup {
-            app.startup.start();
-        }
+        app.startup
+            .start(!windows_startup, app.dialog_context.preferences.get().check_updates_on_startup);
         app.runtime = Some(runtime::Runtime::new(config));
     }
     // SAFETY: These UI-thread APIs use scalar IDs or documented Win32 pseudo-handles;

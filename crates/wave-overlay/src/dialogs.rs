@@ -6,7 +6,10 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 mod diagnostics;
+mod settings_style;
+pub(crate) mod updates;
 pub use diagnostics::self_test;
+pub(crate) use diagnostics::{capture, capture_paint};
 use std::{
     cell::{Cell, RefCell},
     fs,
@@ -14,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
+pub(crate) use updates::latest_stable;
 use windows_sys::Win32::{
     Foundation::*,
     System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*},
@@ -26,7 +30,29 @@ pub const NOTICES: u16 = 103;
 pub const EXIT_PROMPT: u16 = 104;
 pub const OPEN_NOTICES: u32 = WM_APP + 11;
 const REFRESH_ICON: u32 = WM_APP + 12;
+const SETTINGS_NAV: i32 = 155;
+const SETTINGS_PAGE_HEADING: i32 = 228;
+const SETTINGS_CLOSE: i32 = 230;
+const SETTINGS_ICON: i32 = 231;
+const SETTINGS_HEIGHT: i32 = 309;
+const SETTINGS_FOOTER: i32 = 282;
+const ABOUT_FOOTER: i32 = 272;
+const ABOUT_PATH: i32 = 124;
+const SETTINGS_SECTION_HEADINGS: [i32; 9] = [160, 164, 175, 172, 173, 208, 229, 194, 227];
+const SETTINGS_GROUPS: [&str; 4] = ["App", "Timers", "Gameplay info", "Navigation"];
+// The first value indexes the existing page controls. The second indexes the sidebar group.
+const SETTINGS_PAGES: [(usize, i32, &str); 8] = [
+    (0, 0, "General"),
+    (updates::PAGE, 0, "Updates"),
+    (1, 1, "Game timers"),
+    (4, 2, "Codex"),
+    (3, 2, "Pinned requirements"),
+    (6, 2, "Rail tooltip"),
+    (2, 3, "Compass"),
+    (5, 3, "Minimap"),
+];
 const WAVE_SELECT_ALL: i32 = 195;
+const GAME_TIMER_HEADINGS: [i32; 3] = [229, 194, 227];
 const WAVE_STAGE_FIELDS: [i32; 7] = [196, 197, 198, 199, 200, 201, 202];
 #[derive(Clone)]
 pub struct Context {
@@ -53,7 +79,12 @@ impl Context {
 }
 struct State {
     heading_font: Cell<windows_sys::Win32::Graphics::Gdi::HFONT>,
+    settings_font: Cell<windows_sys::Win32::Graphics::Gdi::HFONT>,
+    section_font: Cell<windows_sys::Win32::Graphics::Gdi::HFONT>,
     wave_tooltips: Cell<HWND>,
+    settings_page: Cell<usize>,
+    updates: updates::Updates,
+    settings_style: Option<settings_style::Style>,
     window: Cell<HWND>,
     owner: HWND,
     kind: u16,
@@ -64,8 +95,10 @@ struct State {
 }
 impl Drop for State {
     fn drop(&mut self) {
-        let font = self.heading_font.get();
-        if !font.is_null() {
+        for font in [self.heading_font.get(), self.section_font.get(), self.settings_font.get()]
+            .into_iter()
+            .filter(|font| !font.is_null())
+        {
             // SAFETY: The drawing DC is live on this UI thread; local text/geometry buffers match
             // their lengths. Owned GDI objects are restored/deselected before deletion;
             // stock/system objects remain borrowed.
@@ -99,7 +132,7 @@ impl Dialogs {
         unsafe {
             InitCommonControlsEx(&INITCOMMONCONTROLSEX {
                 dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-                dwICC: ICC_TAB_CLASSES | ICC_HOTKEY_CLASS,
+                dwICC: ICC_LISTVIEW_CLASSES | ICC_HOTKEY_CLASS,
             });
         }
         self.prune();
@@ -118,7 +151,13 @@ impl Dialogs {
         }
         let mut state = Box::new(State {
             heading_font: Cell::new(std::ptr::null_mut()),
+            settings_font: Cell::new(std::ptr::null_mut()),
+            section_font: Cell::new(std::ptr::null_mut()),
             wave_tooltips: Cell::new(std::ptr::null_mut()),
+            settings_page: Cell::new(0),
+            updates: updates::Updates::default(),
+            settings_style: matches!(kind, SETTINGS | ABOUT)
+                .then(|| settings_style::Style::new(kind)),
             window: Cell::new(std::ptr::null_mut()),
             owner,
             kind,
@@ -172,7 +211,24 @@ impl Dialogs {
             // SAFETY: These synchronous messages target owned UI controls/windows; scalar
             // parameters or initialized text/message buffers remain live until the call returns,
             // with no retained Rust pointers.
-            !window.is_null() && unsafe { IsDialogMessageW(window, message) } != 0
+            if window.is_null() {
+                return false;
+            }
+            if matches!(dialog.0.kind, SETTINGS | ABOUT)
+                && message.message == WM_SYSKEYDOWN
+                && message.wParam == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F4 as usize
+                && message.lParam & (1 << 29) != 0
+            {
+                // SAFETY: Restrict the native close request to this dialog and its children.
+                let ours = message.hwnd == window || unsafe { IsChild(window, message.hwnd) } != 0;
+                if ours {
+                    // SAFETY: This sends the ordinary close message to the owned dialog.
+                    unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
+                    return true;
+                }
+            }
+            // SAFETY: The owned dialog reads the supplied MSG synchronously.
+            unsafe { IsDialogMessageW(window, message) != 0 }
         })
     }
     pub fn refresh_about(&self) {
@@ -187,10 +243,7 @@ impl Dialogs {
             if d.0.kind == SETTINGS && !d.0.window.get().is_null() {
                 text(d.0.window.get(), 154, &d.0.context.recipe_status.borrow());
                 let window = d.0.window.get();
-                // SAFETY: These synchronous messages target owned UI controls/windows; scalar
-                // parameters or initialized text/message buffers remain live until the call
-                // returns, with no retained Rust pointers.
-                let recipe = unsafe { SendDlgItemMessageW(window, 155, TCM_GETCURSEL, 0, 0) } == 3;
+                let recipe = d.0.settings_page.get() == 3;
                 // SAFETY: These Win32 queries use scalar values or borrowed handles, validate
                 // native handle identity themselves, and neither dereference Rust memory nor
                 // transfer ownership.
@@ -199,7 +252,7 @@ impl Dialogs {
                     & WS_VISIBLE
                     != 0;
                 if recipe && visible != !d.0.context.recipe_status.borrow().is_empty() {
-                    settings_tab(&d.0);
+                    refresh_settings_page(&d.0);
                 }
             }
         }
@@ -218,7 +271,7 @@ fn error(state: &State, error: impl std::fmt::Display) {
 }
 fn settings_message(state: &State, value: &str) {
     text(state.window.get(), 114, value);
-    settings_tab(state);
+    refresh_settings_page(state);
 }
 fn number_value(window: HWND, id: i32) -> Option<u16> {
     let mut value = [0u16; 16];
@@ -264,6 +317,7 @@ fn selected(state: &State) -> Preferences {
             }
         },
         startup_notification: checked(state.window.get(), 191),
+        check_updates_on_startup: checked(state.window.get(), updates::ON_STARTUP),
         codex_enabled: checked(state.window.get(), 187),
         codex_shortcut: {
             let captured = captured_codex_shortcut(state);
@@ -481,40 +535,110 @@ fn create_wave_tooltips(window: HWND) -> HWND {
     tooltip
 }
 
-fn settings_init(state: &State) {
-    let window = state.window.get();
-    state.wave_tooltips.set(create_wave_tooltips(window));
-    // Match labels, checkbox backgrounds and the dialog to the native tab surface.
-    // Windows owns the theme brush and updates it when the system theme changes.
-    // SAFETY: The UI/fixture owns the dialog and its resource-template child handles; only scalar
-    // enabled/theme/invalidation state is changed or queried, with no Rust pointer retained.
+fn init_settings_navigation(window: HWND) {
+    let mut bounds = RECT::default();
+    // SAFETY: The Settings window owns the list view. All messages are synchronous, and
+    // Win32 copies the initialized column, item and group data before returning.
     unsafe {
-        EnableThemeDialogTexture(window, ETDT_ENABLE | ETDT_USETABTEXTURE);
-    }
-    for (index, label) in
-        ["General", "Wave timer", "Compass", "Recipe tracker", "Codex", "Minimap", "Rail tooltip"]
-            .into_iter()
-            .enumerate()
-    {
-        let mut label = desktop::wide(label);
-        let item = TCITEMW {
-            mask: TCIF_TEXT,
-            pszText: label.as_mut_ptr(),
+        let navigation = GetDlgItem(window, SETTINGS_NAV);
+        GetClientRect(navigation, &mut bounds);
+        let column = LVCOLUMNW {
+            mask: LVCF_WIDTH,
+            cx: bounds.right - bounds.left - GetSystemMetrics(SM_CXVSCROLL),
             ..Default::default()
         };
-        // SAFETY: These synchronous messages target owned UI controls/windows; scalar parameters or
-        // initialized text/message buffers remain live until the call returns, with no retained
-        // Rust pointers.
-        unsafe {
-            SendDlgItemMessageW(
-                window,
-                155,
-                TCM_INSERTITEMW,
-                index,
-                (&item as *const TCITEMW) as isize,
-            );
+        SendMessageW(navigation, LVM_INSERTCOLUMNW, 0, (&raw const column) as isize);
+        SendMessageW(
+            navigation,
+            LVM_SETEXTENDEDLISTVIEWSTYLE,
+            (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as usize,
+            (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize,
+        );
+        // The list view requires at least one item before it accepts any groups.
+        for (index, &(_, _, label)) in SETTINGS_PAGES.iter().enumerate() {
+            let mut label = desktop::wide(label);
+            let item = LVITEMW {
+                mask: LVIF_TEXT,
+                iItem: index as i32,
+                pszText: label.as_mut_ptr(),
+                ..Default::default()
+            };
+            SendMessageW(navigation, LVM_INSERTITEMW, 0, (&raw const item) as isize);
         }
+        for (index, label) in SETTINGS_GROUPS.into_iter().enumerate() {
+            let mut label = desktop::wide(label);
+            let group = LVGROUP {
+                cbSize: std::mem::size_of::<LVGROUP>() as u32,
+                mask: LVGF_HEADER | LVGF_GROUPID,
+                pszHeader: label.as_mut_ptr(),
+                iGroupId: index as i32,
+                ..Default::default()
+            };
+            SendMessageW(navigation, LVM_INSERTGROUP, usize::MAX, (&raw const group) as isize);
+        }
+        for (index, &(_, group, _)) in SETTINGS_PAGES.iter().enumerate() {
+            let item = LVITEMW {
+                mask: LVIF_GROUPID,
+                iItem: index as i32,
+                iGroupId: group,
+                ..Default::default()
+            };
+            SendMessageW(navigation, LVM_SETITEMW, 0, (&raw const item) as isize);
+        }
+        SendMessageW(navigation, LVM_ENABLEGROUPVIEW, 1, 0);
+        let mut metrics = LVGROUPMETRICS {
+            cbSize: size_of::<LVGROUPMETRICS>() as u32,
+            mask: LVGMF_BORDERSIZE,
+            ..Default::default()
+        };
+        SendMessageW(navigation, LVM_GETGROUPMETRICS, 0, (&raw mut metrics) as isize);
+        metrics.Bottom = (8 * windows_sys::Win32::UI::HiDpi::GetDpiForWindow(window) + 48) / 96;
+        SendMessageW(navigation, LVM_SETGROUPMETRICS, 0, (&raw const metrics) as isize);
     }
+}
+
+fn select_settings_page(window: HWND, page: usize) {
+    let Some(index) = SETTINGS_PAGES.iter().position(|&(id, _, _)| id == page) else {
+        return;
+    };
+    let item = LVITEMW {
+        state: LVIS_SELECTED | LVIS_FOCUSED,
+        stateMask: LVIS_SELECTED | LVIS_FOCUSED,
+        ..Default::default()
+    };
+    // SAFETY: The owned list view reads the initialized item state synchronously.
+    unsafe {
+        SendDlgItemMessageW(
+            window,
+            SETTINGS_NAV,
+            LVM_SETITEMSTATE,
+            index,
+            (&raw const item) as isize,
+        );
+    }
+}
+
+fn set_settings_icon(window: HWND) {
+    // SAFETY: DPI is a scalar query on the live Settings HWND.
+    let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(window) }.max(96) as i32;
+    let side = (22 * dpi + 48) / 96;
+    if let Ok(icon) = crate::icons::load(side, side) {
+        // SAFETY: The static control borrows this LR_SHARED executable icon.
+        unsafe { SendDlgItemMessageW(window, SETTINGS_ICON, STM_SETICON, icon as usize, 0) };
+    }
+}
+
+fn settings_init(state: &State) {
+    let window = state.window.get();
+    // SAFETY: The captionless dialog copies its accessible title during this call.
+    unsafe { SetWindowTextW(window, desktop::wide("StarRupture Overlay Settings").as_ptr()) };
+    state.wave_tooltips.set(create_wave_tooltips(window));
+    init_settings_navigation(window);
+    text(window, updates::INSTALLED, env!("OVERLAY_APP_VERSION"));
+    if let Some(style) = &state.settings_style {
+        style.install(window);
+    }
+    set_settings_icon(window);
     for label in ["Hours when needed (1:20:00)", "Total minutes (80:00)"] {
         // SAFETY: These synchronous messages target owned UI controls/windows; scalar parameters or
         // initialized text/message buffers remain live until the call returns, with no retained
@@ -656,6 +780,13 @@ fn settings_init(state: &State) {
         }
         SendDlgItemMessageW(window, 180, BM_SETCHECK, usize::from(values.wave_enabled), 0);
         SendDlgItemMessageW(window, 191, BM_SETCHECK, usize::from(values.startup_notification), 0);
+        SendDlgItemMessageW(
+            window,
+            updates::ON_STARTUP,
+            BM_SETCHECK,
+            usize::from(values.check_updates_on_startup),
+            0,
+        );
         SendDlgItemMessageW(window, 187, BM_SETCHECK, usize::from(values.codex_enabled), 0);
         SendDlgItemMessageW(
             window,
@@ -784,10 +915,11 @@ fn settings_init(state: &State) {
         }
     }
     shortcut_labels(state);
-    settings_tab(state);
+    select_settings_page(window, 0);
+    refresh_settings_page(state);
     dirty(state);
 }
-const RECIPE_FIELDS: [i32; 12] = [151, 152, 153, 154, 157, 166, 167, 168, 169, 171, 172, 173];
+const RECIPE_FIELDS: [i32; 11] = [151, 152, 153, 154, 157, 166, 167, 168, 171, 172, 173];
 fn recipe_enablement(state: &State) {
     let window = state.window.get();
     let enabled =
@@ -804,11 +936,10 @@ fn recipe_enablement(state: &State) {
         }
     }
 }
-fn settings_tab(state: &State) {
+fn refresh_settings_page(state: &State) {
     recipe_enablement(state);
     let window = state.window.get();
-    // SAFETY: The live tab control is queried synchronously with scalar parameters.
-    let tab = unsafe { SendDlgItemMessageW(window, 155, TCM_GETCURSEL, 0, 0) };
+    let page = state.settings_page.get();
     let tooltips = state.wave_tooltips.get();
     if !tooltips.is_null() {
         // SAFETY: The Settings-owned popup takes a scalar message to dismiss its visible tip.
@@ -816,8 +947,9 @@ fn settings_tab(state: &State) {
     }
     let groups = [
         vec![110, 111, 112, 113, 160, 161, 162, 164, 165, 191],
-        [180, 170, 156, 194, WAVE_SELECT_ALL, 225, 226, 227]
+        [180, 170, 156, WAVE_SELECT_ALL, 225, 226]
             .into_iter()
+            .chain(GAME_TIMER_HEADINGS)
             .chain(WAVE_STAGE_FIELDS)
             .collect(),
         vec![174, 192, 193, 175, 181, 182, 183, 184, 185, 186],
@@ -825,6 +957,7 @@ fn settings_tab(state: &State) {
         vec![187, 188, 189, 190],
         vec![203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 223],
         (216..=222).chain([224]).collect(),
+        updates::FIELDS.to_vec(),
     ];
     for (index, ids) in groups.into_iter().enumerate() {
         for id in ids {
@@ -832,7 +965,7 @@ fn settings_tab(state: &State) {
             unsafe {
                 ShowWindow(
                     GetDlgItem(window, id),
-                    if tab == index as isize {
+                    if page == index {
                         SW_SHOW
                     } else {
                         SW_HIDE
@@ -841,7 +974,7 @@ fn settings_tab(state: &State) {
                 if index == 4 && id != 187 {
                     EnableWindow(GetDlgItem(window, id), i32::from(checked(window, 187)));
                 }
-                if index == 1 && !matches!(id, 180 | 225 | 227) {
+                if index == 1 && !matches!(id, 180 | 225 | 229 | 227) {
                     let enabled = match id {
                         226 => checked(window, 225),
                         156 | 170 => {
@@ -862,9 +995,19 @@ fn settings_tab(state: &State) {
             }
         }
     }
+    state.updates.refresh_visibility(state);
     // SAFETY: The scalar selection query and enabled-state update use owned dialog controls.
     let left_pins = unsafe { SendDlgItemMessageW(window, 152, CB_GETCURSEL, 0, 0) }
         == isize::from(preferences::RecipeSettings::LEFT_POSITION);
+    text(
+        window,
+        168,
+        if left_pins {
+            "Left HUD scale"
+        } else {
+            "Scale"
+        },
+    );
     // SAFETY: The size dropdown belongs to this settings dialog.
     unsafe { EnableWindow(GetDlgItem(window, 207), i32::from(!left_pins)) };
     text(
@@ -877,33 +1020,22 @@ fn settings_tab(state: &State) {
         },
     );
     text(window, 213, &state.context.minimap_status.borrow());
-    let recipe = tab == 3;
+    let recipe = page == 3;
     let has_status = !state.context.recipe_status.borrow().is_empty();
-    let base_height = match tab {
-        0 => 226,
-        1 => 285,
-        2 => 230,
-        4 => 162,
-        5 => 250,
-        6 => 198,
-        _ if has_status => 264,
-        _ => 232,
-    };
     let window = state.window.get();
     // SAFETY: These Win32 queries use scalar values or borrowed handles, validate native handle
     // identity themselves, and neither dereference Rust memory nor transfer ownership.
     let has_message = unsafe { GetWindowTextLengthW(GetDlgItem(window, 114)) } > 0;
-    let height = base_height
+    let height = SETTINGS_HEIGHT
         + if has_message {
             24
         } else {
             0
         };
     for (id, x, y, width, height) in [
-        (155, 16, 35, 288, base_height - 64),
-        (114, 16, base_height - 21, 288, 20),
-        (IDCANCEL, 197, height - 21, 50, 14),
-        (IDOK, 254, height - 21, 50, 14),
+        (114, 134, SETTINGS_HEIGHT - 21, 272, 20),
+        (IDCANCEL, 297, height - 21, 53, 16),
+        (IDOK, 357, height - 21, 53, 16),
     ] {
         let mut rect = RECT {
             left: x,
@@ -950,7 +1082,7 @@ fn settings_tab(state: &State) {
         let mut desired = RECT {
             left: 0,
             top: 0,
-            right: 320,
+            right: 430,
             bottom: height,
         };
         MapDialogRect(window, &mut desired);
@@ -1050,7 +1182,7 @@ fn refresh_about(state: &State) {
             _ => "The overlay will connect when a supported game starts.",
         },
     );
-    text(window, 124, connection.location());
+    text(window, ABOUT_PATH, connection.location());
     // SAFETY: The UI/fixture owns the dialog and its resource-template child handles; only scalar
     // enabled/theme/invalidation state is changed or queried, with no Rust pointer retained.
     unsafe {
@@ -1161,6 +1293,14 @@ fn notices() -> Result<String> {
 /// Windows must supply valid parameters for this dialog resource; WM_INITDIALOG receives the
 /// stable State box, which its Dialog owner retains until HWND destruction finishes.
 unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isize) -> isize {
+    if message == WM_MEASUREITEM && l != 0 && settings_style::is_combo(w as i32) {
+        // SAFETY: Windows supplies a writable MEASUREITEMSTRUCT for this owner-drawn combo.
+        let measure = unsafe { &mut *(l as *mut MEASUREITEMSTRUCT) };
+        if measure.CtlType == ODT_COMBOBOX {
+            settings_style::measure_combo(window, measure);
+            return 1;
+        }
+    }
     if message == WM_INITDIALOG {
         // SAFETY: WM_INITDIALOG/user data contains the stable State box retained by Dialog until
         // after DestroyWindow; the callback borrows it immutably and uses Cell/RefCell for
@@ -1191,8 +1331,51 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 )
             } != 0
             {
-                description.lfHeight = description.lfHeight * 17 / 9;
                 description.lfWeight = 600;
+                {
+                    description.lfFaceName = [0; 32];
+                    let family = desktop::wide(desktop::panel::FONT_FAMILY);
+                    description.lfFaceName[..family.len()].copy_from_slice(&family);
+                    let mut body_description = description;
+                    body_description.lfWeight = 400;
+                    body_description.lfHeight = description.lfHeight * 10 / 9;
+                    // SAFETY: GDI copies the initialized LOGFONT. Settings retains the face
+                    // until Windows destroys all controls that borrow it.
+                    let body = unsafe { CreateFontIndirectW(&body_description) };
+                    if !body.is_null() {
+                        state.settings_font.set(body);
+                        // SAFETY: All siblings belong to the owned dialog. WM_SETFONT borrows
+                        // the retained font and does not transfer its ownership.
+                        unsafe {
+                            let mut control = GetWindow(window, GW_CHILD);
+                            while !control.is_null() {
+                                SendMessageW(control, WM_SETFONT, body as usize, 0);
+                                control = GetWindow(control, GW_HWNDNEXT);
+                            }
+                        }
+                    }
+                    let mut section_description = body_description;
+                    section_description.lfHeight = description.lfHeight * 5 / 4;
+                    section_description.lfWeight = 700;
+                    // SAFETY: The initialized LOGFONT is borrowed for creation. The dialog
+                    // retains ownership of the returned font until its controls are destroyed.
+                    let section = unsafe { CreateFontIndirectW(&section_description) };
+                    if !section.is_null() {
+                        state.section_font.set(section);
+                        let headings = if state.kind == SETTINGS {
+                            &SETTINGS_SECTION_HEADINGS[..]
+                        } else {
+                            &[121]
+                        };
+                        for &id in headings {
+                            // SAFETY: The owned static control borrows the retained dialog font.
+                            unsafe {
+                                SendDlgItemMessageW(window, id, WM_SETFONT, section as usize, 0)
+                            };
+                        }
+                    }
+                }
+                description.lfHeight = description.lfHeight * 17 / 9;
                 // SAFETY: The drawing DC is live on this UI thread; local text/geometry buffers
                 // match their lengths. Owned GDI objects are restored/deselected before deletion;
                 // stock/system objects remain borrowed.
@@ -1204,6 +1387,15 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     // returns, with no retained Rust pointers.
                     unsafe {
                         SendDlgItemMessageW(window, 140, WM_SETFONT, heading as usize, 1);
+                        if state.kind == SETTINGS {
+                            SendDlgItemMessageW(
+                                window,
+                                SETTINGS_PAGE_HEADING,
+                                WM_SETFONT,
+                                heading as usize,
+                                1,
+                            );
+                        }
                     }
                 }
             }
@@ -1211,6 +1403,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
         match state.kind {
             SETTINGS => settings_init(state),
             ABOUT => {
+                // SAFETY: The captionless window copies the accessible title during this call.
+                unsafe {
+                    SetWindowTextW(window, desktop::wide("About StarRupture Overlay").as_ptr())
+                };
+                if let Some(style) = &state.settings_style {
+                    style.install(window);
+                }
                 if let Err(error) = crate::icons::set_about(window) {
                     eprintln!("About icon unavailable: {error}");
                 }
@@ -1268,12 +1467,102 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
     // DestroyWindow; the callback borrows it immutably and uses Cell/RefCell for mutation.
     let state = unsafe { &*pointer };
     match message {
+        WM_NCHITTEST if matches!(state.kind, SETTINGS | ABOUT) => {
+            use windows_sys::Win32::Graphics::Gdi::{PtInRect, ScreenToClient};
+            let mut point = POINT {
+                x: l as i16 as i32,
+                y: (l >> 16) as i16 as i32,
+            };
+            let mut close = RECT::default();
+            let mut header = RECT {
+                bottom: settings_style::HEADER_BOTTOM,
+                ..Default::default()
+            };
+            // SAFETY: The initialized buffers are used synchronously with the dialog and Close button.
+            unsafe {
+                GetWindowRect(GetDlgItem(window, SETTINGS_CLOSE), &mut close);
+                let on_close = PtInRect(&close, point) != 0;
+                ScreenToClient(window, &mut point);
+                MapDialogRect(window, &mut header);
+                if !on_close && (0..header.bottom).contains(&point.y) {
+                    SetWindowLongPtrW(window, DWLP_MSGRESULT as i32, HTCAPTION as isize);
+                    return 1;
+                }
+            }
+            0
+        }
+        WM_TIMER if state.kind == SETTINGS && w == updates::TIMER => {
+            state.updates.poll(state);
+            1
+        }
+        WM_SIZE if let Some(style) = &state.settings_style => {
+            style.update_region(window);
+            0
+        }
+        WM_DPICHANGED if state.kind == SETTINGS => {
+            set_settings_icon(window);
+            0
+        }
+        WM_ERASEBKGND
+            if w != 0
+                && let Some(style) = &state.settings_style =>
+        {
+            i32::from(style.background(window, w as _, state.settings_page.get())) as isize
+        }
+        WM_SYSCOLORCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED
+            if let Some(style) = &state.settings_style =>
+        {
+            style.refresh(window);
+            0
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX
+            if w != 0
+                && l != 0
+                && let Some(style) = &state.settings_style =>
+        {
+            style.control_colour(message, w as _, l as HWND) as isize
+        }
         WM_NOTIFY if state.kind == SETTINGS && l != 0 => {
             // SAFETY: For WM_NOTIFY, nonzero lParam points to the notification header for this
             // synchronous callback; only the header is read.
             let notice = unsafe { &*(l as *const NMHDR) };
-            if notice.idFrom == 155 && notice.code == TCN_SELCHANGE {
-                settings_tab(state);
+            if notice.idFrom == SETTINGS_NAV as usize
+                && notice.code == NM_CUSTOMDRAW
+                && let Some(style) = &state.settings_style
+            {
+                // SAFETY: The list view supplied a synchronous custom-draw notification.
+                let draw = unsafe { &*(l as *const NMLVCUSTOMDRAW) };
+                let result = style.draw_navigation(draw, state.settings_page.get());
+                // SAFETY: This is the Settings dialog on its own UI thread. WM_NOTIFY requires
+                // setting its message result before returning TRUE from the dialog procedure.
+                unsafe { SetWindowLongPtrW(window, DWLP_MSGRESULT as i32, result as isize) };
+                return 1;
+            }
+            if notice.idFrom == SETTINGS_NAV as usize && notice.code == LVN_ITEMCHANGED {
+                // SAFETY: This list-view notification carries an NMLISTVIEW for the duration
+                // of the callback. The header was checked before reading its item fields.
+                let change = unsafe { &*(l as *const NMLISTVIEW) };
+                if change.uChanged & LVIF_STATE != 0
+                    && change.uNewState & LVIS_SELECTED != 0
+                    && change.uOldState & LVIS_SELECTED == 0
+                    && let Some(&(page, _, label)) = SETTINGS_PAGES.get(change.iItem as usize)
+                {
+                    state.settings_page.set(page);
+                    text(window, SETTINGS_PAGE_HEADING, label);
+                    refresh_settings_page(state);
+                }
+            }
+            0
+        }
+        WM_DRAWITEM
+            if l != 0
+                && settings_style::is_combo(w as i32)
+                && let Some(style) = &state.settings_style =>
+        {
+            // SAFETY: Windows lends the corresponding DRAWITEMSTRUCT during the callback.
+            let draw = unsafe { &*(l as *const DRAWITEMSTRUCT) };
+            if draw.CtlType == ODT_COMBOBOX {
+                style.draw_combo_item(draw);
                 return 1;
             }
             0
@@ -1282,49 +1571,31 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             // SAFETY: This owner-draw message supplies the matching live native structure; the
             // callback only borrows it for the duration of message handling.
             let item = unsafe { &*(l as *const DRAWITEMSTRUCT) };
-            // SAFETY: These synchronous messages target owned UI controls/windows; scalar
-            // parameters or initialized text/message buffers remain live until the call returns,
-            // with no retained Rust pointers.
-            let font = unsafe { SendDlgItemMessageW(window, 121, WM_GETFONT, 0, 0) };
-            let previous_font =
-                // SAFETY: The drawing DC is live on this UI thread; local text/geometry buffers
-                // match their lengths. Owned GDI objects are restored/deselected before deletion;
-                // stock/system objects remain borrowed.
-                unsafe { windows_sys::Win32::Graphics::Gdi::SelectObject(item.hDC, font as _) };
-            // SAFETY: The drawing DC is live on this UI thread; local text/geometry buffers match
-            // their lengths. Owned GDI objects are restored/deselected before deletion;
-            // stock/system objects remain borrowed.
+            use windows_sys::Win32::Graphics::Gdi::*;
+            // SAFETY: The owner-draw notification supplies the borrowed DC. Restore both
+            // the selected font and the DC's drawing colours before returning.
             unsafe {
-                windows_sys::Win32::Graphics::Gdi::FillRect(
-                    item.hDC,
-                    &item.rcItem,
-                    windows_sys::Win32::Graphics::Gdi::GetSysColorBrush(
-                        windows_sys::Win32::Graphics::Gdi::COLOR_3DFACE,
-                    ),
-                );
-            }
-            crate::status::draw_dot(
-                item.hDC,
-                item.rcItem,
-                state.context.connection.borrow().indicator_colour(),
-                // SAFETY: These Win32 queries use scalar values or borrowed handles, validate
-                // native handle identity themselves, and neither dereference Rust memory nor
-                // transfer ownership.
-                unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(window) }.max(96),
-                // SAFETY: These Win32 queries use scalar values or borrowed handles, validate
-                // native handle identity themselves, and neither dereference Rust memory nor
-                // transfer ownership.
-                unsafe {
-                    windows_sys::Win32::Graphics::Gdi::GetSysColor(
-                        windows_sys::Win32::Graphics::Gdi::COLOR_3DFACE,
-                    )
-                },
-            );
-            // SAFETY: The drawing DC is live on this UI thread; local text/geometry buffers match
-            // their lengths. Owned GDI objects are restored/deselected before deletion;
-            // stock/system objects remain borrowed.
-            unsafe {
-                windows_sys::Win32::Graphics::Gdi::SelectObject(item.hDC, previous_font);
+                let saved = SaveDC(item.hDC);
+                if saved != 0 {
+                    let font = SendDlgItemMessageW(window, 121, WM_GETFONT, 0, 0) as HFONT;
+                    if !font.is_null() {
+                        SelectObject(item.hDC, font);
+                    }
+                    let background = if state.settings_style.as_ref().is_some_and(|s| s.is_dark()) {
+                        desktop::panel::BODY
+                    } else {
+                        GetSysColor(COLOR_3DFACE)
+                    };
+                    desktop::panel::fill(item.hDC, &item.rcItem, background);
+                    crate::status::draw_dot(
+                        item.hDC,
+                        item.rcItem,
+                        state.context.connection.borrow().indicator_colour(),
+                        windows_sys::Win32::UI::HiDpi::GetDpiForWindow(window).max(96),
+                        background,
+                    );
+                    RestoreDC(item.hDC, saved);
+                }
             }
             1
         }
@@ -1372,17 +1643,58 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 }
                 (
                     SETTINGS,
-                    110 | 111 | 150 | 151 | 152 | 153 | 156 | 157 | 174 | 180 | 181 | 183 | 185
-                    | 187 | 189 | 191 | 193 | 204 | 205 | 207 | 209 | 210 | 211 | 212 | 215 | 216
-                    | 223 | 218 | 220 | 221 | 224 | 225 | 226,
+                    110
+                    | 111
+                    | 150
+                    | 151
+                    | 152
+                    | 153
+                    | 156
+                    | 157
+                    | 174
+                    | 180
+                    | 181
+                    | 183
+                    | 185
+                    | 187
+                    | 189
+                    | 191
+                    | 193
+                    | 204
+                    | 205
+                    | 207
+                    | 209
+                    | 210
+                    | 211
+                    | 212
+                    | 215
+                    | 216
+                    | 223
+                    | 218
+                    | 220
+                    | 221
+                    | 224
+                    | 225
+                    | 226
+                    | updates::ON_STARTUP,
                 ) if notification == BN_CLICKED
                     || notification == CBN_SELCHANGE
                     || notification == EN_CHANGE =>
                 {
                     if matches!(id, 150 | 152 | 174 | 180 | 181 | 187 | 216 | 225 | 226) {
-                        settings_tab(state);
+                        refresh_settings_page(state);
                     }
                     dirty(state);
+                }
+                (SETTINGS, updates::CHECK) if !state.context.diagnostic => {
+                    state.updates.start(state);
+                }
+                (SETTINGS, updates::RELEASE) if !state.context.diagnostic => {
+                    state.updates.open_release(window);
+                }
+                (SETTINGS | ABOUT, SETTINGS_CLOSE) => {
+                    // SAFETY: The native Close button uses the dialog's usual cancellation path.
+                    unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
                 }
                 (SETTINGS, IDOK) => match save_settings(state) {
                     // SAFETY: Only this UI/fixture owner destroys its HWND; boxed callback state

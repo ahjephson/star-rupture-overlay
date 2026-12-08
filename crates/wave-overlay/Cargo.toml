@@ -14,6 +14,7 @@ sha2.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+semver = "1"
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem", "System", "UI_Composition_Desktop", "Win32_System_WinRT_Composition"] }
 starrupture-observation-model = { path = "../observation-model" }
 starrupture-overlay-reader = { path = "../reader" }
@@ -21,6 +22,7 @@ starrupture-wave-core = { path = "../wave-core" }
 starrupture-assets = { path = "../assets" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",

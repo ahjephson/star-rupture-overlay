@@ -1,4 +1,6 @@
 //! User-scoped shell integration for Windows startup and desktop shortcuts.
+pub(crate) mod panel;
+
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     ffi::{OsStr, OsString},
