@@ -8,7 +8,7 @@ use starrupture_assets::codex::{Icon, Prepared};
 use starrupture_observation_model::recipe::{MAX_PINS, PIN_LIMIT_NOTICE};
 use starrupture_overlay_reader::{codex::Progress, recipe::Tracker};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::c_void,
     mem::size_of,
     ptr::null_mut,
@@ -161,6 +161,7 @@ struct Location {
     other_scroll: i32,
     detail_tab: usize,
     corporation_level: Option<u32>,
+    corporation_toggles: BTreeSet<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -241,6 +242,7 @@ struct State {
     detail_tab: usize,
     detail_tabs: bool,
     corporation_level: Option<u32>,
+    corporation_toggles: BTreeSet<u32>,
     heights: Vec<DetailSize>,
     details: Vec<view::Detail>,
     producer: Option<view::Detail>,
@@ -271,6 +273,7 @@ impl State {
             other_scroll: self.other_scroll,
             detail_tab: self.detail_tab,
             corporation_level: self.corporation_level,
+            corporation_toggles: self.corporation_toggles.clone(),
         }
     }
 
@@ -281,6 +284,7 @@ impl State {
         self.tab = previous.tab;
         self.query = previous.query;
         self.corporation_level = previous.corporation_level;
+        self.corporation_toggles = previous.corporation_toggles;
         self.top = 0;
         self.refresh(previous.entry.clone());
         if previous
@@ -316,6 +320,7 @@ impl State {
     fn open_row(&mut self, index: usize) {
         if self.selected != index {
             self.corporation_level = None;
+            self.corporation_toggles.clear();
             self.select(index);
         }
     }
@@ -342,10 +347,23 @@ impl State {
         self.details = self
             .rows
             .get(index)
-            .map(|row| {
-                view::details(&self.prepared.catalogue, &self.progress, row, self.corporation_level)
-            })
+            .map(|row| view::details(&self.prepared.catalogue, &self.progress, row))
             .unwrap_or_default();
+        if self.tab == Tab::Corporations {
+            let mut expanded = true;
+            self.details.retain(|detail| {
+                if let Some(state) = view::corporation_level_expanded(
+                    detail,
+                    self.corporation_level,
+                    &self.corporation_toggles,
+                ) {
+                    expanded = state;
+                    true
+                } else {
+                    expanded
+                }
+            });
+        }
         self.producer = self
             .details
             .last()
@@ -354,7 +372,8 @@ impl State {
             .flatten();
         self.detail_tabs = self.details.iter().any(|row| row.produced)
             && self.rows.get(index).is_some_and(|row| {
-                matches!(&row.key, Entry::Building(id) if self.prepared.catalogue.buildings[id]
+                view::upgrades_visible(&self.progress)
+                    && matches!(&row.key, Entry::Building(id) if self.prepared.catalogue.buildings[id]
                     .unlocks.iter().any(|rule| matches!(rule, starrupture_assets::codex::BuildingUnlock::Upgrade { .. })))
             });
         self.measure_details();
@@ -451,6 +470,7 @@ impl Window {
             detail_tab: 0,
             detail_tabs: false,
             corporation_level: None,
+            corporation_toggles: BTreeSet::new(),
             heights: Vec::new(),
             details: Vec::new(),
             producer: None,
@@ -579,7 +599,9 @@ impl Window {
     }
 
     pub fn open_item(&mut self, item: &str, from_open_window: bool) {
-        if !self.state.prepared.catalogue.items.contains_key(item) {
+        if !self.state.prepared.catalogue.items.contains_key(item)
+            || !view::item_visible(&self.state.prepared.catalogue, &self.state.progress, item)
+        {
             return;
         }
         let state = &mut *self.state;
@@ -587,6 +609,7 @@ impl Window {
         state.tab = Tab::Production;
         state.query.clear();
         state.corporation_level = None;
+        state.corporation_toggles.clear();
         state.top = 0;
         state.hover = None;
         state.refresh(Some(Entry::Item(item.into())));
@@ -743,7 +766,10 @@ impl Window {
             let eligible = |id: &str| {
                 s.progress.research.contains(id) && tracker.catalogue.recipes.contains_key(id)
             };
-            let key = s.rows.get(s.selected).and_then(|row| super::pins::key(catalogue, &row.key));
+            let key = s
+                .rows
+                .get(s.selected)
+                .and_then(|row| super::pins::key(catalogue, &s.progress, &row.key));
             if let Some((id, add)) = s.pin_action.take() {
                 if !add {
                     tracker.control.remove(&id);
@@ -1463,7 +1489,10 @@ impl State {
                     return (slot < detail.tiles.len() && (x - left) % pitch < pitch - TILE_GAP)
                         .then_some(Hit::Tile(index, slot));
                 }
-                return (detail.link.is_some() || detail.warm_icon).then_some(Hit::Detail(index));
+                return (detail.link.is_some()
+                    || detail.warm_icon
+                    || detail.level_status.is_some())
+                .then_some(Hit::Detail(index));
             }
         }
         None
@@ -1488,7 +1517,22 @@ impl State {
                 }
                 return false;
             }
-            Hit::Detail(index) => self.details[index].link.clone(),
+            Hit::Detail(index) => {
+                let detail = &self.details[index];
+                if detail.level_status.is_some()
+                    && let Some(level) = detail.corporation_level
+                {
+                    if !self.corporation_toggles.remove(&level) {
+                        self.corporation_toggles.insert(level);
+                    }
+                    let scroll = self.scroll;
+                    self.select(self.selected);
+                    self.scroll = scroll.min(self.scroll_max());
+                    self.hover = None;
+                    return false;
+                }
+                detail.link.clone()
+            }
             Hit::Producer => self.producer.as_ref().and_then(|detail| detail.link.clone()),
             Hit::DetailTab(tab) => {
                 if self.detail_tab != tab {
@@ -1514,6 +1558,7 @@ impl State {
             }
             let source = self.location();
             self.corporation_level = corporation_level;
+            self.corporation_toggles.clear();
             self.tab = tab;
             if tab.search_enabled() {
                 self.query.clear();
@@ -1629,10 +1674,29 @@ fn paint_detail(
         };
         d.label(&s.text, &detail.heading, bounds, colour, inner);
         if let Some(status) = detail.level_status {
+            let expanded = view::corporation_level_expanded(
+                detail,
+                s.corporation_level,
+                &s.corporation_toggles,
+            )
+            .unwrap_or(false);
+            let accent = if hover {
+                CYAN
+            } else {
+                colour
+            };
+            let x = right - 12;
+            let y = top + 16;
+            let triangle = if expanded {
+                [point(x - 5, y - 2), point(x + 5, y - 2), point(x, y + 3)]
+            } else {
+                [point(x - 2, y - 5), point(x - 2, y + 5), point(x + 3, y)]
+            };
+            d.polygon(&triangle, accent, accent);
             let badge = x + d.label_width(&s.text, &detail.heading) + 10;
             let y = top + 16;
             match status {
-                LevelStatus::Unlocked => d.polygon(
+                LevelStatus::Unlocked | LevelStatus::Max => d.polygon(
                     &[
                         point(badge, y),
                         point(badge + 2, y - 2),
@@ -1869,7 +1933,7 @@ fn paint(dc: HDC, s: &mut State) {
                 hovered: s.hover == Some(Hit::Row(i)),
             },
         );
-        let pinned = super::pins::key(&s.prepared.catalogue, &row.key)
+        let pinned = super::pins::key(&s.prepared.catalogue, &s.progress, &row.key)
             .is_some_and(|key| s.pinned.contains(&key));
         if pinned {
             d.label(
@@ -2296,6 +2360,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
                 s.query = query;
                 s.top = 0;
                 s.corporation_level = None;
+                s.corporation_toggles.clear();
                 s.refresh(None);
                 show_search_clear(s.clear_search, !s.query.is_empty());
                 // SAFETY: Invalidation queues paint for the Codex window.
@@ -2326,6 +2391,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
                     s.tab = tab;
                     s.top = 0;
                     s.corporation_level = None;
+                    s.corporation_toggles.clear();
                     s.refresh(None);
                     sync_search = true;
                 }
@@ -2529,6 +2595,7 @@ mod tests {
             other_scroll: 0,
             detail_tab: 0,
             corporation_level: None,
+            corporation_toggles: BTreeSet::new(),
         };
         let mut history = History::default();
         assert!(history.step(Back).is_none());

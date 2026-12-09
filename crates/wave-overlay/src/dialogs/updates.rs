@@ -175,7 +175,7 @@ pub(crate) fn compare_installed(latest: &Version) -> Result<Ordering> {
 }
 
 pub(crate) fn open_release(window: HWND, version: &Version) -> Result<()> {
-    desktop::open(window, &format!("{}/releases/tag/v{version}", env!("CARGO_PKG_REPOSITORY")))
+    desktop::open(window, format!("{}/releases/tag/v{version}", env!("CARGO_PKG_REPOSITORY")))
 }
 
 struct Internet(*mut c_void);

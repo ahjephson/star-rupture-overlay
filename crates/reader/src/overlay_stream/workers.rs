@@ -233,7 +233,7 @@ impl Hub {
     pub fn publish_raid(
         &self,
         epoch: u64,
-        value: Option<starrupture_observation_model::raid::Sample>,
+        value: starrupture_observation_model::overlay_stream::RaidReading,
     ) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.gameplay_ready && s.seed.as_ref().is_some_and(|seed| seed.epoch == epoch) {

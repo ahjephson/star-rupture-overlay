@@ -22,6 +22,8 @@ pub enum GameExit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct Preferences {
+    #[serde(default)]
+    pub(crate) format_version: u8,
     pub compass_enabled: bool,
     pub codex_enabled: bool,
     pub codex_shortcut: CodexShortcut,
@@ -127,7 +129,7 @@ pub struct MinimapSettings {
 impl Default for MinimapSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             view: MinimapView::NorthUp,
             size: MinimapSize::Medium,
             transparency: 0,
@@ -184,7 +186,7 @@ impl Default for RailTooltipSettings {
             aim_delay_ms: 250,
             size: RailTooltipSize::Standard,
             show_diagnostics: true,
-            show_endpoint_names: false,
+            show_endpoint_names: true,
         }
     }
 }
@@ -276,9 +278,12 @@ impl Preferences {
             && self.codex_shortcut.modifiers == self.recipe_tracker.modifiers
     }
 }
+const PREFERENCES_FORMAT_VERSION: u8 = 1;
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            format_version: PREFERENCES_FORMAT_VERSION,
             compass_enabled: true,
             codex_enabled: true,
             codex_shortcut: CodexShortcut::default(),
@@ -287,7 +292,7 @@ impl Default for Preferences {
             raid_estimate: false,
             wave_stages: WaveStages::default(),
             startup_notification: true,
-            check_updates_on_startup: false,
+            check_updates_on_startup: true,
             check_updates_daily: false,
             compass: CompassSettings::default(),
             minimap: MinimapSettings::default(),
@@ -305,7 +310,7 @@ impl Default for RecipeSettings {
             double_click_pin: true,
             key: 0x58,
             modifiers: 1,
-            position: 1,
+            position: Self::LEFT_POSITION,
             scale: 100,
         }
     }
@@ -404,6 +409,12 @@ pub fn load(path: &Path) -> Result<Preferences> {
     preferences.minimap.validate()?;
     preferences.rail_tooltip.validate()?;
     preferences.codex_shortcut.validate()?;
+    if preferences.format_version == 0 {
+        // Give existing installs the left layout once. The next Settings save
+        // writes the format version alongside the player's chosen position.
+        preferences.recipe_tracker.position = RecipeSettings::LEFT_POSITION;
+        preferences.format_version = PREFERENCES_FORMAT_VERSION;
+    }
     Ok(preferences)
 }
 pub fn save(path: &Path, preferences: Preferences) -> Result<()> {
@@ -505,7 +516,30 @@ mod tests {
             .join(format!("{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("preferences.json");
-        assert_eq!(load(&path).unwrap(), Preferences::default());
+        let fresh = load(&path).unwrap();
+        assert_eq!(fresh, Preferences::default());
+        assert!(fresh.check_updates_on_startup);
+        assert!(!fresh.check_updates_daily);
+        assert!(fresh.minimap.enabled);
+        assert!(fresh.rail_tooltip.show_endpoint_names);
+        assert_eq!(fresh.recipe_tracker.position, RecipeSettings::LEFT_POSITION);
+
+        fs::write(
+            &path,
+            br#"{"recipeTracker":{"position":2,"scale":125},"minimap":{"enabled":false}}"#,
+        )
+        .unwrap();
+        let mut upgraded = load(&path).unwrap();
+        assert_eq!(upgraded.recipe_tracker.position, RecipeSettings::LEFT_POSITION);
+        assert_eq!(upgraded.recipe_tracker.scale, 125);
+        assert!(!upgraded.minimap.enabled);
+        assert!(upgraded.check_updates_on_startup && upgraded.rail_tooltip.show_endpoint_names);
+        upgraded.recipe_tracker.position = 2;
+        upgraded.check_updates_on_startup = false;
+        upgraded.rail_tooltip.show_endpoint_names = false;
+        save(&path, upgraded).unwrap();
+        assert_eq!(load(&path).unwrap(), upgraded);
+
         for game_exit in [GameExit::Ask, GameExit::Exit, GameExit::KeepRunning] {
             let settings = Preferences {
                 game_exit,

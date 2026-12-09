@@ -43,12 +43,20 @@ pub enum Payload {
     Ready,
     Menu(MenuSample),
     Compass(Option<crate::compass::Sample>),
-    Raid(Option<crate::raid::Sample>),
+    Raid(RaidReading),
     World(Box<WorldSample>),
     WaveUnavailable,
     NoWorld,
     Unavailable(String),
 }
+#[derive(Clone, Copy, Debug)]
+pub enum RaidReading {
+    Sample(crate::raid::Sample),
+    FirstUpgradeRequired,
+    NoEstimate,
+    ReadFailed,
+}
+
 #[derive(Debug)]
 pub struct Message {
     pub version: u32,

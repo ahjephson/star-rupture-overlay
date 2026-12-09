@@ -2,7 +2,9 @@
 mod core;
 mod corporations;
 pub use core::Core;
+pub(crate) use core::HighestCoreTier;
 pub use corporations::CorporationProgress;
+mod discovery;
 mod live;
 pub use crate::live_context::resident::rail::{
     BuildingEndpoint as RailBuildingEndpoint, Observation as RailObservation,
@@ -19,11 +21,11 @@ use jmap_dumper::{
     },
 };
 pub(crate) use live::LandmarkUnlocks;
-pub use live::{Progress, observe};
+pub use live::{Progress, RailAvailability, observe};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use starrupture_observation_model::{
-    codex::{BuildingRoot, Defaults, NativeContext},
+    codex::{BuildingRoot, Defaults, NativeContext, asset_id},
     shutdown::StopSignal,
 };
 use std::{
@@ -197,10 +199,10 @@ async fn object_array(ctx: &Ctx, owner: u64, name: &str) -> Result<Value> {
     ensure!(raw == other && stamp(ctx, owner).await? == before, "Array content/owner changed");
     Ok(json!({"owner":before,"offset":p.offset_internal().read().await?,"count":n,"objects":rows}))
 }
-async fn soft_asset_path(ctx: &Ctx, owner: u64, name: &str) -> Result<Value> {
+async fn base_core_asset(ctx: &Ctx, owner: u64) -> Result<String> {
     let before = stamp(ctx, owner).await?;
     let class = before["class"].as_u64().context("Soft reference owner class")?;
-    let p = field(ctx, class, name).await?;
+    let p = field(ctx, class, "BaseCoreData").await?;
     ensure!(
         p.zfield().cast_flags().await?.contains(K::CASTCLASS_FSoftObjectProperty),
         "Expected soft object property"
@@ -219,25 +221,32 @@ async fn soft_asset_path(ctx: &Ctx, owner: u64, name: &str) -> Result<Value> {
         let Ok(package) = first else {
             continue;
         };
-        if !package.starts_with("/Game/") || package.contains('.') {
+        if !package.starts_with("/Game/") || !asset_id(&package) {
             continue;
         }
-        let asset =
-            Ptr::<FName>::new(owner + offset + (at + width) as u64, ctx.clone())?.read().await?;
-        ensure!(
-            !asset.is_empty() && asset != "None" && !asset.contains('/'),
-            "Soft reference asset name"
-        );
-        candidates.push(json!({"package":package,"asset":asset,"namePairOffset":at}));
+        if let Ok(asset) =
+            Ptr::<FName>::new(owner + offset + (at + width) as u64, ctx.clone())?.read().await
+        {
+            candidates.push((package, asset));
+        }
     }
-    ensure!(candidates.len() == 1, "Soft reference name pair must be unique");
     let mut second = vec![0; size];
     ctx.read_buf(owner + offset, &mut second).await?;
     ensure!(raw == second && stamp(ctx, owner).await? == before, "Soft reference changed");
-    Ok(
-        json!({"owner":before,"field":name,"offset":offset,"size":size,"value":candidates.remove(0),"scope":"finite reflected-field name-pair discovery; not a recurring app lookup"}),
-    )
+    select_base_core_package(candidates)
 }
+
+fn select_base_core_package(pairs: Vec<(String, String)>) -> Result<String> {
+    // The Base Core data asset is the principal object in its package. Words in the
+    // surrounding soft pointer can also decode as names, but do not form this pair.
+    let mut matching = pairs.into_iter().filter_map(|(package, asset)| {
+        package.rsplit_once('/').is_some_and(|(_, name)| name == asset).then_some(package)
+    });
+    let package = matching.next().context("Base Core asset name pair unavailable")?;
+    ensure!(matching.next().is_none(), "Base Core asset name pair must be unique");
+    Ok(package)
+}
+
 /// Read soft references without resolving/loading the pointed-to objects.
 async fn weapon_mod_assets(ctx: &Ctx, owner: u64) -> Result<Vec<String>> {
     let before = stamp(ctx, owner).await?;
@@ -496,7 +505,7 @@ async fn capture(
         });
     }
     let settings = default_object(ctx, settings_class).await?;
-    let core = soft_asset_path(ctx, settings, "BaseCoreData").await?;
+    let core_asset = base_core_asset(ctx, settings).await?;
     let (component, recovered) =
         component(ctx, state, quest_class, &base.identity.executable_sha256, directory).await?;
     let component_proof = crate::recipe::allocation(ctx, component).await?;
@@ -527,7 +536,7 @@ async fn capture(
         buildings,
         weapon_classes,
         weapon_mod_assets,
-        core_asset: core["value"]["package"].as_str().context("Core asset")?.into(),
+        core_asset,
         defaults,
     };
     context.validate().map_err(anyhow::Error::msg)?;
@@ -580,4 +589,25 @@ pub fn prepare<T>(
         ensure!(fresh == context, "Codex native scope changed during extraction");
         Ok(value)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_base_core_package;
+
+    #[test]
+    fn base_core_reference_requires_one_matching_package_and_asset_name() {
+        let expected = "/Game/Chimera/Example/CoreSettings";
+        let valid = || (expected.into(), "CoreSettings".into());
+        let noise = || ("/Game/Chimera/Example/Unrelated_17".into(), "None_23".into());
+        assert_eq!(select_base_core_package(vec![noise(), valid()]).unwrap(), expected);
+        assert!(select_base_core_package(vec![noise()]).is_err());
+        assert!(
+            select_base_core_package(vec![
+                valid(),
+                ("/Game/Chimera/Other/CoreSettings".into(), "CoreSettings".into()),
+            ])
+            .is_err()
+        );
+    }
 }

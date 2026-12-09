@@ -198,6 +198,18 @@ impl Drop for Panel {
     }
 }
 impl Panel {
+    pub(super) fn diagnostic_visible(&self) -> bool {
+        // SAFETY: The panel owns this window on the UI thread.
+        !self.window.is_null() && unsafe { IsWindowVisible(self.window) } != 0
+    }
+
+    pub(super) fn diagnostic_rendering(&self) -> &'static str {
+        match self.worker.as_ref().and_then(|worker| worker.shared.0.try_lock().ok()) {
+            Some(state) if state.failed => "Could not load minimap terrain assets",
+            _ => "Waiting for a complete minimap frame",
+        }
+    }
+
     pub(super) fn status(&self) -> &'static str {
         self.status
     }

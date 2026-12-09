@@ -624,6 +624,7 @@ mod tests {
         connection.update(GameStatus::Running {
             pid: 42,
             creation_ticks: 123,
+            details: Default::default(),
             executable: "StarRupture.exe".into(),
             supported: false,
         });
@@ -631,6 +632,7 @@ mod tests {
         connection.update(GameStatus::Running {
             pid: 42,
             creation_ticks: 123,
+            details: Default::default(),
             executable: "StarRupture.exe".into(),
             supported: true,
         });

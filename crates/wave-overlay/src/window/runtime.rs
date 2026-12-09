@@ -85,6 +85,7 @@ impl Runtime {
             let mut reading = app.shared.lock().unwrap_or_else(|e| e.into_inner());
             reading.value = None;
             reading.raid = None;
+            reading.raid_reading = None;
             reading.menu = None;
             reading.compass = None;
             reading.minimap_sample = None;
@@ -95,6 +96,7 @@ impl Runtime {
             reading.navigation.set_minimap(desired.minimap);
             reading.navigation.set(false);
         }
+        app.panel_status = None;
         self.active = Some(desired);
         self.stop = Arc::new(StopSignal::default());
         if desired.any() {
@@ -139,6 +141,7 @@ pub(super) fn self_test_disabled(app: &mut App, window: HWND) -> Result<()> {
     disabled.compass_enabled = false;
     disabled.codex_enabled = false;
     disabled.recipe_tracker.enabled = false;
+    disabled.minimap.enabled = false;
     app.dialog_context.preferences.set(disabled);
     let weak_control = Arc::downgrade(&app.recipe.control);
     let control = app.recipe.control.clone();

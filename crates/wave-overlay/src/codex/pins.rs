@@ -16,14 +16,14 @@ pub(crate) struct Material {
     pub locked: bool,
 }
 
-pub(super) fn key(c: &Catalogue, entry: &super::view::Entry) -> Option<String> {
+pub(super) fn key(c: &Catalogue, p: &Progress, entry: &super::view::Entry) -> Option<String> {
     use super::view::Entry;
     match entry {
         Entry::Recipe {
             id,
             ..
         } => pinnable_recipe(c, id).then(|| id.clone()),
-        Entry::Building(id) => c
+        Entry::Building(id) if super::view::upgrades_visible(p) => c
             .buildings
             .get(id)?
             .unlocks
@@ -101,6 +101,9 @@ pub(crate) fn card(c: &Catalogue, p: &Progress, key: String) -> Option<Card> {
         });
     }
     if let Some(id) = key.strip_prefix("upgrade:") {
+        if !super::view::upgrades_visible(p) {
+            return None;
+        }
         let building = c.buildings.get(id)?;
         let (recipe, materials) = building.unlocks.iter().find_map(|unlock| match unlock {
             BuildingUnlock::Upgrade {

@@ -489,7 +489,7 @@ fn save_shortcut(path: &Path, executable: &Path, args: &OsStr) -> Result<()> {
     }
     Ok(())
 }
-pub fn open(owner: HWND, target: &str) -> Result<()> {
+pub fn open(owner: HWND, target: impl AsRef<OsStr>) -> Result<()> {
     let _com = Com::initialize()?;
     // SAFETY: The shell operation and target are terminated UTF-16 buffers live for this call; the
     // owner HWND is borrowed and no Rust allocation is handed to the shell.

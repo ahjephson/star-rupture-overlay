@@ -12,6 +12,7 @@ use starrupture_observation_model::shutdown::StopSignal;
 mod diagnostics;
 mod raid;
 mod render;
+mod support;
 pub(crate) use render::panel_points as hud_panel_points;
 mod runtime;
 mod startup;
@@ -72,6 +73,7 @@ struct Reading {
     compass: Option<starrupture_observation_model::compass::Sample>,
     minimap_sample: Option<starrupture_observation_model::compass::Sample>,
     minimap_session: u64,
+    raid_reading: Option<starrupture_observation_model::overlay_stream::RaidReading>,
     raid: Option<starrupture_observation_model::raid::Sample>,
     navigation: Arc<starrupture_observation_model::compass::Control>,
     no_world: bool,
@@ -83,6 +85,7 @@ struct Reading {
 }
 struct App {
     runtime: Option<runtime::Runtime>,
+    panel_status: Option<support::PanelStatus>,
     compass: crate::compass::Panel,
     raid: Option<raid::Row>,
     wave_height: Option<i32>,
@@ -301,6 +304,9 @@ unsafe fn tick(window: HWND) {
         .map(|status| raid::row(status, preferences.raid_estimate, preferences.countdown_format));
     let fresh_raid = a.raid != raid;
     a.raid = raid;
+    if visible && crate::compass::focused(a.game) && crate::compass::gameplay_cursor() {
+        support::remember(a);
+    }
     if !a.countdown_eligible && a.raid.is_none() {
         // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles;
         // native position/style values are scalar, and referenced menu/state objects remain alive
@@ -397,17 +403,18 @@ unsafe fn update_connection(window: HWND) {
     if a.preview.is_some() {
         return;
     }
-    let changed = {
+    let (changed, diagnostics_ready) = {
         let reading = a.shared.lock().unwrap_or_else(|error| error.into_inner());
         let mut previous = a.dialog_context.connection.borrow_mut();
-        if *previous != reading.connection {
+        let changed = *previous != reading.connection;
+        if changed {
             *previous = reading.connection.clone();
-            true
-        } else {
-            false
         }
+        (changed, support::available(a, &reading))
     };
-    if changed {
+    let diagnostics_changed =
+        a.dialog_context.diagnostics_ready.replace(diagnostics_ready) != diagnostics_ready;
+    if changed || diagnostics_changed {
         a.dialogs.refresh_about();
     }
     let connection = a.dialog_context.connection.borrow();
@@ -544,7 +551,10 @@ unsafe fn menu(window: HWND) {
     let Some(a) = (unsafe { app(window) }) else {
         return;
     };
-    let connection = a.shared.lock().unwrap_or_else(|error| error.into_inner()).connection.clone();
+    let (connection, diagnostics_ready) = {
+        let reading = a.shared.lock().unwrap_or_else(|error| error.into_inner());
+        (reading.connection.clone(), support::available(a, &reading))
+    };
     let running = connection.running() || a.preview.is_some();
     let hidden = a.hidden;
     let launching = a.launch.pending();
@@ -582,6 +592,12 @@ unsafe fn menu(window: HWND) {
     entries.extend([
         action(6, "Settings…", false),
         action(7, "About…", true),
+        MenuEntry {
+            id: 8,
+            label: "Save diagnostics…",
+            disabled: !diagnostics_ready,
+            divider_after: true,
+        },
         action(4, "Exit", false),
     ]);
     let Some(menu) = TrayMenu::new(window, &connection, launching, entries) else {
@@ -640,6 +656,10 @@ unsafe fn menu(window: HWND) {
         7 => unsafe {
             open_dialog(window, dialogs::ABOUT, context);
         },
+        // SAFETY: The request queues only a command to the retained, UI-owned HWND.
+        8 => unsafe {
+            PostMessageW(window, dialogs::SAVE_DIAGNOSTICS, 0, 0);
+        },
         _ => {}
     }
 }
@@ -663,6 +683,21 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
             unsafe {
                 update_connection(window);
+            }
+            0
+        }
+        dialogs::SAVE_DIAGNOSTICS => {
+            // SAFETY: The report copies only owned scalar and static metadata. The App borrow
+            // ends before the file dialog enters its own message loop.
+            if let Some(report) = (unsafe { app(window) }).and_then(|app| support::report(app)) {
+                let requested = w as HWND;
+                // SAFETY: IsWindow validates the supplied dialog handle before it is used.
+                let owner = if !requested.is_null() && unsafe { IsWindow(requested) } != 0 {
+                    requested
+                } else {
+                    window
+                };
+                support::save(owner, &report);
             }
             0
         }
@@ -1212,6 +1247,7 @@ pub fn run() -> Result<()> {
         preferences_path,
         config: path,
         diagnostic: false,
+        diagnostics_ready: Rc::new(Cell::new(false)),
         minimap_status: Rc::new(RefCell::new(String::new())),
         recipe_status: Rc::new(RefCell::new(String::new())),
     };
@@ -1221,6 +1257,7 @@ pub fn run() -> Result<()> {
         compass: None,
         minimap_sample: None,
         minimap_session: 0,
+        raid_reading: None,
         raid: None,
         navigation: Arc::new(Default::default()),
         no_world: false,
@@ -1256,6 +1293,7 @@ pub fn run() -> Result<()> {
     }
     let mut app = Box::new(App {
         runtime: None,
+        panel_status: None,
         compass: crate::compass::Panel::default(),
         raid: None,
         wave_height: None,
@@ -1572,6 +1610,7 @@ fn reader(
                     r.compass = None;
                     r.minimap_sample = None;
                     r.raid = None;
+                    r.raid_reading = None;
                     r.gameplay_ready = false;
                 }
                 Update::Menu(menu, at, ready) => {
@@ -1582,13 +1621,24 @@ fn reader(
                     if !ready {
                         r.compass = None;
                         r.raid = None;
+                        r.raid_reading = None;
                     }
                     if menu || !ready {
                         r.minimap_sample = None;
                     }
                     r.menu = Some((menu, at));
                 }
-                Update::Raid(value) => r.raid = value,
+                Update::Raid(reading) => {
+                    use starrupture_observation_model::overlay_stream::RaidReading;
+                    r.raid_reading = Some(reading);
+                    match reading {
+                        RaidReading::Sample(sample) => r.raid = Some(sample),
+                        RaidReading::FirstUpgradeRequired | RaidReading::NoEstimate => {
+                            r.raid = None
+                        }
+                        RaidReading::ReadFailed => {}
+                    }
+                }
                 Update::World(value) => {
                     r.no_world = false;
                     r.value = Some(value);
@@ -1604,6 +1654,7 @@ fn reader(
                     r.compass = None;
                     r.minimap_sample = None;
                     r.raid = None;
+                    r.raid_reading = None;
                     eprintln!("No local gameplay world loaded; overlay hidden.");
                 }
                 Update::Unavailable(reason) => {
@@ -1617,6 +1668,7 @@ fn reader(
                     r.compass = None;
                     r.minimap_sample = None;
                     r.raid = None;
+                    r.raid_reading = None;
                 }
             }
             drop(r);

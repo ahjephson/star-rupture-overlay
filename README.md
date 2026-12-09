@@ -10,7 +10,7 @@ This unofficial Windows companion adds a rupture countdown, compass and optional
 
 ## What it does
 
-- Offers a minimap after the in-game map unlock. Enable it in **Settings → Minimap** and choose the orientation, size and landmarks.
+- Shows a minimap after the in-game map unlock. Choose its orientation, size and landmarks in **Settings → Minimap**.
 - Adds a floating compass showing the direction and distance to your personal map pin, with a visual arrival cue.
 - Shows the current rupture stage and time remaining, with a countdown that follows the game's simulation and pauses with it.
 - Pins up to three recipes in compact panels, remembers your choices per local world, and shows fresh research progress.
@@ -25,7 +25,7 @@ Download the app from [Releases](https://github.com/ahjephson/star-rupture-overl
 1. Download the **Windows x64 ZIP** from Releases. The GitHub **Source code** downloads are not the app.
 2. Extract the complete ZIP to a folder you want to keep. Keep the included files together.
 3. Open `starrupture-overlay.exe`, then start StarRupture and load your world. You can also choose **Start StarRupture** from the overlay's tray menu.
-4. Right-click the overlay icon in the Windows notification area for **Settings**, positioning controls and **Exit**. The icon may be under the notification area's hidden icons arrow.
+4. Right-click the overlay icon in the Windows notification area for **Settings**, **About**, **Save diagnostics**, and **Exit**. The icon may be under the notification area's hidden icons arrow.
 
 The app finds the running game automatically. Run it normally, without administrator rights. There is no installer or separate developer tool to install.
 

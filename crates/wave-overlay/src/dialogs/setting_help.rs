@@ -54,7 +54,7 @@ pub(super) const DESCRIPTIONS: &[(&[i32], *const u16)] = &[
     (&[232], w!("Compare this build with the latest stable release on GitHub.")),
     (&[233], w!("Open the newer version’s release notes in your browser.")),
     (
-        &[229, 180],
+        &[180],
         w!(
             "Show the current rupture stage and how much time remains. The countdown pauses with the game."
         ),
@@ -62,7 +62,7 @@ pub(super) const DESCRIPTIONS: &[(&[i32], *const u16)] = &[
     (
         &[170, 156],
         w!(
-            "Show long countdowns as hours and minutes, or display the whole time in minutes and seconds."
+            "Choose whether long countdowns show hours or total minutes. This also applies to the Base attack timer estimate."
         ),
     ),
     (
@@ -85,9 +85,9 @@ pub(super) const DESCRIPTIONS: &[(&[i32], *const u16)] = &[
         ),
     ),
     (
-        &[227, 225],
+        &[225],
         w!(
-            "Show charge and attack status for nearby Monoliths. This row can appear on its own when the Wave Timer is hidden."
+            "Show charge and attack status after you upgrade a Base Core for the first time in this world. This row can appear on its own when the Wave Timer is hidden."
         ),
     ),
     (

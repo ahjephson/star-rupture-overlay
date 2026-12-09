@@ -142,6 +142,7 @@ mod tests {
         GameStatus::Running {
             pid: 123,
             creation_ticks: 456,
+            details: Default::default(),
             executable: r"D:\Games\Game.exe".into(),
             supported,
         }

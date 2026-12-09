@@ -20,7 +20,7 @@ mod raid;
 #[path = "zipline_path.rs"]
 mod zipline_path;
 pub(super) use landmarks::supports_loading_screen;
-pub(crate) use raid::Bindings as RaidBindings;
+pub(crate) use raid::{Bindings as RaidBindings, Unlock as RaidUnlock};
 #[path = "rail.rs"]
 pub(crate) mod rail;
 #[cfg(test)]

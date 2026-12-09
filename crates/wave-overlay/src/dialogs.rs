@@ -29,6 +29,7 @@ pub const SETTINGS: u16 = 101;
 pub const ABOUT: u16 = 102;
 pub const NOTICES: u16 = 103;
 pub const EXIT_PROMPT: u16 = 104;
+pub const SAVE_DIAGNOSTICS: u32 = WM_APP + 41;
 pub const OPEN_NOTICES: u32 = WM_APP + 11;
 const REFRESH_ICON: u32 = WM_APP + 12;
 const SETTINGS_NAV: i32 = 155;
@@ -39,13 +40,15 @@ const SETTINGS_HEIGHT: i32 = 309;
 const SETTINGS_FOOTER: i32 = 282;
 const ABOUT_FOOTER: i32 = 272;
 const ABOUT_PATH: i32 = 124;
-const SETTINGS_SECTION_HEADINGS: [i32; 9] = [160, 164, 175, 172, 173, 208, 229, 194, 227];
+const SETTINGS_SECTION_HEADINGS: [i32; 7] = [160, 164, 175, 172, 173, 208, 194];
 const SETTINGS_GROUPS: [&str; 4] = ["App", "Timers", "Gameplay info", "Navigation"];
 // The first value indexes the existing page controls. The second indexes the sidebar group.
-const SETTINGS_PAGES: [(usize, i32, &str); 8] = [
+const BASE_ATTACK_PAGE: usize = 8;
+const SETTINGS_PAGES: [(usize, i32, &str); 9] = [
     (0, 0, "General"),
     (updates::PAGE, 0, "Updates"),
-    (1, 1, "Game timers"),
+    (1, 1, "Wave timer"),
+    (BASE_ATTACK_PAGE, 1, "Base attack timer"),
     (4, 2, "Codex"),
     (3, 2, "Pinned requirements"),
     (6, 2, "Rail tooltip"),
@@ -53,7 +56,6 @@ const SETTINGS_PAGES: [(usize, i32, &str); 8] = [
     (5, 3, "Minimap"),
 ];
 const WAVE_SELECT_ALL: i32 = 195;
-const GAME_TIMER_HEADINGS: [i32; 3] = [229, 194, 227];
 const WAVE_STAGE_FIELDS: [i32; 7] = [196, 197, 198, 199, 200, 201, 202];
 #[derive(Clone)]
 pub struct Context {
@@ -62,6 +64,7 @@ pub struct Context {
     pub preferences_path: PathBuf,
     pub config: Option<PathBuf>,
     pub diagnostic: bool,
+    pub diagnostics_ready: Rc<Cell<bool>>,
     pub minimap_status: Rc<RefCell<String>>,
     pub recipe_status: Rc<RefCell<String>>,
 }
@@ -73,6 +76,7 @@ impl Context {
             preferences_path: path,
             config: None,
             diagnostic: true,
+            diagnostics_ready: Rc::new(Cell::new(false)),
             minimap_status: Rc::new(RefCell::new(String::new())),
             recipe_status: Rc::new(RefCell::new(String::new())),
         }
@@ -302,6 +306,7 @@ fn selected(state: &State) -> Preferences {
     // pointers.
     let choice = unsafe { SendDlgItemMessageW(state.window.get(), 111, CB_GETCURSEL, 0, 0) };
     Preferences {
+        format_version: state.context.preferences.get().format_version,
         wave_enabled: checked(state.window.get(), 180),
         raid_enabled: checked(state.window.get(), 225),
         raid_estimate: checked(state.window.get(), 226),
@@ -899,17 +904,14 @@ fn refresh_settings_page(state: &State) {
     let page = state.settings_page.get();
     let groups = [
         vec![110, 111, 112, 113, 160, 161, 162, 164, 165, 191],
-        [180, 170, 156, WAVE_SELECT_ALL, 225, 226]
-            .into_iter()
-            .chain(GAME_TIMER_HEADINGS)
-            .chain(WAVE_STAGE_FIELDS)
-            .collect(),
+        [180, 170, 156, 194, WAVE_SELECT_ALL].into_iter().chain(WAVE_STAGE_FIELDS).collect(),
         vec![174, 192, 193, 175, 181, 182, 183, 184, 185, 186],
         std::iter::once(150).chain(RECIPE_FIELDS).collect(),
         vec![187, 188, 189, 190],
         vec![203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 223],
         (216..=222).chain([224]).collect(),
         updates::FIELDS.to_vec(),
+        vec![225, 226],
     ];
     for (index, ids) in groups.into_iter().enumerate() {
         for id in ids {
@@ -926,15 +928,17 @@ fn refresh_settings_page(state: &State) {
                 if index == 4 && id != 187 {
                     EnableWindow(GetDlgItem(window, id), i32::from(checked(window, 187)));
                 }
-                if index == 1 && !matches!(id, 180 | 225 | 229 | 227) {
+                if index == 1 && id != 180 {
                     let enabled = match id {
-                        226 => checked(window, 225),
                         156 | 170 => {
                             checked(window, 180) || (checked(window, 225) && checked(window, 226))
                         }
                         _ => checked(window, 180),
                     };
                     EnableWindow(GetDlgItem(window, id), i32::from(enabled));
+                }
+                if index == BASE_ATTACK_PAGE && id == 226 {
+                    EnableWindow(GetDlgItem(window, id), i32::from(checked(window, 225)));
                 }
                 if index == 2 && id != 174 {
                     let enabled = checked(window, 174)
@@ -1110,7 +1114,7 @@ fn save_settings(state: &State) -> Result<()> {
     Ok(())
 }
 const SUPPORTED_GAME: &str = "Update 3: Custom Game";
-const SUPPORTED_GAME_VERSION: &str = "0.4.0 (build 130045)";
+const SUPPORTED_GAME_VERSION: &str = "0.4.1 (build 131596)";
 fn refresh_about(state: &State) {
     let window = state.window.get();
     let connection = state.context.connection.borrow();
@@ -1139,6 +1143,7 @@ fn refresh_about(state: &State) {
     // SAFETY: The UI/fixture owns the dialog and its resource-template child handles; only scalar
     // enabled/theme/invalidation state is changed or queried, with no Rust pointer retained.
     unsafe {
+        EnableWindow(GetDlgItem(window, 146), i32::from(state.context.diagnostics_ready.get()));
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(
             GetDlgItem(window, 142),
             std::ptr::null(),
@@ -1692,6 +1697,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 (ABOUT, 127) => unsafe {
                     PostMessageW(state.owner, OPEN_NOTICES, 0, 0);
                 },
+                // SAFETY: Only a dialog handle and command cross the queued message boundary.
+                (ABOUT, 146) if state.context.diagnostics_ready.get() => unsafe {
+                    PostMessageW(state.owner, SAVE_DIAGNOSTICS, window as usize, 0);
+                },
                 (ABOUT, 128) => {
                     let details = support_details(&state.context.connection.borrow());
                     match clipboard(window, &details) {
@@ -1744,6 +1753,7 @@ mod tests {
         connection.update(crate::connection::GameStatus::Running {
             pid: 987654,
             creation_ticks: 123456,
+            details: Default::default(),
             executable: r"D:\Private user\Game.exe".into(),
             supported: true,
         });

@@ -385,11 +385,11 @@ mod cache_tests {
     static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
     fn catalogue() -> Result<Catalogue> {
         Ok(serde_json::from_value(serde_json::json!({
-            "version":11,"lock_icon":null,"corporations":{},"drill_recipe_outputs":{},
+            "version":crate::codex::CATALOGUE_VERSION,"lock_icon":null,"corporations":{},"drill_recipe_outputs":{},
             "context":{"version":2,"gameHash":"a".repeat(64),"stateClass":"/Game/Chimera/State.State_C","keeperClass":"/Game/Chimera/Keeper.Keeper_C","buildings":[{"id":"/Game/Chimera/Forge","category":1}],"weaponClasses":["/ChimeraWeapon/Pistol.Pistol_C"],"weaponModAssets":[],"coreAsset":"/Game/Chimera/Core","defaults":{"addPlatform":false,"addPillar":false,"recipeSeconds":10.0,"craftingLoopSeconds":0.0,"overwriteRecipeSeconds":-1.0,"useCraftingProcessor":true}},
             "items":{
-                "/Game/Chimera/Ore":{"name":"Calcium Ore","description":null,"icon":"/Game/Chimera/T_Ore"},
-                "/Game/Chimera/Items/I_ArmoryToken":{"name":"Armory Token","description":null,"icon":"/Game/Chimera/T_Ore"}
+                "/Game/Chimera/Ore":{"name":"Calcium Ore","description":null,"icon":"/Game/Chimera/T_Ore","raw_food":false},
+                "/Game/Chimera/Items/I_ArmoryToken":{"name":"Armory Token","description":null,"icon":"/Game/Chimera/T_Ore","raw_food":false}
             },
             "recipes":{"/Game/Chimera/CR_Ore":{"name":"Ore","output":{"item":"/Game/Chimera/Ore","quantity":2},"inputs":[{"item":"/Game/Chimera/Ore","quantity":1}],"producers":["/Game/Chimera/Forge"],"base_seconds":10.0,"icon":"/Game/Chimera/T_Ore","unlock":{"kind":"Building"}}},
             "buildings":{"/Game/Chimera/Forge":{"name":"Forge","icon":"/Game/Chimera/T_Ore","category":1,"materials":[],"add_platform":false,"add_pillar":false,"unlocks":[{"kind":"Corporation","id":"/Game/Chimera/Corp","name":"Corporation","level":1,"collection":null}],"core_progression":false,"crafting":null}},

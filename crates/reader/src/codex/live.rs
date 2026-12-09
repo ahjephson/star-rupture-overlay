@@ -8,6 +8,8 @@ type UpgradeSubmissions = BTreeMap<String, Vec<(String, u32)>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Progress {
     pub buildings: BTreeSet<String>,
+    pub picked_up_items: BTreeSet<String>,
+    pub mined_ignitium: bool,
     pub recipes: BTreeSet<String>,
     pub research: BTreeSet<String>,
     pub upgrade_submissions: UpgradeSubmissions,
@@ -227,18 +229,27 @@ impl Array {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum RailAvailability {
+    WaitingForGameplay,
+    WaitingForLayout,
+    LayoutUnavailable,
+    Ready,
+}
+
 pub fn observe(
     directory: &Path,
     stop: Arc<StopSignal>,
     pid: Option<u32>,
     context: &NativeContext,
     upgrade_recipes: &BTreeSet<String>,
-    rail_options: impl Fn() -> Option<super::RailOptions>,
+    requests: impl Fn(bool) -> (Option<super::RailOptions>, bool),
     mut publish: impl FnMut(
         bool,
         Option<Progress>,
         Option<super::RailObservation>,
         Option<CorporationProgress>,
+        RailAvailability,
     ),
 ) -> Result<()> {
     let budget = crate::platform::ReadBudget::new(stop.clone());
@@ -270,6 +281,8 @@ pub fn observe(
         let cores = super::core::Cores::bind(&ctx, state.target()).await.ok();
         let recipe_owner = Reference::bind(&ctx, state.target(), "CraftingRecipeOwner").await?;
         let owner = recipe_owner.target();
+        let pickup_history =
+            Array::bind(&ctx, owner, recipe_owner.target.0.class, "PickedUpItems", None).await.ok();
         let p = field(&ctx, recipe_owner.target.0.class, "UnlockableRecipesContainer").await?;
         ensure!(
             p.zfield().cast_flags().await?.contains(K::CASTCLASS_FStructProperty),
@@ -337,6 +350,8 @@ pub fn observe(
 
         let mut hints = BTreeMap::new();
         let mut next_progress = Instant::now();
+        let mut picked_up_items = BTreeSet::new();
+        let mut mined_ignitium = false;
         let mut next_dialog_progress = next_progress;
         let mut next_rail_bind = Instant::now();
         let mut rail = None;
@@ -353,7 +368,7 @@ pub fn observe(
             }
             let paused = ctx.read::<u8>(pause_address).await? & pause_mask != 0;
             let gameplay = !paused && ui.gameplay(&ctx, &base).await.unwrap_or(false);
-            let options = rail_options();
+            let (options, read_discovery) = requests(gameplay);
             if gameplay
                 && options.is_some()
                 && rail.is_none()
@@ -400,6 +415,15 @@ pub fn observe(
                 }
                 None
             };
+            let rail_availability = if rail_layout_unavailable {
+                RailAvailability::LayoutUnavailable
+            } else if rail.is_some() {
+                RailAvailability::Ready
+            } else if gameplay {
+                RailAvailability::WaitingForLayout
+            } else {
+                RailAvailability::WaitingForGameplay
+            };
             budget.renew(750);
             if !gameplay {
                 let corporation_progress = if !paused && Instant::now() >= next_dialog_progress {
@@ -418,11 +442,11 @@ pub fn observe(
                 } else {
                     None
                 };
-                publish(false, None, None, corporation_progress);
+                publish(false, None, None, corporation_progress, rail_availability);
                 next_progress = Instant::now();
-            } else if Instant::now() >= next_progress {
+            } else if read_discovery || Instant::now() >= next_progress {
                 if rail_source.is_some() {
-                    publish(true, None, rail_source.clone(), None);
+                    publish(true, None, rail_source.clone(), None, rail_availability);
                 }
                 let owned_equipment = if let Some((proof, entries)) = &quest {
                     let address = proof.0.address;
@@ -446,7 +470,23 @@ pub fn observe(
                     .context("Codex research list")?;
                 let corporation_state =
                     corporations.read(&ctx).await.context("Codex corporation progress")?;
+                if read_discovery {
+                    if let Some(history) = &pickup_history
+                        && let Ok(items) = history.read(&ctx, &mut hints, true).await
+                    {
+                        picked_up_items = items;
+                    }
+                    if let Ok(mined) =
+                        super::discovery::mined_ignitium(&ctx, base.controller.address).await
+                    {
+                        mined_ignitium = mined;
+                    }
+                    recipe_owner.check(&ctx).await?;
+                    world.check(&ctx).await?;
+                }
                 let progress = Progress {
+                    picked_up_items: picked_up_items.clone(),
+                    mined_ignitium,
                     buildings: buildings
                         .read(&ctx, &mut hints, true)
                         .await
@@ -470,11 +510,12 @@ pub fn observe(
                     gameplay.then_some(progress),
                     rail_source.filter(|_| gameplay),
                     None,
+                    rail_availability,
                 );
                 next_progress = Instant::now() + Duration::from_secs(1);
                 next_dialog_progress = next_progress;
             } else {
-                publish(true, None, rail_source, None);
+                publish(true, None, rail_source, None, rail_availability);
             }
             stop.wait_until(Instant::now() + Duration::from_millis(80));
         }

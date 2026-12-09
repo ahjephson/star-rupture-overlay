@@ -1,4 +1,8 @@
 //! Exact-build Monolith fragment reads. Candidates are indexed from the world's Mass directory.
+#[path = "raid/unlock.rs"]
+mod unlock;
+pub(crate) use unlock::Unlock;
+
 use super::{
     Resident, StrongStamp, finite,
     landmarks::{
@@ -454,6 +458,29 @@ mod live_test {
     }
 
     #[test]
+    #[ignore = "requires a loaded StarRupture world and an expected Base Core upgrade state"]
+    fn read_base_attack_unlock_from_current_world() {
+        let directory =
+            PathBuf::from(std::env::var_os("OVERLAY_RAID_TEST_CACHE").expect("private test cache"));
+        let expected =
+            std::env::var("OVERLAY_RAID_EXPECT_UNLOCK").unwrap().parse::<bool>().unwrap();
+        std::fs::create_dir_all(&directory).unwrap();
+        let budget = platform::ReadBudget::new(Arc::new(StopSignal::default()));
+        smol::block_on(async {
+            budget.renew(60_000);
+            let process = platform::find_game(budget.clone()).unwrap();
+            let base = crate::overlay_stream::load_base(&process, &directory).await.unwrap();
+            let resident = Resident::open(&process, &base, &directory).await.unwrap();
+            let mut unlock = Unlock::default();
+            for _ in 0..2 {
+                budget.renew(250);
+                let admitted = resident.raid_unlocked(&process, &base, &mut unlock).await.unwrap();
+                assert_eq!(admitted, expected);
+            }
+        });
+    }
+
+    #[test]
     #[ignore = "requires an open supported StarRupture gameplay world"]
     fn read_monoliths_from_current_world() {
         let directory =
@@ -508,7 +535,9 @@ mod live_test {
             stop.clone(),
             |message| {
                 match message.payload {
-                    Payload::Raid(Some(sample)) => {
+                    Payload::Raid(
+                        starrupture_observation_model::overlay_stream::RaidReading::Sample(sample),
+                    ) => {
                         assert!(sample.valid(crate::overlay_stream::clock_ms()));
                         eprintln!("Standalone readiness: {:?}", sample.status);
                         count += 1;

@@ -24,11 +24,16 @@
 @media(max-width:360px){.timer-stage .capture-window{transform:scale(.53);margin:-20px -52px}.feature-showcase .timer-cycle{gap:19px 6px;padding-inline:10px}.timer-stage figcaption{font-size:6px}.stage-note{max-width:220px}}
 
 .ui-capture{margin:24px 0 30px;padding:22px;background:#1a232a;border:1px solid #35434e;border-radius:7px;text-align:center}.ui-capture img{max-width:100%;height:auto;display:block;margin:auto;filter:drop-shadow(0 9px 14px #0004)}.ui-capture figcaption{color:var(--muted);font:10px ui-monospace,monospace;margin-top:17px;line-height:1.6}.tray-capture-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:stretch}.tray-capture-grid .ui-capture{display:flex;flex-direction:column;justify-content:center;padding:26px 18px}.connection-captures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.connection-captures .ui-capture{padding:16px 12px;margin-top:12px}.connection-captures .ui-capture a{flex:1;display:flex;align-items:center}.connection-captures .ui-capture img{width:100%}.connection-captures .ui-capture{display:flex;flex-direction:column;justify-content:center}
+.guide-prose .compatibility-table table{min-width:0}.compatibility-table tbody th{background:transparent}.compatibility-table tr:last-child th{border-bottom:0}
+.settings-capture{background:#384a56;border-color:#536a78}.settings-capture figcaption{color:#d3dfe6}
 @media(max-width:700px){.ui-capture{padding:14px}.tray-capture-grid,.connection-captures{grid-template-columns:1fr;gap:0}.connection-captures .ui-capture img{width:auto}.connection-captures .ui-capture{padding:22px}.tray-capture-grid .ui-capture{margin-block:12px}}
 .download-card .release-note{font-size:11px;margin-top:16px;line-height:1.8}.release-note a{color:var(--amber);text-decoration:underline;text-underline-offset:3px}
 
 /* Feature assets are exact pixel crops; hidden source content is not published. */
 .timer-cycle .capture-window img{width:222px!important;height:86px;left:0;top:0}
+.monolith-example{width:min(100%,222px);min-width:0;text-align:center}
+.monolith-example img{display:block;width:100%;height:auto;border:2px solid #657580;border-radius:4px}
+.monolith-example figcaption{margin-top:8px;color:var(--muted);font-size:10px}
 
 
 .recipe-visual .capture-window img{width:310px!important;height:550px;left:0;top:0}
@@ -47,6 +52,7 @@
 .codex-shot{position:relative;align-self:start;overflow:hidden;aspect-ratio:1268/820;margin:18px;border:1px solid #48565f;border-radius:5px;background:#0e1216}
 /* Show the Codex and a narrow strip of game scenery. The original is available in full. */
 .codex-shot img{position:absolute;display:block;width:151.5%;max-width:none;height:auto;top:50%;left:50%;transform:translate(-50%,-50%)}
+.codex-shot--cropped img{position:static;width:100%;transform:none}
 .codex-slide figcaption{display:flex;flex-direction:column;align-items:flex-start;gap:12px;padding:26px 24px;border-inline-start:1px solid var(--line);border-end-end-radius:9px;background:linear-gradient(150deg,#1e2d33,var(--surface) 66%)}
 .codex-slide h4{margin:0;font-size:clamp(18px,2vw,24px);line-height:1.25}
 .codex-slide p{font-size:14px}
@@ -111,9 +117,9 @@
 /* Crop to the Base Core and Scanner pins, including their first material rows. */
 .group-art-pins{right:3%;top:24px;width:min(30%,103px);aspect-ratio:198/271;transform:rotate(3deg)}
 .group-art-pins img{width:176.26%;left:-72.22%;top:-23.62%}
-/* Show the targeted rail and its complete tooltip. */
-.group-art-rail{right:7%;bottom:11px;width:min(63%,196px);aspect-ratio:420/126;transform:rotate(2deg)}
-.group-art-rail img{width:142.86%;left:-21.43%;top:-43.65%}
+/* Show the targeted rail and both endpoint names. */
+.group-art-rail{right:7%;bottom:11px;width:min(63%,196px);aspect-ratio:505/180;transform:rotate(2deg)}
+.group-art-rail img{width:118.81%;left:-8.91%;top:0}
 .group-art-compass{right:5%;top:41px;width:min(83%,270px);transform:rotate(2deg)}
 .group-art-map{left:7%;bottom:37px;width:min(49%,132px);transform:rotate(-3deg)}
 .feature-group-detail>.feature-showcase>.feature{grid-column:1/-1}
@@ -164,6 +170,10 @@
 .download-current{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:24px}
 .download-current .release-note,.guide-prose .guide-download .release-note{margin:9px 0 0}
 .download-actions{flex-shrink:0}
+.download-compatibility{display:flex;flex-wrap:wrap;gap:6px 26px;margin:12px 0 0;padding:10px 14px;border:1px solid var(--line);border-radius:5px;font-size:13px}
+.download-compatibility div{display:flex;flex-wrap:wrap;gap:0 8px}
+.download-compatibility dt{color:var(--ink);font-weight:600}
+.download-compatibility dd{margin:0;color:var(--muted)}
 .download-links{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px 22px;margin-top:15px}
 .download-links>p{margin-right:auto}
 .guide-prose .guide-download h2{margin:0 0 4px}

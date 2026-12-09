@@ -21,6 +21,84 @@ pub(crate) struct World {
     pub key: String,
     pub label: String,
 }
+pub(crate) async fn session_role(
+    ctx: &Ctx,
+    world: u64,
+) -> Result<crate::overlay_stream::SessionRole> {
+    use crate::overlay_stream::SessionRole;
+    let stamp = recipe::allocation(ctx, world).await?;
+    let class = native_class(ctx, stamp.0.class, "/Script/Engine.World").await?;
+    let property = crate::codex::field(ctx, class.address(), "NetDriver").await?;
+    let offset = property.offset_internal().read().await?;
+    let size = class.properties_size().read().await?;
+    ensure!(
+        property
+            .zfield()
+            .cast_flags()
+            .await?
+            .contains(jmap::EClassCastFlags::CASTCLASS_FObjectProperty)
+            && property.element_size().read().await? == 8
+            && property.array_dim().read().await? == 1
+            && (0..=size - 8).contains(&offset),
+        "World network driver field layout"
+    );
+    let slot = world + offset as u64;
+    let driver = network_driver(ctx, slot).await?;
+    ensure!(
+        recipe::allocation(ctx, world).await? == stamp
+            && ctx.read::<u64>(slot).await?
+                == driver.as_ref().map_or(0, |driver| driver.allocation.0.address),
+        "World network state changed"
+    );
+    Ok(match driver {
+        None => SessionRole::SinglePlayer,
+        Some(driver) if driver.upstream => SessionRole::Guest,
+        Some(_) => SessionRole::Host,
+    })
+}
+
+struct NetworkDriver {
+    allocation: (ObjectStamp, i32),
+    upstream: bool,
+}
+
+async fn network_driver(ctx: &Ctx, slot: u64) -> Result<Option<NetworkDriver>> {
+    let address: u64 = ctx.read(slot).await?;
+    if address == 0 {
+        return Ok(None);
+    }
+
+    let driver = recipe::allocation(ctx, address).await?;
+    let class = native_class(ctx, driver.0.class, "/Script/Engine.NetDriver").await?;
+    let connection = crate::codex::field(ctx, class.address(), "ServerConnection").await?;
+    let offset = connection.offset_internal().read().await?;
+    let size = class.properties_size().read().await?;
+    ensure!(
+        connection
+            .zfield()
+            .cast_flags()
+            .await?
+            .contains(jmap::EClassCastFlags::CASTCLASS_FObjectProperty)
+            && connection.element_size().read().await? == 8
+            && connection.array_dim().read().await? == 1
+            && (0..=size - 8).contains(&offset),
+        "World server connection field layout"
+    );
+    // A listen server has no upstream server connection. A joined client does.
+    let connection_slot = address + offset as u64;
+    let connection: u64 = ctx.read(connection_slot).await?;
+    ensure!(
+        ctx.read::<u64>(slot).await? == address
+            && recipe::allocation(ctx, address).await? == driver
+            && ctx.read::<u64>(connection_slot).await? == connection,
+        "World network driver changed"
+    );
+    Ok(Some(NetworkDriver {
+        allocation: driver,
+        upstream: connection != 0,
+    }))
+}
+
 fn label_offset(build: Option<&str>) -> Result<u64> {
     // Existing loaded-campaign calibration: this field is unreflected, not a
     // persistent GUID. Its explicit native-build scope is independent of timer support.
@@ -104,15 +182,24 @@ impl Binding {
             label_offset,
         })
     }
+    async fn local_driver(&self, ctx: &Ctx, world: u64) -> Result<Option<(ObjectStamp, i32)>> {
+        match network_driver(ctx, world + self.network_offset).await? {
+            Some(driver) if driver.upstream => {
+                anyhow::bail!("Recipe persistence requires a locally owned save")
+            }
+            driver => Ok(driver.map(|driver| driver.allocation)),
+        }
+    }
+
     pub(crate) async fn current(&self, ctx: &Ctx, world: u64, executable: &Path) -> Result<World> {
         ensure!(
             world == self.world.0.address
                 && recipe::allocation(ctx, world).await? == self.world
                 && ctx.read::<u64>(world + self.owner_offset).await? == self.instance.0.address
-                && recipe::allocation(ctx, self.instance.0.address).await? == self.instance
-                && ctx.read::<u64>(world + self.network_offset).await? == 0,
-            "Loaded local world identity changed or is online"
+                && recipe::allocation(ctx, self.instance.0.address).await? == self.instance,
+            "Loaded local world identity changed"
         );
+        let driver = self.local_driver(ctx, world).await?;
         let at = self.instance.0.address + self.label_offset;
         let (label, guard) = text(ctx, at).await?;
         ensure!(component(&label), "Invalid loaded campaign label");
@@ -123,7 +210,7 @@ impl Binding {
             recipe::allocation(ctx, world).await? == self.world
                 && ctx.read::<u64>(world + self.owner_offset).await? == self.instance.0.address
                 && recipe::allocation(ctx, self.instance.0.address).await? == self.instance
-                && ctx.read::<u64>(world + self.network_offset).await? == 0,
+                && self.local_driver(ctx, world).await? == driver,
             "Loaded local world changed during identity read"
         );
         Ok(World {

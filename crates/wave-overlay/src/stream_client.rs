@@ -1,7 +1,7 @@
 //! Validated feature observations delivered through the GUI's reader coordinator.
 use serde::Serialize;
 use starrupture_observation_model::observation::{Observation, OverlaySession};
-use starrupture_observation_model::overlay_stream::{Payload, Statistics, Validator};
+use starrupture_observation_model::overlay_stream::{Payload, RaidReading, Statistics, Validator};
 use starrupture_observation_model::shutdown::StopSignal;
 use starrupture_wave_core::{config::Config, formatting::now_ms, live};
 use std::{
@@ -26,7 +26,7 @@ pub enum Update {
     NoWorld,
     Menu(bool, u64, bool),
     Compass(Option<starrupture_observation_model::compass::Sample>),
-    Raid(Option<starrupture_observation_model::raid::Sample>),
+    Raid(RaidReading),
     World(Box<Observation>),
     WaveUnavailable,
     Unavailable(String),
@@ -178,8 +178,8 @@ impl<F: FnMut(Update)> ObservationSink<F> {
                 (self.publish)(Update::Compass(value));
             }
             Payload::Raid(value) => {
-                if value
-                    .is_some_and(|s| !s.valid(now) || s.observed_ms > message.sampled_at_unix_ms)
+                if let RaidReading::Sample(sample) = value
+                    && (!sample.valid(now) || sample.observed_ms > message.sampled_at_unix_ms)
                 {
                     return Err("Invalid Monolith readiness sample".into());
                 }

@@ -2,7 +2,7 @@
 
 A rupture countdown, compass and recipe research sidebar for StarRupture. Extract this complete folder to a location you want to keep and open `starrupture-overlay.exe`. Run normally, without administrator rights, then start StarRupture and load your world.
 
-Right-click the overlay icon in the Windows notification area for Settings, positioning controls, About and Exit. Double-click it to open Settings. The icon may be under the hidden icons arrow. You can start the game from the tray menu or create a Play StarRupture with Overlay desktop shortcut in Settings.
+Right-click the overlay icon in the Windows notification area for Settings, About and Exit. Double-click it to open Settings. The icon may be under the hidden icons arrow. You can start the game from the tray menu or create a Play StarRupture with Overlay desktop shortcut in Settings.
 
 When you open the overlay manually, it shows a brief splash and sends a Windows notification when ready. With **Start with Windows**, it starts quietly in the notification area when you sign in. If StarRupture is closed, click the notification to start it through Steam. Turn off **Show startup notification** in Settings under **General → Startup**.
 
@@ -20,11 +20,11 @@ The compass shows your heading and the direction and distance to your personal m
 
 The compass hides during pause and game menus. Recipe panels shrink when needed to fit beside the pause menu. The HUD hides while another application has focus.
 
-Settings has a General tab and a tab for each feature. Turn features on or off independently and adjust the countdown format, compass arrival distances, recipe shortcut, placement and scale.
+Use the Settings sidebar to find General, Updates and the individual feature pages. Turn features on or off independently and adjust the countdown format, compass arrival distances, recipe shortcut, placement and scale.
 
 ## Requirements and help
 
-Windows 10/11 x64, a supported Steam game version (check the release notes for main-branch or PTB support), and borderless, windowed or the supported fullscreen mode. The app finds the running game automatically. Game updates may require an overlay compatibility update. About shows connection and version information; Copy support details prepares information for a bug report.
+Windows 10/11 x64, a supported Steam game version (check the release notes for main-branch or PTB support), and borderless, windowed or the supported fullscreen mode. The app finds the running game automatically. Game updates may require an overlay compatibility update. About shows connection and version information. After gameplay loads, choose **Save diagnostics** in About or the tray menu for a shareable feature report.
 
 The countdown follows game time and pauses when simulation pause is verified. It shows `--:--` when timing is unavailable. The overlay hides with a minimized or closed game, and other windows can cover it.
 
