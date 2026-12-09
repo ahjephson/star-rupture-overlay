@@ -3,6 +3,8 @@ use starrupture_assets::codex::{Amount, BuildingUnlock, Catalogue, Unlock};
 use starrupture_overlay_reader::codex::Progress;
 use std::collections::BTreeSet;
 
+const FOOD_STATION: &str = "/Game/Chimera/Buildings/Interiors/FoodProcessor/BD_FoodProcessor";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
     Production,
@@ -519,11 +521,16 @@ pub(super) fn details(
         } => {
             let recipe = &c.recipes[id];
             let building = &c.buildings[machine];
-            let cycle = if recipe.base_seconds > 0.0 {
-                format!("{} s base cycle", recipe.base_seconds)
-            } else {
-                "Base cycle unavailable".into()
-            };
+            let mut production = format!("{}  ·  ×{}", building.name, recipe.output.quantity);
+            if machine != FOOD_STATION {
+                let cycle = if recipe.base_seconds > 0.0 {
+                    format!("{} s base cycle", recipe.base_seconds)
+                } else {
+                    "Base cycle unavailable".into()
+                };
+                production.push_str("  ·  ");
+                production.push_str(&cycle);
+            }
             if let Some(description) = &c.items[&recipe.output.item].description {
                 add(&mut details, "Description", description.clone(), None);
             }
@@ -547,12 +554,7 @@ pub(super) fn details(
                     );
                 }
             }
-            add(
-                &mut details,
-                "Produced in",
-                format!("{}  ·  ×{}  ·  {cycle}", building.name, recipe.output.quantity),
-                Some(&building.icon),
-            );
+            add(&mut details, "Produced in", production, Some(&building.icon));
             let machine_row = details.last_mut().unwrap();
             machine_row.docked = true;
             machine_row.link = Some((building_tab(machine), Entry::Building(machine.clone())));
@@ -1216,6 +1218,27 @@ mod tests {
             revealed
                 .iter()
                 .any(|row| matches!(&row.key, Entry::Recipe { id, .. } if id == "alternative"))
+        );
+    }
+
+    #[test]
+    fn food_station_recipes_omit_the_cycle_from_the_producer_row() {
+        let (mut catalogue, mut progress) = fixture();
+        let mut station = catalogue.buildings.remove("v1").unwrap();
+        station.name = "Food Station".into();
+        catalogue.buildings.insert(FOOD_STATION.into(), station);
+        let recipe = catalogue.recipes.get_mut("base").unwrap();
+        recipe.producers = vec![FOOD_STATION.into()];
+        recipe.base_seconds = 0.0;
+        progress.buildings = BTreeSet::from([FOOD_STATION.into()]);
+
+        let recipe = rows(&catalogue, &progress, Tab::Production, "").remove(0);
+        let detail = details(&catalogue, &progress, &recipe, None);
+        let producer = detail.last().unwrap();
+        assert_eq!(producer.body, "Food Station  ·  ×4");
+        assert!(producer.docked);
+        assert!(
+            matches!(&producer.link, Some((Tab::Interiors, Entry::Building(id))) if id == FOOD_STATION)
         );
     }
 

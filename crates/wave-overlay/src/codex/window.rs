@@ -39,6 +39,7 @@ const BROWSER_BACK_COMMAND: u32 = 1; // APPCOMMAND_BROWSER_BACKWARD
 const BROWSER_FORWARD_COMMAND: u32 = 2; // APPCOMMAND_BROWSER_FORWARD
 const HISTORY_LIMIT: usize = 64;
 pub(super) const FOOTER_CLICK: u32 = WM_APP + 4;
+const RESTORE_SEARCH_FOCUS: u32 = WM_APP + 5;
 pub(super) const PANEL: u32 = rgb(12, 11, 10);
 const TILE: u32 = rgb(39, 38, 37);
 const SEARCH_BACKGROUND: u32 = rgb(33, 31, 29);
@@ -2171,6 +2172,30 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
     let mut sync_search = false;
     let mut result = 0;
     match message {
+        WM_SETFOCUS if s.tab.search_enabled() => {
+            // Defer until activation finishes. Win32 can restore focus to the parent
+            // after the initial SetFocus call for the edit control.
+            // SAFETY: The message carries scalar data to this owned window.
+            unsafe { PostMessageW(hwnd, RESTORE_SEARCH_FOCUS, 0, 0) };
+            return 0;
+        }
+        RESTORE_SEARCH_FOCUS => {
+            let edit = s.edit;
+            if s.tab.search_enabled() {
+                // SAFETY: The State borrow ends before SetFocus dispatches native
+                // notifications. Only transfer focus within the foreground Codex.
+                unsafe {
+                    if GetForegroundWindow() == hwnd
+                        && GetFocus() == hwnd
+                        && IsWindowVisible(edit) != 0
+                        && IsWindowEnabled(edit) != 0
+                    {
+                        SetFocus(edit);
+                    }
+                }
+            }
+            return 0;
+        }
         WM_PAINT => {
             // SAFETY: Paint buffers/DCs live until EndPaint. Clip children excludes the search control.
             unsafe {
