@@ -922,7 +922,7 @@ fn group_preview(directory: &Path, assets: &Assets, views: &[View]) -> Result<()
         .max()
         .unwrap();
     for pause in [false, true] {
-        let geometry = layout::fit([2560, 1440], views.len(), count, 100, pause)
+        let geometry = layout::fit([2560, 1440], views.len(), count, 100, pause, false)
             .context("Group fixture fit")?;
         let width = (geometry.width + geometry.gap) * views.len() as i32 - geometry.gap;
         let height = geometry.height;

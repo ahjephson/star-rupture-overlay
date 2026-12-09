@@ -429,6 +429,7 @@ fn run_feature(
 
         let mut recipe_generation = 0;
         let mut recipe_due = Instant::now();
+        let mut map_screen_due = Instant::now();
         while !stop.is_requested() {
             if let (Some(t), Some(s)) = (&tracker, &session)
                 && let Some(Err(e)) = hub.recipes(s.epoch, |r| r.checkpoint(&t.control))
@@ -790,6 +791,18 @@ fn run_feature(
                         }
                     }
                     recipe_setup_retry = Instant::now() + Duration::from_secs(2);
+                }
+                if Instant::now() >= map_screen_due
+                    && t.control.has_pins()
+                    && let Some(binding) = &recipe_binding
+                {
+                    map_screen_due = Instant::now() + Duration::from_millis(150);
+                    budget.renew(50);
+                    if let Ok(open) = binding.map_open(&s.live.context(), &s.base).await {
+                        hub.with_epoch(s.epoch, || {
+                            t.control.publish_map_open(s.process.identity.pid, open)
+                        });
+                    }
                 }
                 if request.generation != recipe_generation {
                     recipe_generation = request.generation;

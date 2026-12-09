@@ -321,7 +321,7 @@ pub(crate) fn left_column_width(
     if settings.position != RecipeSettings::LEFT_POSITION {
         return None;
     }
-    layout::left_slots(client, MAX_PINS, settings.scale, pause).map(|slots| slots.span())
+    layout::left_slots(client, MAX_PINS, settings.scale, pause, false).map(|slots| slots.span())
 }
 
 pub(crate) struct Presentation {
@@ -699,8 +699,11 @@ impl Panel {
         let left = settings.position == RecipeSettings::LEFT_POSITION;
         let mut placements = [layout::Placement::default(); 3];
         let placements = &mut placements[..total_pins];
+        let map_open = !pause && self.control.map_open(process);
         if left {
-            let Some(slots) = layout::left_slots(client, total_pins, settings.scale, pause) else {
+            let Some(slots) =
+                layout::left_slots(client, total_pins, settings.scale, pause, map_open)
+            else {
                 self.hide();
                 return;
             };
@@ -721,7 +724,7 @@ impl Panel {
             }
         } else {
             let Some(geometry) =
-                layout::fit(client, total_pins, tallest_count, settings.scale, pause)
+                layout::fit(client, total_pins, tallest_count, settings.scale, pause, map_open)
             else {
                 self.hide();
                 return;
