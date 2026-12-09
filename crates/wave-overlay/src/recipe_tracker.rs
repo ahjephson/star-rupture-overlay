@@ -4,7 +4,7 @@ use crate::{
     preferences::{MinimapSize, RecipeSettings},
 };
 use anyhow::{Context, Result, ensure};
-use starrupture_observation_model::recipe::{Catalogue, Control, View};
+use starrupture_observation_model::recipe::{Catalogue, Control, MAX_PINS, View};
 use std::{cell::RefCell, collections::BTreeMap, mem::size_of, path::Path, rc::Rc, sync::Arc};
 use windows_sys::Win32::{
     Foundation::*,
@@ -321,7 +321,7 @@ pub(crate) fn left_column_width(
     if settings.position != RecipeSettings::LEFT_POSITION {
         return None;
     }
-    layout::left_slots(client, settings.scale, pause).map(|slots| slots.span())
+    layout::left_slots(client, MAX_PINS, settings.scale, pause).map(|slots| slots.span())
 }
 
 pub(crate) struct Presentation {
@@ -700,7 +700,7 @@ impl Panel {
         let mut placements = [layout::Placement::default(); 3];
         let placements = &mut placements[..total_pins];
         if left {
-            let Some(slots) = layout::left_slots(client, settings.scale, pause) else {
+            let Some(slots) = layout::left_slots(client, total_pins, settings.scale, pause) else {
                 self.hide();
                 return;
             };

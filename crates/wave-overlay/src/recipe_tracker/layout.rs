@@ -1,4 +1,6 @@
-//! Group geometry in game-client pixels. Pause-menu layout reserves the right gutter.
+//! Group geometry in game-client pixels.
+use starrupture_observation_model::recipe::MAX_PINS;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Layout {
     pub width: i32,
@@ -95,6 +97,7 @@ fn requested_pin_scale(height: i32, preference: u16) -> f64 {
 
 pub(super) fn left_slots(
     [width, height]: [i32; 2],
+    pins: usize,
     preference: u16,
     pause: bool,
 ) -> Option<LeftSlots> {
@@ -102,14 +105,15 @@ pub(super) fn left_slots(
         return None;
     }
     let left = crate::window::hud_edge_inset(width);
-    let available = if pause {
+    let fit_pause_gutter = pause && pins == MAX_PINS;
+    let available = if fit_pause_gutter {
         (width as f64 * PAUSE_GUTTER).floor() as i32
     } else {
         width
     };
     let available = (available - left - 14).min(crate::window::MAX_HUD_COLUMN_WIDTH);
     let requested = requested_pin_scale(height, preference);
-    let minimum = if pause {
+    let minimum = if fit_pause_gutter {
         requested.min(0.5)
     } else {
         200.0 / COLUMN_SPAN
@@ -227,16 +231,27 @@ mod tests {
         assert!(fit([2560, 720], 3, 20, 100, false).is_none());
     }
     #[test]
-    fn left_group_stays_outside_pause_menu() {
-        for client in [[1920, 1080], [2560, 1440]] {
+    fn only_a_full_left_group_scales_to_the_pause_menu_gutter() {
+        for client in [[1920, 1080], [2560, 1440], [3840, 2160]] {
             let gutter = (client[0] as f64 * PAUSE_GUTTER).floor() as i32;
-            let slots = left_slots(client, 100, true).unwrap();
-            assert!(slots.left + slots.span() <= gutter - 14);
+            for pins in 1..=MAX_PINS {
+                let normal = left_slots(client, pins, 100, false).unwrap();
+                let paused = left_slots(client, pins, 100, true).unwrap();
+                assert_eq!(paused.left, normal.left);
+                if pins == MAX_PINS {
+                    assert!(paused.width < normal.width);
+                } else {
+                    assert_eq!(paused.width, normal.width);
+                    assert_eq!(paused.gap, normal.gap);
+                }
+                let last = paused.place([0, 0], pins - 1, 600, 300);
+                assert!(last.x + last.width <= gutter - 14);
+            }
         }
     }
     #[test]
     fn left_slots_share_the_tallest_height_and_keep_their_fixed_width() {
-        let slots = left_slots([2560, 1440], 100, false).unwrap();
+        let slots = left_slots([2560, 1440], MAX_PINS, 100, false).unwrap();
         let origin = [400, 100];
         let bottom = 800;
         let height = slots.height(bottom, 4).unwrap();
@@ -261,7 +276,7 @@ mod tests {
 
     #[test]
     fn the_tallest_left_pin_is_constrained_by_available_height() {
-        let slots = left_slots([1280, 720], 150, false).unwrap();
+        let slots = left_slots([1280, 720], MAX_PINS, 150, false).unwrap();
         let height = slots.height(380, 6).unwrap();
         assert_eq!(height, 360);
         assert_eq!(slots.place([0, 0], 0, 380, height).y, 20);
