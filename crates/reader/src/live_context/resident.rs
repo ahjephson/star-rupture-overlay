@@ -19,7 +19,7 @@ mod landmarks;
 mod raid;
 #[path = "zipline_path.rs"]
 mod zipline_path;
-pub(super) use landmarks::BUILD as LANDMARK_BUILD;
+pub(super) use landmarks::supports_loading_screen;
 pub(crate) use raid::Bindings as RaidBindings;
 #[path = "rail.rs"]
 pub(crate) mod rail;
@@ -105,7 +105,7 @@ impl LoadingScreen {
         let owner_offset = record.offset(LOADING_OWNER_FIELD.0, LOADING_OWNER_FIELD.1)?;
         let game_instance: u64 = ctx.read(world + owner_offset).await?;
         ensure!(
-            record.identity.executable_sha256 == LANDMARK_BUILD
+            supports_loading_screen(&record.identity.executable_sha256)
                 && manager.basic == *target
                 && crate::path(ctx, target.class).await? == LOADING_MANAGER_CLASS
                 && Ptr::<jmap_dumper::objects::UStruct>::new(target.class, ctx.clone())?
@@ -445,7 +445,7 @@ impl Resident {
                     .sample(
                         &self.ctx,
                         base,
-                        &self.record.identity,
+                        &self.record,
                         position,
                         landmarks.map(|snapshot| &snapshot.positions.tracks),
                     )
@@ -507,12 +507,8 @@ impl Resident {
     }
     async fn terrain_layer(&self) -> Result<starrupture_observation_model::compass::TerrainLayer> {
         use starrupture_observation_model::compass::TerrainLayer;
-        // The public Update 3 setter writes the settled radiation level as an i32 at +0x50.
-        const BUILD: &str = "8ecafcc75568571a62bd0d9aa51a3b10c89141f21bd75c5a3d59f2f3003f9e47";
-        ensure!(
-            self.record.identity.executable_sha256 == BUILD,
-            "Terrain radiation layout unavailable"
-        );
+        let offset =
+            self.record.offset("Chimera.CrRadiationBordersSubsystem", "CurrentRadiationLevel")?;
         let target =
             self.record.radiation_subsystem.as_ref().context("Radiation subsystem unavailable")?;
         let address = target.address;
@@ -522,11 +518,11 @@ impl Resident {
                 && self.ctx.read::<u64>(address + 32).await? == self.world_address(),
             "Radiation subsystem ownership changed"
         );
-        let level: i32 = self.ctx.read(address + 0x50).await?;
+        let level: i32 = self.ctx.read(address + offset).await?;
         ensure!(
             strong_stamp(&self.ctx, address).await? == allocation
                 && self.ctx.read::<u64>(address + 32).await? == self.world_address()
-                && self.ctx.read::<i32>(address + 0x50).await? == level,
+                && self.ctx.read::<i32>(address + offset).await? == level,
             "Radiation subsystem changed during sampling"
         );
         match level {

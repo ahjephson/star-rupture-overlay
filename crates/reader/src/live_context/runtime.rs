@@ -22,6 +22,7 @@ pub(super) struct RuntimeBindings {
     pub fields: ContextFields,
     pub clocks: ClockFields,
     pub timer: Option<crate::timer_layout::Layout>,
+    pub timer_config: Option<crate::live_timer_config::Layout>,
     pub phase_clock: crate::phase_clock::Cache,
 }
 pub(super) struct ContextFields {
@@ -49,6 +50,8 @@ pub(super) struct WaveBindings {
     pub pre_wave_substage: u64,
     pub fadeout_substage: u64,
     pub growback_substage: u64,
+    pub pause_delay: u64,
+    pub phase_fields: super::wave_layout::PhaseFields,
     pub actor_next_time: u64,
     pub actor_next_phase: u64,
     pub actor_paused: BooleanField,
@@ -90,27 +93,55 @@ impl RuntimeBindings {
             camera_active: boolean("Engine.ActorComponent", "bIsActive")?,
             game_paused: boolean("Chimera.CrGameStateBase", "bIsGamePaused")?,
         };
-        let wave = match (&record.timer_subsystem, &record.wave_subsystem) {
-            (Some(timer), Some(phase)) if record.validate_fields(super::WAVE_FIELDS).is_ok() => {
-                Some(WaveBindings {
-                    timer_subsystem: timer.clone(),
-                    wave_subsystem: phase.clone(),
-                    wave_timer_actor: record.offset("Chimera.CrGameStateBase", "WaveTimerActor")?,
-                    timer_actor: record
-                        .offset("Chimera.CrEnviroWaveTimerSubsystem", "TimerActor")?,
-                    pre_wave_substage: record
-                        .offset("Chimera.CrEnviroWaveSubsystem", "CurrentPreWaveSubstage")?,
-                    fadeout_substage: record
-                        .offset("Chimera.CrEnviroWaveSubsystem", "CurrentFadeoutSubstage")?,
-                    growback_substage: record
-                        .offset("Chimera.CrEnviroWaveSubsystem", "CurrentGrowbackSubstage")?,
-                    actor_next_time: record.offset("Chimera.CrWaveTimerActor", "NextTime")?,
-                    actor_next_phase: record.offset("Chimera.CrWaveTimerActor", "NextPhase")?,
-                    actor_paused: boolean("Chimera.CrWaveTimerActor", "bPause")?,
-                })
-            }
-            _ => None,
-        };
+        let known = super::resident::supports_loading_screen(&record.identity.executable_sha256);
+        let pause_delay = record
+            .getters
+            .get("PauseDelay")
+            .copied()
+            .filter(|offset| (512..8192).contains(offset))
+            .or(known.then_some(0x860));
+        let phase_fields = record
+            .getters
+            .get("ActivePhase")
+            .zip(record.getters.get("WaveStart"))
+            .filter(|&(&phase, &start)| {
+                phase == 0x1f8 && (8..=0x400).contains(&start) && start.is_multiple_of(8)
+            })
+            .map(|(&implementation, &start)| super::wave_layout::PhaseFields {
+                implementation,
+                start,
+            })
+            .or(known.then_some(super::wave_layout::PhaseFields {
+                implementation: 0x1f8,
+                start: 0x210,
+            }));
+        let wave =
+            match (&record.timer_subsystem, &record.wave_subsystem, pause_delay, phase_fields) {
+                (Some(timer), Some(phase), Some(pause_delay), Some(phase_fields))
+                    if record.validate_fields(super::WAVE_FIELDS).is_ok() =>
+                {
+                    Some(WaveBindings {
+                        timer_subsystem: timer.clone(),
+                        pause_delay,
+                        phase_fields,
+                        wave_subsystem: phase.clone(),
+                        wave_timer_actor: record
+                            .offset("Chimera.CrGameStateBase", "WaveTimerActor")?,
+                        timer_actor: record
+                            .offset("Chimera.CrEnviroWaveTimerSubsystem", "TimerActor")?,
+                        pre_wave_substage: record
+                            .offset("Chimera.CrEnviroWaveSubsystem", "CurrentPreWaveSubstage")?,
+                        fadeout_substage: record
+                            .offset("Chimera.CrEnviroWaveSubsystem", "CurrentFadeoutSubstage")?,
+                        growback_substage: record
+                            .offset("Chimera.CrEnviroWaveSubsystem", "CurrentGrowbackSubstage")?,
+                        actor_next_time: record.offset("Chimera.CrWaveTimerActor", "NextTime")?,
+                        actor_next_phase: record.offset("Chimera.CrWaveTimerActor", "NextPhase")?,
+                        actor_paused: boolean("Chimera.CrWaveTimerActor", "bPause")?,
+                    })
+                }
+                _ => None,
+            };
         let clocks = ClockFields {
             simulation_seconds: *record
                 .getters
@@ -141,20 +172,28 @@ impl RuntimeBindings {
             fields,
             clocks,
             timer: None,
+            timer_config: None,
             phase_clock: crate::phase_clock::Cache::default(),
         })
     }
     pub async fn bind_timer(&mut self, ctx: &Ctx, image: u64) -> Result<()> {
         let wave = self.wave.as_ref().context("Validated wave subsystems unavailable")?;
-        self.timer = Some(
-            crate::timer_layout::Layout::resolve(
-                ctx,
-                wave.timer_subsystem.address,
-                image,
-                wave.timer_actor,
-            )
-            .await?,
-        );
+        let timer = crate::timer_layout::Layout::resolve(
+            ctx,
+            wave.timer_subsystem.address,
+            image,
+            wave.timer_actor,
+        )
+        .await?;
+        self.timer_config =
+            match crate::live_timer_config::Layout::resolve(ctx, image, &timer).await {
+                Ok(layout) => Some(layout),
+                Err(error) => {
+                    eprintln!("Wave timer configuration unavailable: {error:#}");
+                    None
+                }
+            };
+        self.timer = Some(timer);
         Ok(())
     }
     pub fn validate(&self, identity: &Identity) -> Result<()> {
@@ -256,6 +295,11 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, name)| (name.to_string(), 512 + i as u64 * 8))
+                .chain([
+                    ("PauseDelay".into(), 0x860),
+                    ("ActivePhase".into(), 0x1f8),
+                    ("WaveStart".into(), 0x210),
+                ])
                 .collect(),
         }
     }
@@ -291,6 +335,10 @@ mod tests {
         let mut invalid = record();
         invalid.offsets.insert(property_key("Chimera.CrWaveTimerActor", "NextTime"), 7);
         assert!(RuntimeBindings::new(&invalid).unwrap().wave.is_none());
+
+        let mut no_pause_proof = record();
+        no_pause_proof.getters.remove("PauseDelay");
+        assert!(RuntimeBindings::new(&no_pause_proof).unwrap().wave.is_none());
 
         assert!(RuntimeBindings::new(&record()).unwrap().wave.is_some());
     }

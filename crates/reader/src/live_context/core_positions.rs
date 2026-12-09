@@ -1,5 +1,5 @@
 //! Update 3 Base Core coordinates from current-world Mass entities.
-use super::{BUILD, Resident, bytes, stable_payload, strong_stamp, u32_at, u64_at, valid};
+use super::{Resident, bytes, stable_payload, strong_stamp, u32_at, u64_at, valid};
 use anyhow::{Context, Result, ensure};
 use jmap_dumper::{
     containers::FScriptMap,
@@ -9,7 +9,6 @@ use std::collections::BTreeSet;
 
 impl Resident {
     pub(in crate::live_context) async fn live_core_positions(&self) -> Result<Vec<[f64; 2]>> {
-        ensure!(self.record.identity.executable_sha256 == BUILD);
         let binding =
             self.record.core_positions.as_ref().context("Core position binding unavailable")?;
         let ctx = &self.ctx;
@@ -38,14 +37,16 @@ impl Resident {
         ensure!(page_size.is_power_of_two() && page_size <= 1_048_576 && page_count <= 4096);
         let page_table = pointer(u64_at(&pages, 16))?;
 
-        let helper_slot = self.state + 912;
+        let helper_slot = self.state
+            + self.record.offset("Chimera.CrGameStateBase", "BaseCoreReplicationHelper")?;
         let helper: u64 = ctx.read(helper_slot).await?;
         let allocation = strong_stamp(ctx, helper).await?;
         ensure!(
             crate::path(ctx, allocation.basic.class).await?
                 == "/Script/Chimera.CrBaseCoreReplicationHelper"
         );
-        let container = helper + 1016;
+        let container = helper
+            + self.record.offset("Chimera.CrBaseCoreReplicationHelper", "BaseCoreDataContainer")?;
         let header = bytes::<24>(ctx, container + 264).await?;
         let count = u32_at(&header, 8);
         let capacity = u32_at(&header, 12);

@@ -1,4 +1,5 @@
 //! Read-only active-phase readers with checked native arithmetic and controller proofs.
+use crate::live_context::wave_layout::PhaseFields;
 use anyhow::{Result, ensure};
 use jmap_dumper::mem::Ctx;
 use starrupture_observation_model::observation::{
@@ -6,7 +7,19 @@ use starrupture_observation_model::observation::{
 };
 #[cfg(test)]
 async fn read(ctx: &Ctx, subsystem: u64, image_base: u64) -> Result<(u64, PhaseEvidence)> {
-    read_with_clock(ctx, subsystem, image_base, 0, &crate::phase_clock::Cache::default()).await
+    read_with_clock(
+        ctx,
+        subsystem,
+        image_base,
+        0,
+        &crate::phase_clock::Cache::default(),
+        None,
+        PhaseFields {
+            implementation: 0x1f8,
+            start: 0x210,
+        },
+    )
+    .await
 }
 pub(crate) async fn read_with_clock(
     ctx: &Ctx,
@@ -14,8 +27,10 @@ pub(crate) async fn read_with_clock(
     image_base: u64,
     settings: u64,
     clock: &crate::phase_clock::Cache,
+    save_method: Option<u64>,
+    fields: PhaseFields,
 ) -> Result<(u64, PhaseEvidence)> {
-    let implementation = ctx.read::<u64>(subsystem + 0x1f8).await?;
+    let implementation = ctx.read::<u64>(subsystem + fields.implementation).await?;
     if implementation == 0 {
         return Ok((0, PhaseEvidence::Inactive));
     }
@@ -56,7 +71,7 @@ pub(crate) async fn read_with_clock(
     let mut code = [0; 64];
     ctx.read_buf(update, &mut code).await?;
     crate::phase_clock::update(&code)?;
-    let delta_cap = clock.read(ctx, update, image_base, settings).await?;
+    let delta_cap = clock.read(ctx, update, image_base, settings, save_method).await?;
     ensure!(delta_cap == 0.1f32, "Uncalibrated phase delta cap");
     ensure!(progress.is_finite() && (0.0..=1.0).contains(&progress), "Invalid phase progress");
     let wave_type = ctx.read::<u8>(implementation + 0x18).await?;
@@ -73,10 +88,10 @@ pub(crate) async fn read_with_clock(
         after_code == code && ctx.read::<u64>(vtable + 8).await? == update,
         "Phase update binding changed"
     );
-    let start = ctx.read::<f64>(subsystem + 0x210).await?;
+    let start = ctx.read::<f64>(subsystem + fields.start).await?;
     ensure!(stage.accepts_wave_start(start), "Invalid wave start clock");
     ensure!(
-        ctx.read::<u64>(subsystem + 0x1f8).await? == implementation
+        ctx.read::<u64>(subsystem + fields.implementation).await? == implementation
             && ctx.read::<u64>(implementation).await? == vtable,
         "Phase changed during reader"
     );

@@ -147,6 +147,7 @@ async fn entry(ctx: &Ctx, wrapper: u64, image: u64) -> Result<(u64, Vec<u8>)> {
 }
 pub(crate) struct Layout {
     pub fields: Fields,
+    pub save_method: u64,
     proofs: Vec<(u64, Vec<u8>)>,
 }
 impl Layout {
@@ -191,6 +192,7 @@ impl Layout {
         inverse(&l.3, fields)?;
         Ok(Self {
             fields,
+            save_method: s.2,
             proofs: vec![
                 (s.0, s.1),
                 (s.2, s.3),

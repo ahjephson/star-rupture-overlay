@@ -340,6 +340,7 @@ pub fn observe(
         let mut next_dialog_progress = next_progress;
         let mut next_rail_bind = Instant::now();
         let mut rail = None;
+        let mut rail_layout_unavailable = false;
         while !stop.is_requested() {
             budget.renew(750);
             process.ensure_alive()?;
@@ -357,9 +358,9 @@ pub fn observe(
                 && options.is_some()
                 && rail.is_none()
                 && Instant::now() >= next_rail_bind
-                && crate::live_context::resident::rail::supports(&context.game_hash)
+                && !rail_layout_unavailable
             {
-                rail = crate::live_context::resident::rail::Reader::bind(
+                match crate::live_context::resident::rail::Reader::bind(
                     &ctx,
                     &base,
                     directory,
@@ -367,7 +368,16 @@ pub fn observe(
                     &process.identity,
                 )
                 .await
-                .ok();
+                {
+                    Ok(reader) => rail = Some(reader),
+                    Err(error)
+                        if error.is::<crate::live_context::resident::rail::LayoutUnavailable>() =>
+                    {
+                        eprintln!("Rail tooltip layout unavailable: {error:#}");
+                        rail_layout_unavailable = true;
+                    }
+                    Err(_) => {}
+                }
                 next_rail_bind = Instant::now() + Duration::from_secs(2);
             }
             let rail_source = if gameplay

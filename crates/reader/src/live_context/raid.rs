@@ -2,7 +2,7 @@
 use super::{
     Resident, StrongStamp, finite,
     landmarks::{
-        self, bytes,
+        bytes,
         core_positions::{array, entity_position, pointer},
         stable_payload as stable, u32_at, u64_at,
     },
@@ -35,40 +35,103 @@ pub(crate) struct Bindings {
 struct Fragment {
     stamp: StrongStamp,
     stride: usize,
+    charge: usize,
+    state: usize,
+    states: [u32; 5],
 }
 
 impl Fragment {
     async fn bind(ctx: &Ctx, address: u64) -> Result<Self> {
+        use jmap::EClassCastFlags as K;
+        use jmap_dumper::objects::{FNameData, ZEnumProperty};
+
+        let stamp = strong_stamp(ctx, address).await?;
+        ensure!(crate::path(ctx, address).await? == FRAGMENT, "Monolith fragment identity");
         let ty = Ptr::<UStruct>::new(address, ctx.clone())?;
         let size = ty.properties_size().read().await?;
         let align: u16 = ctx.read(address + 0x5c).await?;
         ensure!(
-            (52..=256).contains(&size) && align.is_power_of_two() && align <= 256,
+            (8..=256).contains(&size) && align.is_power_of_two() && align <= 256,
             "Monolith fragment layout"
         );
-        let mut properties = ty.properties(false);
-        let mut checked = [false; 2];
-        for _ in 0..64 {
-            let Some(property) = properties.next().await else {
-                break;
-            };
-            let property = property?;
-            let name = property.zfield().name_private().read().await?;
-            let index = match name.as_str() {
-                "ChargeValue" => 0,
-                "State" => 1,
-                _ => continue,
-            };
-            checked[index] = property.element_size().read().await? == 4
-                && property.offset_internal().read().await? == [8, 44][index]
-                && property.array_dim().read().await? == 1;
-        }
-        ensure!(checked == [true, true], "Monolith charge/state fields changed");
+        let charge = crate::codex::field(ctx, address, "ChargeValue").await?;
+        let state = crate::codex::field(ctx, address, "State").await?;
+        ensure!(
+            charge.zfield().cast_flags().await?.contains(K::CASTCLASS_FFloatProperty)
+                && state.zfield().cast_flags().await?.contains(K::CASTCLASS_FEnumProperty),
+            "Monolith charge/state types"
+        );
+        let enumeration =
+            state.cast::<ZEnumProperty>().enum_().read().await?.context("Monolith state enum")?;
+        let enum_stamp = strong_stamp(ctx, enumeration.address()).await?;
+        ensure!(
+            crate::path(ctx, enumeration.address()).await?
+                == "/Script/Chimera.ECrAlienObeliskState",
+            "Monolith state enum identity"
+        );
+        let names = ctx.get_struct("UEnum");
+        let offset = |name| names.members.iter().find(|m| m.name == name).map(|m| m.offset);
+        let span = offset("CppForm")
+            .zip(offset("Names"))
+            .and_then(|(end, start)| end.checked_sub(start))
+            .context("Monolith enum layout")?;
+        let count = if span >= 24 {
+            enumeration.names().cast::<FNameData>().num_values().read().await?
+        } else {
+            i32::try_from(enumeration.names().len().await?)?
+        };
+        ensure!((5..=32).contains(&count), "Monolith enum count");
+        let values = enumeration.read_names().await?;
+        ensure!(values.len() == count as usize, "Monolith enum changed");
+        let states = state_values(&values)?;
+        let offset = async |property: jmap_dumper::mem::Ptr<jmap_dumper::objects::ZProperty>| -> Result<usize> {
+            let offset = property.offset_internal().read().await?;
+            ensure!(
+                property.element_size().read().await? == 4
+                    && offset % 4 == 0
+                    && (0..=size - 4).contains(&offset),
+                "Monolith field bounds"
+            );
+            Ok(offset as usize)
+        };
+        let charge = offset(charge).await?;
+        let state = offset(state).await?;
+        ensure!(
+            charge != state
+                && strong_stamp(ctx, address).await? == stamp
+                && strong_stamp(ctx, enumeration.address()).await? == enum_stamp,
+            "Monolith binding changed"
+        );
         Ok(Self {
-            stamp: strong_stamp(ctx, address).await?,
+            stamp,
             stride: (size as usize).next_multiple_of(align as usize),
+            charge,
+            state,
+            states,
         })
     }
+}
+
+fn state_values(values: &[(String, i64)]) -> Result<[u32; 5]> {
+    let mut states = [0; 5];
+    for (slot, name) in states.iter_mut().zip([
+        "Disabled",
+        "Cooldown",
+        "Enabled",
+        "EnabledAndVisiblyCharged",
+        "AttackInProgress",
+    ]) {
+        let mut matches =
+            values.iter().filter(|(candidate, _)| candidate.rsplit("::").next() == Some(name));
+        let (_, value) = matches.next().context("Missing Monolith state")?;
+        ensure!(matches.next().is_none(), "Ambiguous Monolith state");
+        *slot = u32::try_from(*value)?;
+    }
+    ensure!(
+        states.iter().collect::<HashSet<_>>().len() == states.len(),
+        "Duplicate Monolith state value"
+    );
+    Ok(states)
 }
 
 impl Resident {
@@ -78,10 +141,6 @@ impl Resident {
         base: &RuntimeCache,
         cache: &mut Bindings,
     ) -> Result<(f64, Vec<Monolith>)> {
-        ensure!(
-            self.record.identity.executable_sha256 == landmarks::BUILD,
-            "Unsupported Monolith layout"
-        );
         self.guard(process, base).await?;
         let ctx = &self.ctx;
         let mass = &self.record.core_positions.as_ref().context("Mass binding unavailable")?.mass;
@@ -190,14 +249,19 @@ impl Resident {
                     ids.as_chunks::<8>().0.iter().zip(data.chunks_exact(fragment.stride))
                 {
                     let handle = u64_at(id, 0);
-                    let charge = f32::from_bits(u32_at(value, 8));
-                    let state = u32_at(value, 44);
+                    let charge = f32::from_bits(u32_at(value, fragment.charge));
+                    let native_state = u32_at(value, fragment.state);
+                    let state = fragment
+                        .states
+                        .iter()
+                        .position(|&state| state == native_state)
+                        .context("Unrecognised Monolith state")?
+                        as u32;
                     ensure!(
                         handle as u32 != 0
                             && handle >> 32 != 0
                             && handles.insert(handle)
-                            && (0.0..=1.0).contains(&charge)
-                            && state <= 4,
+                            && (0.0..=1.0).contains(&charge),
                         "Invalid Monolith sample"
                     );
                     rows.push(Monolith {

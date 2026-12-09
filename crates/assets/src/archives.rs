@@ -12,7 +12,7 @@ fn little(bytes: &[u8]) -> u64 {
 fn big(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0, |n, b| n * 256 + u64::from(*b))
 }
-fn validate(bytes: &[u8], data_len: u64) -> Result<Value> {
+pub(super) fn validate(bytes: &[u8], data_len: u64) -> Result<Value> {
     ensure!((144..=32 * 1024 * 1024).contains(&bytes.len()), "Archive TOC size bound");
     ensure!(&bytes[..16] == b"-==--==--==--==-", "Archive TOC magic");
     ensure!(bytes[16] == 8 && u32_at(bytes, 20) == 144, "Unsupported archive TOC version/header");

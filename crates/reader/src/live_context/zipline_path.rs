@@ -1,6 +1,6 @@
-//! Bounded zipline geometry from the local character's movement component, on public build 130045.
-use super::{LANDMARK_BUILD, landmarks::ZiplineTrack, strong_stamp};
-use crate::{Identity, RuntimeCache, path};
+//! Bounded zipline geometry from the local character's movement component, on supported public Update 3 builds.
+use super::{Bindings, landmarks::ZiplineTrack, strong_stamp};
+use crate::{RuntimeCache, path};
 use anyhow::{Result, ensure};
 use jmap_dumper::mem::Ctx;
 use starrupture_observation_model::compass::{
@@ -78,14 +78,11 @@ impl Cache {
         &mut self,
         ctx: &Ctx,
         base: &RuntimeCache,
-        identity: &Identity,
+        record: &Bindings,
         player: [f64; 2],
         tracks: Option<&Arc<[ZiplineTrack]>>,
     ) -> (bool, Option<Arc<ZiplineRoute>>) {
-        if identity.executable_sha256 != LANDMARK_BUILD {
-            return (false, None);
-        }
-        let ride = match read_ride(ctx, base).await {
+        let ride = match read_ride(ctx, base, record).await {
             Ok(Some(ride)) => ride,
             Ok(None) => {
                 *self = Self::default();
@@ -116,7 +113,7 @@ impl Cache {
         let mut route = sample_route(ctx, ride, player, tracks.map_or(&[], |tracks| tracks))
             .await
             .filter(|route| matches_player(route, player));
-        if read_ride(ctx, base).await.ok().flatten() != Some(ride) {
+        if read_ride(ctx, base, record).await.ok().flatten() != Some(ride) {
             return (true, None);
         }
         if let Some(route) = &mut route {
@@ -143,17 +140,21 @@ impl Cache {
     }
 }
 
-async fn read_ride(ctx: &Ctx, base: &RuntimeCache) -> Result<Option<Ride>> {
+async fn read_ride(ctx: &Ctx, base: &RuntimeCache, record: &Bindings) -> Result<Option<Ride>> {
     let controller = base.controller.address;
     let pawn_slot = controller + base.fields.pawn;
     let pawn: u64 = ctx.read(pawn_slot).await?;
     ensure!(pawn != 0 && ctx.read::<u64>(controller + base.fields.character).await? == pawn);
-    let component_slot = pawn + 1744;
+    let component_slot = pawn + record.offset("Engine.Character", "CharacterMovement")?;
     let movement: u64 = ctx.read(component_slot).await?;
-    ensure!(movement != 0 && ctx.read::<u64>(movement + 408).await? == pawn);
-    let modes: u16 = ctx.read(movement + 577).await?;
+    let owner = movement + record.offset("Engine.CharacterMovementComponent", "CharacterOwner")?;
+    ensure!(movement != 0 && ctx.read::<u64>(owner).await? == pawn);
+    let standard = movement + record.offset("Engine.CharacterMovementComponent", "MovementMode")?;
+    let custom =
+        movement + record.offset("Engine.CharacterMovementComponent", "CustomMovementMode")?;
+    let modes = [ctx.read::<u8>(standard).await?, ctx.read::<u8>(custom).await?];
     // MOVE_Custom / CMOVE_Zipline. These slots are the game's own route selection.
-    let riding = modes == u16::from_le_bytes([6, 3]);
+    let riding = modes == [6, 3];
     let slots = [4616, 4624, 4632].map(|offset| movement + offset);
     let ride = if riding {
         Some(Ride {
@@ -174,8 +175,8 @@ async fn read_ride(ctx: &Ctx, base: &RuntimeCache) -> Result<Option<Ride>> {
         }
     }
     ensure!(
-        ctx.read::<u16>(movement + 577).await? == modes
-            && ctx.read::<u64>(movement + 408).await? == pawn
+        [ctx.read::<u8>(standard).await?, ctx.read::<u8>(custom).await?] == modes
+            && ctx.read::<u64>(owner).await? == pawn
             && ctx.read::<u64>(component_slot).await? == movement
             && ctx.read::<u64>(controller + base.fields.character).await? == pawn
             && ctx.read::<u64>(pawn_slot).await? == pawn,

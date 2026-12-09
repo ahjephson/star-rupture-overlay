@@ -1,5 +1,6 @@
-//! Bounded logistics trace for an aimed logistics rail on the reviewed Update 3 build.
-use super::{Bindings, LANDMARK_BUILD, StrongStamp, strong_stamp};
+//! Bounded logistics trace for an aimed logistics rail.
+use super::{Bindings, StrongStamp, strong_stamp};
+use crate::live_context::rail_layout;
 use crate::{Identity, RuntimeCache, path};
 use anyhow::{Context, Result, ensure};
 use jmap_dumper::mem::Ctx;
@@ -82,16 +83,21 @@ impl Direction {
 
 const INPUT: u8 = 1;
 const OUTPUT: u8 = 2;
-const TARGET: u64 = 4472;
-const DECONSTRUCTIBLE: u64 = 3512;
 const RAIL_PREFIX: &str = "/Game/Chimera/Buildings/DroneConnections/DroneRail/";
 const MAX_RAILS: usize = 96;
 const MAX_NAMED_DESTINATIONS: usize = 5;
 const MAX_ITEMS: usize = 8;
 
-pub(crate) fn supports(hash: &str) -> bool {
-    hash == LANDMARK_BUILD
+#[derive(Debug)]
+pub(crate) struct LayoutUnavailable(anyhow::Error);
+
+impl std::fmt::Display for LayoutUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:#}", self.0)
+    }
 }
+
+impl std::error::Error for LayoutUnavailable {}
 
 macro_rules! rail_debug {
     ($($arg:tt)*) => {
@@ -166,6 +172,7 @@ pub(crate) struct Reader {
     mass: StrongStamp,
     world: u64,
     state_offset: u64,
+    target_offsets: [u64; 2],
     persistent: StrongStamp,
     building_names: Option<StrongStamp>,
     columns: HashMap<u64, Vec<Column>>,
@@ -182,16 +189,14 @@ impl Reader {
         world: u64,
         identity: &Identity,
     ) -> Result<Self> {
-        ensure!(
-            supports(&identity.executable_sha256),
-            "Rail layout requires a supported game build"
-        );
         let record =
             crate::cache::read_json::<Bindings>(&directory.join("live-context.json"), 65536)?;
-        ensure!(record.identity == *identity && record.world.address == world);
+        record.validate(identity)?;
+        ensure!(record.world.address == world);
+        let target_offsets = rail_layout::validate(&record).map_err(LayoutUnavailable)?;
         ensure!(strong_stamp(ctx, base.controller.address).await?.basic == base.controller);
         let state_offset = record.offset("Engine.World", "GameState")?;
-        let binding = record.core_positions.context("World Mass binding unavailable")?;
+        let binding = record.core_positions.as_ref().context("World Mass binding unavailable")?;
         let persistent = strong_stamp(ctx, binding.persistent.address).await?;
         ensure!(
             persistent.basic == binding.persistent
@@ -202,7 +207,8 @@ impl Reader {
             mass.basic == binding.mass
                 && ctx.read::<u64>(binding.mass.address + 32).await? == world
         );
-        let building_names = if let Some(binding) = record.building_names
+        let building_names = if rail_layout::building_names_valid(&record)
+            && let Some(binding) = record.building_names
             && let Ok(names) = strong_stamp(ctx, binding.address).await
             && names.basic == binding
             && ctx.read::<u64>(binding.address + 32).await.ok() == Some(world)
@@ -211,11 +217,11 @@ impl Reader {
         } else {
             None
         };
-        // The controller fields and Mass layouts are scoped to the exact executable hash above.
         Ok(Self {
             mass,
             world,
             state_offset,
+            target_offsets,
             persistent,
             building_names,
             columns: HashMap::new(),
@@ -377,6 +383,7 @@ impl Reader {
             "Rail Mass component owner or class changed"
         );
         let handle: u64 = ctx.read(component.basic.address + 200).await?;
+        self.entity_id(ctx, handle).await.context("Rail persistent entity identity")?;
         rail_debug!("Aimed logistics rail validated; tracing its source");
         let source = self.trace(ctx, manager, handle, show_endpoint_names).await;
         rail_debug!("Rail trace result: {source:?}");
@@ -394,11 +401,12 @@ impl Reader {
     }
 
     async fn target(&mut self, ctx: &Ctx, controller: u64) -> Result<Option<StrongStamp>> {
-        let building: u64 = ctx.read(controller + TARGET).await?;
+        let [target, deconstructible] = self.target_offsets;
+        let building: u64 = ctx.read(controller + target).await?;
         let address = if building != 0 {
             building
         } else {
-            ctx.read(controller + DECONSTRUCTIBLE).await?
+            ctx.read(controller + deconstructible).await?
         };
         if address == 0 {
             return Ok(None);
@@ -583,6 +591,7 @@ impl Reader {
                 continue;
             }
             ensure!(handle != 0, "Rail endpoint identity unavailable");
+            ensure!(self.entity_id(ctx, handle).await? == id, "Rail endpoint identity changed");
             let sockets = self.node(ctx, manager, handle, ReadKind::Sockets).await?.sockets;
             *slot = Some(Endpoint {
                 handle,
@@ -974,6 +983,10 @@ impl EntityRow {
         ensure!((1..=1_048_576).contains(&capacity) && linear / capacity < u32_at(&chunks, 8));
         let descriptor = pointer(u64_at(&chunks, 0))? + u64::from(linear / capacity) * 144;
         let data = pointer(ctx.read(descriptor).await?)?;
+        ensure!(
+            ctx.read::<u64>(data + u64::from(linear % capacity) * 8).await? == handle,
+            "Mass chunk entity identity changed"
+        );
         let configs = bytes::<16>(ctx, arch + 0x1b0).await?;
         let columns = match u64_at(&configs, 0) {
             0 => arch + 0xb0,
