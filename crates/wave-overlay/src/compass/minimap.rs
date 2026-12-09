@@ -148,6 +148,7 @@ fn missing(state: &State) -> Option<Tile> {
 
 #[derive(Clone, PartialEq)]
 struct Frame {
+    layer: TerrainLayer,
     side: i32,
     alpha: u8,
     center: [i32; 2],
@@ -165,6 +166,14 @@ struct Frame {
     zipline_route: Option<Arc<ZiplineRoute>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Presentation {
+    game: HWND,
+    session: u64,
+    settings: crate::preferences::MinimapSettings,
+    pins: crate::preferences::RecipeSettings,
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     window: HWND,
@@ -172,6 +181,9 @@ pub(super) struct Panel {
     worker: Option<Worker>,
     last: Option<(Frame, POINT)>,
     incomplete_since: Option<Instant>,
+    presentation: Option<Presentation>,
+    paused: bool,
+    resumed_at: Option<Instant>,
     tile: Option<Tile>,
     max_draw_ms: f64,
     zipline_visible: bool,
@@ -195,6 +207,37 @@ impl Panel {
             unsafe { ShowWindow(self.window, SW_HIDE) };
         }
     }
+    pub(super) fn menu(
+        &mut self,
+        game: HWND,
+        session: Option<u64>,
+        paused: bool,
+        settings: crate::preferences::MinimapSettings,
+        pins: crate::preferences::RecipeSettings,
+    ) {
+        let presentation = session.filter(|_| !game.is_null()).map(|session| Presentation {
+            game,
+            session,
+            settings,
+            pins,
+        });
+        if self.presentation != presentation {
+            self.hide();
+            self.last = None;
+            self.resumed_at = None;
+            self.incomplete_since = None;
+            self.presentation = presentation;
+        }
+        if paused {
+            self.hide();
+            self.resumed_at = None;
+        } else if self.paused && self.last.is_some() {
+            // Reuse the complete surface briefly while the first gameplay sample arrives.
+            self.resumed_at = Some(Instant::now());
+        }
+        self.paused = paused;
+    }
+
     pub(super) fn follow(&self, game: HWND) {
         if !self.window.is_null() && self.last.is_some() {
             // SAFETY: Borrow only this panel's retained handle for a visibility query.
@@ -224,6 +267,15 @@ impl Panel {
             self.follow(game);
             return Ok(());
         }
+        let now = starrupture_wave_core::formatting::now_ms().max(0) as u64;
+        let sample = sample.filter(|s| s.valid(now));
+        if sample.as_ref().is_some_and(|s| s.menu_open || s.map_unlocked == Some(false)) {
+            self.resumed_at = None;
+            self.last = None;
+            self.hide();
+        }
+        let restored = self.try_restore(game, sample.as_ref(), settings, pins);
+
         self.status = match sample.as_ref() {
             Some(s) if s.map_unlocked == Some(false) => "Waiting for the in-game map unlock.",
             Some(s)
@@ -240,11 +292,10 @@ impl Panel {
             }
             _ => "",
         };
-        let now = starrupture_wave_core::formatting::now_ms().max(0) as u64;
-        let Some(sample) =
-            sample.filter(|s| s.valid(now) && !s.menu_open && s.map_unlocked == Some(true))
-        else {
-            self.hide();
+        let Some(sample) = sample.filter(|s| !s.menu_open && s.map_unlocked == Some(true)) else {
+            if !restored {
+                self.hide();
+            }
             return Ok(());
         };
         if !settings.hide_fog_of_war && sample.fog.is_none()
@@ -274,7 +325,9 @@ impl Panel {
             .map_position
             .and_then(|player| Some((player, project(player)?, sample.terrain_layer?)))
         else {
-            self.hide();
+            if !restored {
+                self.hide();
+            }
             return Ok(());
         };
         let mut rect = RECT::default();
@@ -337,6 +390,7 @@ impl Panel {
             crate::preferences::MinimapView::HeadingUp => heading.unwrap_or_default(),
         };
         let frame = Frame {
+            layer,
             side,
             alpha: settings.alpha(),
             map_height,
@@ -358,6 +412,7 @@ impl Panel {
             self.wait_for_complete_frame(game);
             return Ok(());
         }
+        self.resumed_at = None;
         self.incomplete_since = None;
         let tiles = state.tiles.clone();
         drop(state);
@@ -394,6 +449,48 @@ impl Panel {
             self.follow(game);
         }
         Ok(())
+    }
+
+    fn try_restore(
+        &mut self,
+        game: HWND,
+        sample: Option<&Sample>,
+        settings: crate::preferences::MinimapSettings,
+        pins: crate::preferences::RecipeSettings,
+    ) -> bool {
+        let Some(resumed_at) = self.resumed_at else {
+            return false;
+        };
+        let Some((frame, position)) = self.last.as_ref() else {
+            return false;
+        };
+        if resumed_at.elapsed() > COMPLETE_FRAME_WAIT {
+            self.hide();
+            return false;
+        }
+        if sample.and_then(|s| s.terrain_layer).is_some_and(|layer| layer != frame.layer) {
+            self.resumed_at = None;
+            self.hide();
+            return false;
+        }
+        let mut rect = RECT::default();
+        let mut origin = POINT::default();
+        // SAFETY: These queries borrow the game HWND and write only to initialized local values.
+        if unsafe { GetClientRect(game, &mut rect) == 0 || ClientToScreen(game, &mut origin) == 0 }
+        {
+            return false;
+        }
+        let column_width =
+            crate::recipe_tracker::left_column_width([rect.right, rect.bottom], pins, false);
+        let fits = layout(rect, origin, settings.size.percent(), column_width).is_some_and(
+            |(side, dest)| frame.side == side && dest.x == position.x && dest.y == position.y,
+        );
+        if !fits {
+            self.resumed_at = None;
+            self.hide();
+            return false;
+        }
+        focused(game) && crate::stacking::follow_game(self.window, game)
     }
 
     fn draw(
@@ -747,6 +844,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pause_restore_requires_the_same_world_and_presentation() {
+        let game = 1usize as HWND;
+        let settings = crate::preferences::MinimapSettings::default();
+        let pins = crate::preferences::RecipeSettings::default();
+        let frame = Frame {
+            layer: TerrainLayer::Initial,
+            side: 224,
+            alpha: 255,
+            center: [0, 0],
+            heading: Some(0),
+            rotation: 0,
+            fog_enabled: false,
+            fog: None,
+            pin: None,
+            revision: 0,
+            markers: [None; 4],
+            landmark_unlocked: [false; 4],
+            map_height: 224,
+            zipline_visible: false,
+            riding_zipline: false,
+            zipline_route: None,
+        };
+        let mut panel = Panel::default();
+        panel.menu(game, Some(1), false, settings, pins);
+        panel.last = Some((frame.clone(), POINT::default()));
+        panel.menu(game, Some(1), true, settings, pins);
+        assert!(panel.last.is_some());
+        assert!(panel.resumed_at.is_none());
+        panel.menu(game, Some(1), false, settings, pins);
+        let first_resume = panel.resumed_at.unwrap();
+        panel.menu(game, Some(1), false, settings, pins);
+        assert_eq!(panel.resumed_at, Some(first_resume));
+
+        panel.menu(game, Some(1), true, settings, pins);
+        panel.menu(game, Some(2), false, settings, pins);
+        assert!(panel.last.is_none());
+        assert!(panel.resumed_at.is_none());
+
+        panel.last = Some((frame, POINT::default()));
+        panel.menu(game, Some(2), true, settings, pins);
+        let changed = crate::preferences::MinimapSettings {
+            transparency: 50,
+            ..settings
+        };
+        panel.menu(game, Some(2), false, changed, pins);
+        assert!(panel.last.is_none());
+        assert!(panel.resumed_at.is_none());
+    }
+
+    #[test]
     fn layout_aligns_with_the_left_hud_and_clears_player_status() {
         let rect = |right, bottom| RECT {
             right,
@@ -834,6 +981,7 @@ mod tests {
         let mut out = vec![0; (side * side * 4) as usize];
         for riding_zipline in [false, true] {
             let frame = Frame {
+                layer: TerrainLayer::Initial,
                 side,
                 alpha: 255,
                 center: project(player).unwrap(),
@@ -884,6 +1032,7 @@ mod tests {
         let side = 224usize;
         let mut out = vec![0; side * side * 4];
         let frame = Frame {
+            layer: TerrainLayer::Initial,
             side: side as i32,
             alpha: 255,
             center: [1536, 1750],

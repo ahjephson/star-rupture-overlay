@@ -103,6 +103,18 @@ impl Panel {
             self.minimap = None;
         }
     }
+    pub(crate) fn minimap_menu(
+        &mut self,
+        game: HWND,
+        session: Option<u64>,
+        paused: bool,
+        settings: crate::preferences::MinimapSettings,
+        pins: crate::preferences::RecipeSettings,
+    ) {
+        if let Some(map) = &mut self.minimap {
+            map.menu(game, session, paused, settings, pins);
+        }
+    }
     pub(crate) fn update_minimap(
         &mut self,
         game: HWND,

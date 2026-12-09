@@ -281,6 +281,7 @@ mod tests {
         let side = 224;
         let row_height = legend_row_height(side);
         let mut frame = Frame {
+            layer: starrupture_observation_model::compass::TerrainLayer::Initial,
             side,
             alpha: 255,
             center: [0; 2],

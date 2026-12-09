@@ -254,15 +254,17 @@ fn run_landmarks(
     smol::block_on(async {
         let mut session: Option<Session> = None;
         let mut due = Instant::now();
+        let mut sampled_revision = None;
         let mut last_error = None;
         while !stop.is_requested() {
-            let requested = hub.requested_landmarks().filter(|_| control.enabled());
+            let (revision, request) = hub.requested_landmarks();
+            let requested = request.filter(|_| control.enabled());
             if session.as_ref().is_some_and(|session| !hub.current(session.epoch)) {
                 session = None;
                 due = Instant::now();
             }
             if let Some((epoch, position)) = requested
-                && Instant::now() >= due
+                && (sampled_revision != Some(revision) || Instant::now() >= due)
             {
                 budget.renew(250);
                 if session.as_ref().is_none_or(|session| session.epoch != epoch) {
@@ -276,7 +278,7 @@ fn run_landmarks(
                             .fog_snapshot(&session.process, &session.base, position)
                             .await
                         {
-                            hub.publish_fog(epoch, fog);
+                            hub.publish_fog(epoch, revision, fog);
                         }
                     }
                     budget.renew(250);
@@ -290,7 +292,7 @@ fn run_landmarks(
                                     elapsed.as_secs_f64() * 1000.
                                 );
                             }
-                            hub.publish_landmarks(session.epoch, snapshot);
+                            hub.publish_landmarks(session.epoch, revision, snapshot);
                             last_error = None;
                         }
                         Err(error) => {
@@ -302,9 +304,10 @@ fn run_landmarks(
                         }
                     }
                 }
+                sampled_revision = Some(revision);
                 due = Instant::now() + Duration::from_secs(1);
             }
-            stop.wait_until(Instant::now() + Duration::from_millis(100));
+            hub.wait_for_minimap(revision, &stop);
         }
     });
 }

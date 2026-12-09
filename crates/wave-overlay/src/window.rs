@@ -71,6 +71,7 @@ fn rgb(c: [u8; 3]) -> u32 {
 struct Reading {
     compass: Option<starrupture_observation_model::compass::Sample>,
     minimap_sample: Option<starrupture_observation_model::compass::Sample>,
+    minimap_session: u64,
     raid: Option<starrupture_observation_model::raid::Sample>,
     navigation: Arc<starrupture_observation_model::compass::Control>,
     no_world: bool,
@@ -1298,6 +1299,7 @@ pub fn run() -> Result<()> {
     let shared = Arc::new(Mutex::new(Reading {
         compass: None,
         minimap_sample: None,
+        minimap_session: 0,
         raid: None,
         navigation: Arc::new(Default::default()),
         no_world: false,
@@ -1517,7 +1519,16 @@ unsafe fn compass_tick(window: HWND) {
     let Ok(r) = a.shared.try_lock() else {
         return;
     };
-    let allowed = configured && r.gameplay_ready && !a.pause_position;
+    let ready = r.gameplay_ready && r.connection.connected && !r.no_world;
+    let paused = a.pause_position || r.menu.is_some_and(|(menu, _)| menu);
+    a.compass.minimap_menu(
+        a.game,
+        (configured && ready && settings.minimap.enabled).then_some(r.minimap_session),
+        paused,
+        settings.minimap,
+        settings.recipe_tracker,
+    );
+    let allowed = configured && r.gameplay_ready && !paused;
     let focused = crate::compass::focused(a.game);
     let enabled = allowed && focused && crate::compass::gameplay_cursor();
     r.navigation.configure(configured);
@@ -1565,7 +1576,7 @@ unsafe fn compass_tick(window: HWND) {
     let minimap_sample = if r.no_world {
         None
     } else {
-        r.minimap_sample.clone().or_else(|| sample.clone())
+        r.minimap_sample.clone().or_else(|| sample.clone().filter(|s| !s.menu_open))
     };
     let executable = (enabled && settings.minimap.enabled && r.connection.connected)
         .then(|| PathBuf::from(r.connection.location()));
@@ -1630,6 +1641,7 @@ fn reader(
                 }
                 Update::Status(status) => r.connection.update(status),
                 Update::Reset(pid) => {
+                    r.minimap_session = r.minimap_session.wrapping_add(1);
                     r.no_world = false;
                     r.connection.ready(pid);
                     r.process = pid;
@@ -1641,6 +1653,9 @@ fn reader(
                     r.gameplay_ready = false;
                 }
                 Update::Menu(menu, at, ready) => {
+                    if !ready && r.gameplay_ready {
+                        r.minimap_session = r.minimap_session.wrapping_add(1);
+                    }
                     r.gameplay_ready = ready;
                     if !ready {
                         r.compass = None;
@@ -1658,6 +1673,7 @@ fn reader(
                 }
                 Update::WaveUnavailable => r.value = None,
                 Update::NoWorld => {
+                    r.minimap_session = r.minimap_session.wrapping_add(1);
                     r.no_world = true;
                     r.gameplay_ready = false;
                     r.connection.unavailable();
@@ -1669,6 +1685,7 @@ fn reader(
                     eprintln!("No local gameplay world loaded; overlay hidden.");
                 }
                 Update::Unavailable(reason) => {
+                    r.minimap_session = r.minimap_session.wrapping_add(1);
                     r.no_world = false;
                     r.gameplay_ready = false;
                     r.connection.unavailable();
