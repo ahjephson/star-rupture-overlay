@@ -454,6 +454,7 @@ pub fn self_test(directory: &Path) -> Result<()> {
         SendMessageW(window, WM_COMMAND, 191, 0);
         assert_ne!(IsWindowEnabled(GetDlgItem(window, IDOK)), 0);
         SendDlgItemMessageW(window, updates::ON_STARTUP, BM_SETCHECK, BST_CHECKED as usize, 0);
+        SendDlgItemMessageW(window, updates::DAILY, BM_SETCHECK, BST_CHECKED as usize, 0);
         SendDlgItemMessageW(window, 111, CB_SETCURSEL, 2, 0);
         SendDlgItemMessageW(window, 156, CB_SETCURSEL, 1, 0);
         set_shortcut(
@@ -483,6 +484,10 @@ pub fn self_test(directory: &Path) -> Result<()> {
     ensure!(
         preferences::load(&context.preferences_path)?.check_updates_on_startup,
         "Startup update checks preference was not saved"
+    );
+    ensure!(
+        preferences::load(&context.preferences_path)?.check_updates_daily,
+        "Daily update checks preference was not saved"
     );
     ensure!(
         preferences::load(&context.preferences_path)?.game_exit == GameExit::Exit,
@@ -913,13 +918,25 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
                     == SETTINGS_GROUPS.len() as isize,
             "Expected all Settings pages in four sidebar groups"
         );
-        let tooltips = state.wave_tooltips.get();
-        ensure!(
-            !tooltips.is_null()
-                && SendMessageW(tooltips, TTM_GETTOOLCOUNT, 0, 0)
-                    == WAVE_STAGE_FIELDS.len() as isize,
-            "Expected one tooltip per timer stage"
-        );
+        let tooltips = state.settings_tooltips.get();
+        ensure!(!tooltips.is_null(), "Settings hover help popup is missing");
+        for &(ids, _) in setting_help::DESCRIPTIONS {
+            for &id in ids {
+                let mut tool = TTTOOLINFOW {
+                    cbSize: size_of::<TTTOOLINFOW>() as u32,
+                    uFlags: TTF_IDISHWND,
+                    hwnd: window,
+                    uId: GetDlgItem(window, id) as usize,
+                    ..Default::default()
+                };
+                ensure!(
+                    tool.uId != 0
+                        && SendMessageW(tooltips, TTM_GETTOOLINFOW, 0, (&raw mut tool) as isize)
+                            != 0,
+                    "Settings control {id} has no tooltip"
+                );
+            }
+        }
         for (page, toggle, fields, name) in [
             (
                 1,
@@ -969,8 +986,10 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
             GetNextDlgTabItem(window, GetDlgItem(window, SETTINGS_NAV), 0)
                 == GetDlgItem(window, updates::ON_STARTUP)
                 && GetNextDlgTabItem(window, GetDlgItem(window, updates::ON_STARTUP), 0)
+                    == GetDlgItem(window, updates::DAILY)
+                && GetNextDlgTabItem(window, GetDlgItem(window, updates::DAILY), 0)
                     == GetDlgItem(window, updates::CHECK),
-            "Updates should focus the startup toggle and then the manual check"
+            "Updates should focus the startup and daily toggles before the manual check"
         );
         ensure!(
             GetWindowLongW(GetDlgItem(window, updates::RELEASE), GWL_STYLE) as u32 & WS_VISIBLE

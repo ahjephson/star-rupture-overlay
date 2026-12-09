@@ -1,4 +1,4 @@
-//! A manual check of the project's public stable release metadata.
+//! Checks of the project's public stable release metadata.
 use super::{State, text};
 use crate::desktop;
 use anyhow::{Context, Result, bail, ensure};
@@ -28,8 +28,9 @@ pub(super) const RELEASE: i32 = 233;
 pub(super) const STATUS: i32 = 234;
 pub(super) const INSTALLED: i32 = 235;
 pub(super) const ON_STARTUP: i32 = 237;
+pub(super) const DAILY: i32 = 238;
 pub(super) const TIMER: usize = 1;
-pub(super) const FIELDS: [i32; 6] = [CHECK, RELEASE, STATUS, INSTALLED, 236, ON_STARTUP];
+pub(super) const FIELDS: [i32; 7] = [CHECK, RELEASE, STATUS, INSTALLED, 236, ON_STARTUP, DAILY];
 const HOST: &str = "api.github.com";
 const LATEST: &str = "/repos/ahjephson/star-rupture-overlay/releases/latest";
 const MAX_RESPONSE: usize = 256 * 1024;

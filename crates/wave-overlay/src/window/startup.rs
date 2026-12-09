@@ -5,16 +5,21 @@ use crate::{
     dialogs::updates::{self, UpdateCheck},
 };
 use semver::Version;
-use std::cmp::Ordering;
+use std::{cmp::Ordering, fs, path::PathBuf, time::SystemTime};
 
 const MIN_SPLASH_TIME: Duration = Duration::from_millis(800);
 const STARTUP_LIMIT: Duration = Duration::from_secs(3);
+const DAILY_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const BUSY_RETRY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(super) struct Startup {
     began: Option<Instant>,
     splash: Option<Splash>,
-    update_check: Option<UpdateCheck>,
+    update_check: Option<(UpdateCheck, bool)>,
+    update_stamp: Option<PathBuf>,
+    next_daily_check: Option<Instant>,
+    last_notified: Option<Version>,
     pending_ready: bool,
     notification_action: Option<NotificationAction>,
 }
@@ -105,17 +110,37 @@ impl Readiness {
 }
 
 impl Startup {
-    pub fn start(&mut self, show_splash: bool, check_updates: bool) {
+    pub fn start(&mut self, show_splash: bool, check_updates: bool, update_stamp: PathBuf) {
+        self.update_stamp = Some(update_stamp);
         if show_splash {
             self.splash = Splash::open(true);
             self.began = Some(Instant::now());
         }
         if check_updates {
-            match UpdateCheck::start() {
-                Ok(check) => self.update_check = check,
-                Err(error) => eprintln!("Could not start startup update check: {error}"),
-            }
+            self.begin_update_check(true, Instant::now());
         }
+    }
+
+    fn begin_update_check(&mut self, at_startup: bool, now: Instant) {
+        let delay = match UpdateCheck::start() {
+            Ok(Some(check)) => {
+                self.update_check = Some((check, at_startup));
+                if let Some(stamp) = &self.update_stamp
+                    && let Some(parent) = stamp.parent()
+                    && let Err(error) =
+                        fs::create_dir_all(parent).and_then(|()| fs::write(stamp, b"1"))
+                {
+                    eprintln!("Could not record the automatic update check: {error}");
+                }
+                DAILY_INTERVAL
+            }
+            Ok(None) => BUSY_RETRY,
+            Err(error) => {
+                eprintln!("Could not start automatic update check: {error}");
+                BUSY_RETRY
+            }
+        };
+        self.next_daily_check = Some(now + delay);
     }
 
     pub fn take_notification_action(&mut self) -> Option<NotificationAction> {
@@ -142,8 +167,23 @@ impl Startup {
             self.splash = None;
             self.pending_ready = preferences.startup_notification;
         }
-        if let Some(check) = &self.update_check {
-            if preferences.check_updates_on_startup {
+        if preferences.check_updates_daily && self.update_check.is_none() {
+            let now = Instant::now();
+            let due = *self.next_daily_check.get_or_insert_with(|| {
+                let last = self
+                    .update_stamp
+                    .as_ref()
+                    .and_then(|stamp| fs::metadata(stamp).ok()?.modified().ok());
+                now + until_daily_check(last, SystemTime::now())
+            });
+            if now >= due {
+                self.begin_update_check(false, now);
+            }
+        }
+        if let Some((check, at_startup)) = &self.update_check {
+            if (*at_startup && preferences.check_updates_on_startup)
+                || (!at_startup && preferences.check_updates_daily)
+            {
                 let Some(result) = check.poll() else {
                     return;
                 };
@@ -152,19 +192,21 @@ impl Startup {
                 });
                 match newer {
                     Ok(Some(version))
-                        if notify(
-                            owner,
-                            "StarRupture Overlay update available",
-                            &format!(
-                                "Version {version} is available. Click to view the release notes."
-                            ),
-                            NIIF_USER,
-                        ) =>
+                        if self.last_notified.as_ref() != Some(&version)
+                            && notify(
+                                owner,
+                                "StarRupture Overlay update available",
+                                &format!(
+                                    "Version {version} is available. Click to view the release notes."
+                                ),
+                                NIIF_USER,
+                            ) =>
                     {
                         self.pending_ready = false;
+                        self.last_notified = Some(version.clone());
                         self.notification_action = Some(NotificationAction::ViewRelease(version));
                     }
-                    Err(error) => eprintln!("Could not check for updates at startup: {error:#}"),
+                    Err(error) => eprintln!("Could not check for updates automatically: {error:#}"),
                     _ => {}
                 }
             }
@@ -178,6 +220,11 @@ impl Startup {
             }
         }
     }
+}
+
+fn until_daily_check(last: Option<SystemTime>, now: SystemTime) -> Duration {
+    last.and_then(|last| now.duration_since(last).ok())
+        .map_or(Duration::ZERO, |elapsed| DAILY_INTERVAL.saturating_sub(elapsed))
 }
 
 fn notify(owner: HWND, title: &str, message: &str, flags: u32) -> bool {
@@ -541,6 +588,19 @@ unsafe fn paint_splash(dc: HDC, art: &Art) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daily_checks_respect_the_last_attempt_across_restarts() {
+        let now = SystemTime::UNIX_EPOCH + 4 * DAILY_INTERVAL;
+        assert_eq!(until_daily_check(None, now), Duration::ZERO);
+        assert_eq!(until_daily_check(Some(now), now), DAILY_INTERVAL);
+        assert_eq!(
+            until_daily_check(Some(now - Duration::from_secs(60)), now),
+            DAILY_INTERVAL - Duration::from_secs(60)
+        );
+        assert_eq!(until_daily_check(Some(now - DAILY_INTERVAL), now), Duration::ZERO);
+        assert_eq!(until_daily_check(Some(now + DAILY_INTERVAL), now), Duration::ZERO);
+    }
 
     #[test]
     fn fast_launch_keeps_a_rendered_splash_readable_without_delaying_a_missing_splash() {

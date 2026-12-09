@@ -13,18 +13,18 @@ BEGIN
     CONTROL "Start with &Windows", 110, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 76, 272, 15
     LTEXT "Wait in the tray until StarRupture starts.", 161, 134, 93, 272, 12
     CONTROL "Show startup &notification", 191, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 114, 272, 15
-    LTEXT "When the game closes", 162, 134, 138, 106, 13, SS_CENTERIMAGE
+    LTEXT "When the game closes", 162, 134, 138, 106, 13, SS_CENTERIMAGE | SS_NOTIFY
 
     COMBOBOX 111, 246, 138, 160, 65, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Desktop shortcut", 164, 134, 165, 272, 13
-    LTEXT "No shortcut created", 112, 134, 181, 166, 14, SS_CENTERIMAGE
+    LTEXT "Desktop shortcut", 164, 134, 165, 272, 13, SS_NOTIFY
+    LTEXT "No shortcut created", 112, 134, 181, 166, 14, SS_CENTERIMAGE | SS_NOTIFY
     PUSHBUTTON "Create shortcut", 113, 306, 181, 100, 14
     LTEXT "Starts the overlay and game through Steam. Shortcut changes apply immediately.", 165, 134, 199, 272, 24
-    LTEXT "Wave timer", 229, 134, 62, 272, 13
+    LTEXT "Wave timer", 229, 134, 62, 272, 13, SS_NOTIFY
     CONTROL "Enable wave &timer", 180, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 76, 272, 15
-    LTEXT "Countdown format", 170, 134, 100, 106, 13, SS_CENTERIMAGE
+    LTEXT "Countdown format", 170, 134, 100, 106, 13, SS_CENTERIMAGE | SS_NOTIFY
     COMBOBOX 156, 246, 100, 160, 65, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Visible stages", 194, 134, 125, 272, 13
+    LTEXT "Visible stages", 194, 134, 125, 272, 13, SS_NOTIFY
     CONTROL "Select &all stages", 195, "Button", BS_3STATE | WS_TABSTOP, 134, 141, 272, 15
     CONTROL "Stable", 196, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 158, 125, 15
     CONTROL "Pre-wave", 197, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 270, 158, 136, 15
@@ -33,63 +33,64 @@ BEGIN
     CONTROL "Cooling", 200, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 190, 125, 15
     CONTROL "Growback", 201, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 270, 190, 136, 15
     CONTROL "Fadeout (timing unavailable)", 202, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 206, 272, 15
-    LTEXT "Base attack", 227, 134, 232, 272, 13
+    LTEXT "Base attack", 227, 134, 232, 272, 13, SS_NOTIFY
     CONTROL "Show Monolith charge", 225, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 243, 272, 15
     CONTROL "Show estimated time to base attack", 226, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 266, 272, 15
     CONTROL "Enable &compass", 174, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 61, 272, 15
-    LTEXT "Show compass", 192, 134, 83, 106, 13, SS_CENTERIMAGE
+    LTEXT "Show compass", 192, 134, 83, 106, 13, SS_CENTERIMAGE | SS_NOTIFY
     COMBOBOX 193, 246, 83, 160, 52, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Waypoint arrival", 175, 134, 105, 272, 13
+    LTEXT "Waypoint arrival", 175, 134, 105, 272, 13, SS_NOTIFY
     CONTROL "Show arrival cue", 181, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 119, 272, 15
-    LTEXT "Arrive within (metres)", 182, 134, 143, 170, 14, SS_CENTERIMAGE
+    LTEXT "Arrive within (metres)", 182, 134, 143, 170, 14, SS_CENTERIMAGE | SS_NOTIFY
     CONTROL "", 183, "Edit", WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP, 332, 143, 74, 14
-    LTEXT "Clear arrival beyond (metres)", 184, 134, 167, 170, 14, SS_CENTERIMAGE
+    LTEXT "Clear arrival beyond (metres)", 184, 134, 167, 170, 14, SS_CENTERIMAGE | SS_NOTIFY
     CONTROL "", 185, "Edit", WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP, 332, 167, 74, 14
     LTEXT "The gap prevents the cue flickering near your destination.", 186, 134, 186, 272, 22
     CONTROL "Enable pinned &requirements", 150, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 61, 272, 15
-    LTEXT "Pinning", 172, 134, 83, 272, 13
-    LTEXT "Pin / clear shortcut", 166, 134, 99, 106, 14, SS_CENTERIMAGE
+    LTEXT "Pinning", 172, 134, 83, 272, 13, SS_NOTIFY
+    LTEXT "Pin / clear shortcut", 166, 134, 99, 106, 14, SS_CENTERIMAGE | SS_NOTIFY
     CONTROL "", 151, "msctls_hotkey32", WS_BORDER | WS_TABSTOP, 246, 99, 160, 14
     LTEXT "Click the shortcut box, then press Alt/Ctrl + a letter, top-row number or F1–F11.", 171, 134, 117, 272, 18
     CONTROL "Double-click recipe icons to pin or unpin", 157, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 142, 272, 15
-    LTEXT "Appearance", 173, 134, 164, 272, 13
-    LTEXT "Position", 167, 134, 180, 106, 13, SS_CENTERIMAGE
+    LTEXT "Appearance", 173, 134, 164, 272, 13, SS_NOTIFY
+    LTEXT "Position", 167, 134, 180, 106, 13, SS_CENTERIMAGE | SS_NOTIFY
     COMBOBOX 152, 246, 180, 160, 70, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Scale", 168, 134, 204, 106, 13, SS_CENTERIMAGE
+    LTEXT "Scale", 168, 134, 204, 106, 13, SS_CENTERIMAGE | SS_NOTIFY
     COMBOBOX 153, 246, 204, 160, 70, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
     LTEXT "", 154, 134, 227, 272, 22
     CONTROL "Enable Code&x", 187, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 63, 272, 15
-    LTEXT "Open shortcut", 188, 134, 88, 106, 14, SS_CENTERIMAGE
+    LTEXT "Open shortcut", 188, 134, 88, 106, 14, SS_CENTERIMAGE | SS_NOTIFY
     CONTROL "", 189, "msctls_hotkey32", WS_BORDER | WS_TABSTOP, 246, 88, 160, 14
     LTEXT "Click the shortcut box, then press a key or key combination.", 190, 134, 107, 272, 12
     CONTROL "Enable &minimap", 205, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 61, 272, 15
-    LTEXT "View", 203, 134, 85, 106, 13, SS_CENTERIMAGE
+    LTEXT "View", 203, 134, 85, 106, 13, SS_CENTERIMAGE | SS_NOTIFY
     COMBOBOX 204, 246, 85, 160, 52, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Size", 206, 134, 109, 106, 13, SS_CENTERIMAGE
+    LTEXT "Size", 206, 134, 109, 106, 13, SS_CENTERIMAGE | SS_NOTIFY
     COMBOBOX 207, 246, 109, 160, 60, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
-    LTEXT "&Transparency (0-100%)", 214, 134, 133, 130, 14, SS_CENTERIMAGE
+    LTEXT "&Transparency (0-100%)", 214, 134, 133, 130, 14, SS_CENTERIMAGE | SS_NOTIFY
     CONTROL "", 215, "Edit", WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP, 332, 133, 74, 14
     CONTROL "Hide fog of war", 223, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 156, 272, 15
-    LTEXT "Landmarks", 208, 134, 180, 272, 13
+    LTEXT "Landmarks", 208, 134, 180, 272, 13, SS_NOTIFY
     CONTROL "Habitat", 209, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 196, 120, 15
     CONTROL "Base Core", 210, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 270, 196, 126, 15
     CONTROL "Zipline", 211, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 213, 120, 15
     CONTROL "Teleporter", 212, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 270, 213, 126, 15
     LTEXT "", 213, 134, 237, 272, 14
     CONTROL "Enable rail &tooltip", 216, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 63, 272, 15
-    LTEXT "Aim delay (150-750 ms)", 217, 134, 89, 166, 14, SS_CENTERIMAGE
+    LTEXT "Aim delay (150-750 ms)", 217, 134, 89, 166, 14, SS_CENTERIMAGE | SS_NOTIFY
     CONTROL "", 218, "Edit", WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP, 332, 89, 74, 14
-    LTEXT "Tooltip size", 219, 134, 115, 140, 13, SS_CENTERIMAGE
+    LTEXT "Tooltip size", 219, 134, 115, 140, 13, SS_CENTERIMAGE | SS_NOTIFY
     COMBOBOX 220, 246, 115, 160, 60, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
     CONTROL "Show diagnostic messages", 221, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 141, 272, 15
     LTEXT "Show disconnected rails, missing items and trace errors.", 222, 134, 158, 260, 12
     CONTROL "Show source and destination names", 224, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 179, 272, 15
-    LTEXT "Installed version", 236, 134, 65, 105, 15, SS_CENTERIMAGE
-    RTEXT "", 235, 246, 65, 160, 15, SS_CENTERIMAGE
+    LTEXT "Installed version", 236, 134, 65, 105, 15, SS_CENTERIMAGE | SS_NOTIFY
+    RTEXT "", 235, 246, 65, 160, 15, SS_CENTERIMAGE | SS_NOTIFY
     CONTROL "Check for updates at &startup", 237, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 91, 272, 15
-    PUSHBUTTON "Check for updates", 232, 134, 120, 116, 17
-    LTEXT "", 234, 134, 145, 272, 23
-    PUSHBUTTON "View release notes", 233, 134, 173, 116, 17
+    CONTROL "Check &daily", 238, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 134, 116, 272, 15
+    PUSHBUTTON "Check for updates", 232, 134, 145, 116, 17
+    LTEXT "", 234, 134, 170, 272, 23
+    PUSHBUTTON "View release notes", 233, 134, 198, 116, 17
     LTEXT "", 114, 134, 288, 272, 20
     PUSHBUTTON "Cancel", IDCANCEL, 297, 288, 53, 16
     DEFPUSHBUTTON "Save", IDOK, 357, 288, 53, 16

@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 mod diagnostics;
+mod setting_help;
 mod settings_style;
 pub(crate) mod updates;
 pub use diagnostics::self_test;
@@ -81,7 +82,7 @@ struct State {
     heading_font: Cell<windows_sys::Win32::Graphics::Gdi::HFONT>,
     settings_font: Cell<windows_sys::Win32::Graphics::Gdi::HFONT>,
     section_font: Cell<windows_sys::Win32::Graphics::Gdi::HFONT>,
-    wave_tooltips: Cell<HWND>,
+    settings_tooltips: Cell<HWND>,
     settings_page: Cell<usize>,
     updates: updates::Updates,
     settings_style: Option<settings_style::Style>,
@@ -153,7 +154,7 @@ impl Dialogs {
             heading_font: Cell::new(std::ptr::null_mut()),
             settings_font: Cell::new(std::ptr::null_mut()),
             section_font: Cell::new(std::ptr::null_mut()),
-            wave_tooltips: Cell::new(std::ptr::null_mut()),
+            settings_tooltips: Cell::new(std::ptr::null_mut()),
             settings_page: Cell::new(0),
             updates: updates::Updates::default(),
             settings_style: matches!(kind, SETTINGS | ABOUT)
@@ -318,6 +319,7 @@ fn selected(state: &State) -> Preferences {
         },
         startup_notification: checked(state.window.get(), 191),
         check_updates_on_startup: checked(state.window.get(), updates::ON_STARTUP),
+        check_updates_daily: checked(state.window.get(), updates::DAILY),
         codex_enabled: checked(state.window.get(), 187),
         codex_shortcut: {
             let captured = captured_codex_shortcut(state);
@@ -482,59 +484,6 @@ fn dirty(state: &State) {
         );
     }
 }
-fn create_wave_tooltips(window: HWND) -> HWND {
-    use windows_sys::w;
-
-    // SAFETY: Settings owns this popup. The class name is static and no creation data is passed.
-    let tooltip = unsafe {
-        CreateWindowExW(
-            WS_EX_TOPMOST,
-            TOOLTIPS_CLASSW,
-            std::ptr::null(),
-            WS_POPUP | TTS_NOPREFIX,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            window,
-            std::ptr::null_mut(),
-            GetModuleHandleW(std::ptr::null()),
-            std::ptr::null(),
-        )
-    };
-    if tooltip.is_null() {
-        return tooltip;
-    }
-
-    let descriptions = [
-        w!("The world is stable. The timer counts down to the next rupture."),
-        w!("The final warning before the rupture begins."),
-        w!("The rupture wave is underway and approaching."),
-        w!("The first seven seconds of the heat phase."),
-        w!("The rest of the heat phase, before the world starts to recover."),
-        w!("The world is recovering after the wave, before conditions stabilise."),
-        w!("The heat phase is active, but the overlay can't tell if it's incinerating or cooling."),
-    ];
-    for (id, description) in WAVE_STAGE_FIELDS.into_iter().zip(descriptions) {
-        // SAFETY: The tooltip and checkboxes belong to Settings on the same thread. Win32 reads
-        // the tool descriptor synchronously and can retain only the static, terminated text.
-        unsafe {
-            let mut tool = TTTOOLINFOW {
-                cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
-                uFlags: TTF_IDISHWND | TTF_SUBCLASS,
-                hwnd: window,
-                uId: GetDlgItem(window, id) as usize,
-                lpszText: description.cast_mut(),
-                ..Default::default()
-            };
-            if tool.uId != 0 {
-                SendMessageW(tooltip, TTM_ADDTOOLW, 0, (&mut tool as *mut TTTOOLINFOW) as isize);
-            }
-        }
-    }
-    tooltip
-}
-
 fn init_settings_navigation(window: HWND) {
     let mut bounds = RECT::default();
     // SAFETY: The Settings window owns the list view. All messages are synchronous, and
@@ -632,12 +581,13 @@ fn settings_init(state: &State) {
     let window = state.window.get();
     // SAFETY: The captionless dialog copies its accessible title during this call.
     unsafe { SetWindowTextW(window, desktop::wide("StarRupture Overlay Settings").as_ptr()) };
-    state.wave_tooltips.set(create_wave_tooltips(window));
     init_settings_navigation(window);
     text(window, updates::INSTALLED, env!("OVERLAY_APP_VERSION"));
     if let Some(style) = &state.settings_style {
         style.install(window);
     }
+    state.settings_tooltips.set(setting_help::create(state));
+    setting_help::theme(state);
     set_settings_icon(window);
     for label in ["Hours when needed (1:20:00)", "Total minutes (80:00)"] {
         // SAFETY: These synchronous messages target owned UI controls/windows; scalar parameters or
@@ -785,6 +735,13 @@ fn settings_init(state: &State) {
             updates::ON_STARTUP,
             BM_SETCHECK,
             usize::from(values.check_updates_on_startup),
+            0,
+        );
+        SendDlgItemMessageW(
+            window,
+            updates::DAILY,
+            BM_SETCHECK,
+            usize::from(values.check_updates_daily),
             0,
         );
         SendDlgItemMessageW(window, 187, BM_SETCHECK, usize::from(values.codex_enabled), 0);
@@ -940,11 +897,6 @@ fn refresh_settings_page(state: &State) {
     recipe_enablement(state);
     let window = state.window.get();
     let page = state.settings_page.get();
-    let tooltips = state.wave_tooltips.get();
-    if !tooltips.is_null() {
-        // SAFETY: The Settings-owned popup takes a scalar message to dismiss its visible tip.
-        unsafe { SendMessageW(tooltips, TTM_POP, 0, 0) };
-    }
     let groups = [
         vec![110, 111, 112, 113, 160, 161, 162, 164, 165, 191],
         [180, 170, 156, WAVE_SELECT_ALL, 225, 226]
@@ -1104,6 +1056,7 @@ fn refresh_settings_page(state: &State) {
         }
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(window, std::ptr::null(), 1);
     }
+    setting_help::refresh_disabled(state);
 }
 fn shortcut_labels(state: &State) {
     text(state.window.get(), 112, state.shortcut.get().label());
@@ -1513,6 +1466,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             if let Some(style) = &state.settings_style =>
         {
             style.refresh(window);
+            setting_help::theme(state);
             0
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX
@@ -1676,7 +1630,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     | 224
                     | 225
                     | 226
-                    | updates::ON_STARTUP,
+                    | updates::ON_STARTUP
+                    | updates::DAILY,
                 ) if notification == BN_CLICKED
                     || notification == CBN_SELCHANGE
                     || notification == EN_CHANGE =>

@@ -37,7 +37,7 @@ use windows_sys::Win32::{
         LibraryLoader::GetModuleHandleW,
         Threading::{CreateMutexW, GetCurrentProcessId},
     },
-    UI::{HiDpi::*, Input::KeyboardAndMouse::ReleaseCapture, Shell::*, WindowsAndMessaging::*},
+    UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const TRAY: u32 = WM_APP + 1;
@@ -103,8 +103,6 @@ struct App {
     preview: Option<String>,
     hidden: bool,
     countdown_eligible: bool,
-    unlocked: bool,
-    user_moved: bool,
     pause_position: bool,
     game: HWND,
 }
@@ -350,14 +348,8 @@ unsafe fn tick(window: HWND) {
     // SAFETY: This queries the owned timer window by handle.
     let was_visible = unsafe { IsWindowVisible(window) } != 0;
     let gap = hud_edge_inset(w);
-    let x = if a.user_moved {
-        current.left
-    } else {
-        origin.x + gap
-    };
-    let y = if a.user_moved {
-        current.top
-    } else if a.pause_position {
+    let x = origin.x + gap;
+    let y = if a.pause_position {
         origin.y + gap + (h as f64 * (80.0 / 1440.0)).round() as i32
     } else {
         origin.y + gap
@@ -555,7 +547,6 @@ unsafe fn menu(window: HWND) {
     let connection = a.shared.lock().unwrap_or_else(|error| error.into_inner()).connection.clone();
     let running = connection.running() || a.preview.is_some();
     let hidden = a.hidden;
-    let unlocked = a.unlocked;
     let launching = a.launch.pending();
     let context = a.dialog_context.clone();
     use crate::status::{MenuEntry, TrayMenu};
@@ -567,27 +558,15 @@ unsafe fn menu(window: HWND) {
         divider_after,
     };
     if running {
-        entries.extend([
-            action(
-                1,
-                if hidden {
-                    "Show overlay"
-                } else {
-                    "Hide overlay"
-                },
-                false,
-            ),
-            action(
-                2,
-                if unlocked {
-                    "Lock position"
-                } else {
-                    "Unlock to move"
-                },
-                false,
-            ),
-            action(3, "Reset position", true),
-        ]);
+        entries.push(action(
+            1,
+            if hidden {
+                "Show overlay"
+            } else {
+                "Hide overlay"
+            },
+            true,
+        ));
     } else if connection.can_launch() {
         entries.push(MenuEntry {
             id: 5,
@@ -639,39 +618,6 @@ unsafe fn menu(window: HWND) {
             // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
             if let Some(a) = unsafe { app(window) } {
                 a.hidden = !a.hidden;
-            }
-        }
-        2 => {
-            // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
-            // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
-            if let Some(a) = unsafe { app(window) } {
-                a.unlocked = !a.unlocked;
-                let unlocked = a.unlocked;
-                // SAFETY: These Win32 queries use scalar values or borrowed handles, validate
-                // native handle identity themselves, and neither dereference Rust memory nor
-                // transfer ownership.
-                let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
-                // SAFETY: This is an owned window on its UI thread; a stored creation-state pointer
-                // remains boxed through HWND teardown, and changing native style bits does not
-                // transfer Rust ownership.
-                unsafe {
-                    SetWindowLongPtrW(
-                        window,
-                        GWL_EXSTYLE,
-                        if unlocked {
-                            style & !(WS_EX_TRANSPARENT as isize)
-                        } else {
-                            style | WS_EX_TRANSPARENT as isize
-                        },
-                    );
-                }
-            }
-        }
-        3 => {
-            // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
-            // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
-            if let Some(a) = unsafe { app(window) } {
-                a.user_moved = false;
             }
         }
         // SAFETY: Only this UI/fixture owner destroys its HWND; boxed callback state remains alive
@@ -875,32 +821,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
         }
         WM_ERASEBKGND => 1,
         WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
-        WM_NCHITTEST => {
-            // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
-            // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
-            if unsafe { app(window) }.is_some_and(|a| !a.unlocked) {
-                HTTRANSPARENT as isize
-            } else {
-                HTCLIENT as isize
-            }
-        }
-        WM_LBUTTONDOWN => {
-            // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
-            // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
-            if let Some(a) = unsafe { app(window) }
-                && a.unlocked
-            {
-                a.user_moved = true;
-                // SAFETY: These synchronous messages target owned UI controls/windows; scalar
-                // parameters or initialized text/message buffers remain live until the call
-                // returns, with no retained Rust pointers.
-                unsafe {
-                    ReleaseCapture();
-                    SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0)
-                };
-            }
-            0
-        }
+        WM_NCHITTEST => HTTRANSPARENT as isize,
         TRAY => {
             if l as u32 == WM_RBUTTONUP {
                 // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-
@@ -1361,8 +1282,6 @@ pub fn run() -> Result<()> {
         preview: preview_phase,
         hidden: false,
         countdown_eligible: false,
-        unlocked: false,
-        user_moved: false,
         pause_position: false,
         game: std::ptr::null_mut(),
     });
@@ -1427,8 +1346,11 @@ pub fn run() -> Result<()> {
         if !minimap {
             crate::desktop::refresh_launch_targets();
         }
-        app.startup
-            .start(!windows_startup, app.dialog_context.preferences.get().check_updates_on_startup);
+        app.startup.start(
+            !windows_startup,
+            app.dialog_context.preferences.get().check_updates_on_startup,
+            app.dialog_context.preferences_path.with_file_name("last-automatic-update-check"),
+        );
         app.runtime = Some(runtime::Runtime::new(config));
     }
     // SAFETY: These UI-thread APIs use scalar IDs or documented Win32 pseudo-handles;

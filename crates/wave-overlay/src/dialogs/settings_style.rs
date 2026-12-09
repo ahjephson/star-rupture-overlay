@@ -63,6 +63,7 @@ const TOGGLES: &[i32] = &[
     211,
     212,
     updates::ON_STARTUP,
+    updates::DAILY,
 ];
 const COMBOS: &[i32] = &[111, 152, 153, 156, 193, 204, 207, 220];
 const NUMBER_FIELDS: &[i32] = &[183, 185, 215, 218];
@@ -425,7 +426,7 @@ impl Style {
                 (false, 4) => &[57, 83],
                 (false, 5) => &[57, 81, 103, 127, 151, 176],
                 (false, 6) => &[57, 84, 110, 136, 174],
-                (false, updates::PAGE) => &[57, 86, 111],
+                (false, updates::PAGE) => &[57, 86, 111, 136],
                 _ => &[54],
             };
             for &y in sections {

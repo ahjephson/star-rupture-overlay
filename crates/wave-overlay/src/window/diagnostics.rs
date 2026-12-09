@@ -87,8 +87,6 @@ pub(super) fn window_events_self_test() -> Result<()> {
             preview: None,
             hidden: false,
             countdown_eligible: true,
-            unlocked: false,
-            user_moved: false,
             pause_position: false,
             game: std::ptr::null_mut(),
         });
@@ -349,8 +347,6 @@ pub(super) fn window_self_test() -> Result<()> {
             preview: Some("Moving".into()),
             hidden: true,
             countdown_eligible: false,
-            unlocked: false,
-            user_moved: false,
             pause_position: false,
             game: std::ptr::null_mut(),
         });
@@ -396,9 +392,7 @@ pub(super) fn window_self_test() -> Result<()> {
         let resize_repaint = resized
             && state.renderer.render(window, screen, Some(&state.frame), Some(59), Some(&raid));
         ReleaseDC(std::ptr::null_mut(), screen);
-        let locked = SendMessageW(window, WM_NCHITTEST, 0, 0) == HTTRANSPARENT as isize;
-        state.unlocked = true;
-        let movable = SendMessageW(window, WM_NCHITTEST, 0, 0) == HTCLIENT as isize;
+        let click_through = SendMessageW(window, WM_NCHITTEST, 0, 0) == HTTRANSPARENT as isize;
         let no_activate = SendMessageW(window, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE as isize;
         let styles = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & flags == flags
             && GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0;
@@ -413,8 +407,7 @@ pub(super) fn window_self_test() -> Result<()> {
         if !(assigned_icons
             && alpha_update
             && resize_repaint
-            && locked
-            && movable
+            && click_through
             && no_activate
             && styles
             && shaped
@@ -436,8 +429,7 @@ pub(super) fn window_self_test() -> Result<()> {
                 "resizedLayerUpdate": resize_repaint,
                 "backgroundAlpha": BACKGROUND_ALPHA,
                 "textAndBorderAlpha": 255,
-                "clickThroughHitTest": locked,
-                "movableHitTest": movable,
+                "clickThroughHitTest": click_through,
                 "noActivate": no_activate,
                 "styles": styles,
                 "chamferedRegion": shaped,
