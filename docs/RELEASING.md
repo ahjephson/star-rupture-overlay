@@ -34,9 +34,10 @@ After reviewing and committing the candidate, create an annotated version tag on
 | Release channel | Dispatch branch | Tag format |
 | --- | --- | --- |
 | Stable | main | vMAJOR.MINOR.PATCH |
+| Beta | main | vMAJOR.MINOR.PATCH-beta.N |
 | Update 3 preview | update3 | vMAJOR.MINOR.PATCH-update3.N |
 
-Manually dispatch **Prepare draft release** from the appropriate branch with the existing tag and the release checks confirmation. The workflow rejects missing tags, tags outside that branch's history and packages whose app version differs from the selected tag. It builds and tests the tagged source and creates an **unpublished draft**. Update 3 drafts are marked **Pre-release** and cannot replace the latest stable release. The branch and tag rules are covered by the offline Test-ReleasePolicy.ps1 check.
+Manually dispatch **Prepare draft release** from the appropriate branch with the existing tag and the release checks confirmation. The workflow rejects missing tags, tags outside that branch's history and packages whose app version differs from the selected tag. It builds and tests the tagged source and creates an **unpublished draft**. The workflow marks beta and Update 3 drafts as **Pre-release**. After publication, the latest stable release stays in place and automatic update checks continue to use it. The branch and tag rules are covered by the offline Test-ReleasePolicy.ps1 check.
 
 Repeated creation fails when a release already exists. The ordinary CI workflow has read-only repository permissions; only the final draft job gets contents:write.
 

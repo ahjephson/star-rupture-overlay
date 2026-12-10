@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1-beta.1
+
+This Windows x64 beta supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**.
+
+- Fixed a Codex window-ordering bug that could leave the game blurred with no visible Codex.
+- Codex search matches displayed names. Production results exclude matches found only in ingredients or producer names. To browse a machine’s recipes, open its **Produced items** tab in Buildings.
+
 ## 1.4.0 — 2026-12-09
 
 This Windows x64 release supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**. Use Overlay 1.3.1 if you are still on game version 0.4.0.
