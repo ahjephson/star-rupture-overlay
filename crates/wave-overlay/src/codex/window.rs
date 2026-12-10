@@ -661,21 +661,8 @@ impl Window {
         self.state.close_pressed = None;
         self.state.hover = None;
         self.state.pin_action = None;
-        // SAFETY: Use normal Windows activation while the closing Codex still owns foreground.
-        // Check the borrowed game's identity first. Only the owned Codex window is hidden.
-        unsafe {
-            let mut owner = 0;
-            if GetForegroundWindow() == self.hwnd
-                && pid != 0
-                && GetWindowThreadProcessId(game, &mut owner) != 0
-                && owner == pid
-                && IsWindowVisible(game) != 0
-                && IsIconic(game) == 0
-            {
-                SetForegroundWindow(game);
-            }
-            ShowWindow(self.hwnd, SW_HIDE);
-        }
+        self.state.scroll_drag = None;
+        hide_codex(self.hwnd, game, pid);
     }
 
     pub fn show(&self, game: HWND, backdrop: HWND) -> bool {
@@ -2550,9 +2537,69 @@ fn sync_search_controls(hwnd: HWND, edit: HWND, button: HWND, query: Option<Stri
     }
 }
 
+fn hide_codex(hwnd: HWND, game: HWND, pid: u32) {
+    // SAFETY: The panel belongs to this UI thread and no State borrow survives a native callback.
+    // The game HWND is borrowed and checked before requesting ordinary activation.
+    unsafe {
+        if GetCapture() == hwnd {
+            ReleaseCapture();
+        }
+        let mut owner = 0;
+        if GetForegroundWindow() == hwnd
+            && pid != 0
+            && GetWindowThreadProcessId(game, &mut owner) != 0
+            && owner == pid
+            && IsWindowVisible(game) != 0
+            && IsIconic(game) == 0
+        {
+            SetForegroundWindow(game);
+        }
+        ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_codex_releases_mouse_capture_without_a_foreground_handoff() {
+        struct Fixture(HWND);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                // SAFETY: This thread owns the fixture window.
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+        // SAFETY: The fixture is off-screen and shown without activation. Only windows
+        // created by this test are used, and its RAII guard releases the window on exit.
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                wide("STATIC").as_ptr(),
+                wide("Codex close capture fixture").as_ptr(),
+                WS_POPUP,
+                -30000,
+                -30000,
+                64,
+                64,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null_mut()),
+                null_mut(),
+            );
+            assert!(!hwnd.is_null(), "{}", std::io::Error::last_os_error());
+            let panel = Fixture(hwnd);
+            ShowWindow(panel.0, SW_SHOWNOACTIVATE);
+            assert_ne!(IsWindowVisible(panel.0), 0);
+
+            SetCapture(panel.0);
+            assert_eq!(GetCapture(), panel.0, "fixture must begin with mouse capture");
+            hide_codex(panel.0, null_mut(), 0);
+            assert_ne!(GetCapture(), panel.0, "hidden Codex must release mouse capture");
+            assert_eq!(IsWindowVisible(panel.0), 0);
+        }
+    }
 
     #[test]
     fn scrollbar_drag_maps_thumb_position_to_scroll_range() {
