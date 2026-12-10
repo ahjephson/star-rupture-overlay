@@ -18,6 +18,10 @@ pub(super) use core_positions::HabitatCandidates;
 
 pub(in crate::live_context) const BUILD: &str =
     "8ecafcc75568571a62bd0d9aa51a3b10c89141f21bd75c5a3d59f2f3003f9e47";
+pub(in crate::live_context) fn supports_loading_screen(hash: &str) -> bool {
+    matches!(hash, BUILD | crate::HOTFIX_041_HASH)
+}
+
 const LIMIT: usize = 4096;
 
 #[derive(Clone, Copy)]
@@ -130,9 +134,7 @@ impl Resident {
     }
 
     pub(super) async fn refresh_landmarks(&mut self) {
-        if self.record.identity.executable_sha256 != BUILD
-            || self.landmarks.refreshed.is_some_and(|time| time.elapsed() < Duration::from_secs(1))
-        {
+        if self.landmarks.refreshed.is_some_and(|time| time.elapsed() < Duration::from_secs(1)) {
             return;
         }
         self.refresh_landmark_unlocks().await;
@@ -190,13 +192,18 @@ impl Resident {
 
     pub(super) async fn map_buildings(&self) -> Result<[Vec<[f64; 2]>; 3]> {
         let ctx = &self.ctx;
-        let map: u64 = ctx.read(self.state + 872).await?;
+        let slot = self.state
+            + self.record.offset("Chimera.CrGameStateBase", "MapMenuDataReplicationHelper")?;
+        let map: u64 = ctx.read(slot).await?;
         let allocation = strong_stamp(ctx, map).await?;
         ensure!(
             path(ctx, allocation.basic.class).await?
                 == "/Script/Chimera.CrMapMenuDataReplicationHelper"
         );
-        let container = map + 1136;
+        let container = map
+            + self
+                .record
+                .offset("Chimera.CrMapMenuDataReplicationHelper", "BuildingsMarkerDataContainer")?;
         let header = bytes::<24>(ctx, container + 264).await?;
         ensure!(u64_at(&header, 16) == map);
         let revision: i32 = ctx.read(container + 84).await?;
@@ -235,23 +242,24 @@ impl Resident {
         ensure!(
             bytes::<24>(ctx, container + 264).await? == header
                 && ctx.read::<i32>(container + 84).await? == revision
-                && ctx.read::<u64>(self.state + 872).await? == map
+                && ctx.read::<u64>(slot).await? == map
                 && strong_stamp(ctx, map).await? == allocation
         );
         Ok(buildings)
     }
 
     pub(super) async fn teleporter_positions(&self) -> Result<Vec<[f64; 2]>> {
-        ensure!(self.record.identity.executable_sha256 == BUILD);
         let ctx = &self.ctx;
-        let slot = self.state + 808;
+        let slot =
+            self.state + self.record.offset("Chimera.CrGameStateBase", "TeleportReplicator")?;
         let replicator: u64 = ctx.read(slot).await?;
         let allocation = strong_stamp(ctx, replicator).await?;
         ensure!(
             path(ctx, allocation.basic.class).await? == "/Script/Chimera.CrTeleportReplicator",
             "Teleporter replicator type"
         );
-        let container = replicator + 776;
+        let container = replicator
+            + self.record.offset("Chimera.CrTeleportReplicator", "TeleportersContainer")?;
         let header = bytes::<24>(ctx, container + 264).await?;
         ensure!(u64_at(&header, 16) == replicator, "Teleporter container owner");
         let revision: i32 = ctx.read(container + 84).await?;
@@ -293,7 +301,8 @@ impl Resident {
             allocation.basic == *target
                 && ctx.read::<u64>(address + 32).await? == self.world_address()
         );
-        let map = address + 48;
+        let map = address
+            + self.record.offset("Chimera.CrZiplineActorsManagerWorldSubsystem", "SplinesData")?;
         let header = bytes::<56>(ctx, map).await?;
         let count = count_at(&header, 8)?;
         ensure!(

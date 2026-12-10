@@ -8,7 +8,7 @@
   <meta name="description" content="Look up recipes and upgrades in the Codex, keep ingredients in view, follow your Personal Markers in the compass, all while the rupture timer counts down.">
   <title>StarRupture Overlay | Wave Timer, Codex &amp; Navigation</title>
   <link rel="icon" href="assets/overlay-mark.png">
-  <link rel="stylesheet" href="styles.css?v=screenshot-dialog">
+  <link rel="stylesheet" href="styles.css?v=monolith-captures">
   <script src="navigation.js?v=guide-navigation" defer></script>
 <!-- SEO:start -->
 <link rel="canonical" href="https://ahjephson.dev/star-rupture-overlay/">
@@ -33,7 +33,7 @@
   <a class="skip" href="#main">Skip to content</a>
   <header class="site-header"><div class="wrap header-inner">
     <a class="brand" href="./"><img src="assets/overlay-mark.png" width="36" height="36" alt=""><span>StarRupture <strong>Overlay</strong></span></a>
-    <nav aria-label="Main navigation"><a href="#get-started">Download</a><a href="#wave">Wave Timer</a><a href="#gameplay-info">Gameplay info</a><a href="#navigation">Navigation</a><a href="guides/install.html">Guides</a></nav>
+    <nav aria-label="Main navigation"><a href="#get-started">Download</a><a href="#wave">Wave Timer</a><a href="#gameplay-info">Gameplay Info</a><a href="#navigation">Navigation</a><a href="guides/install.html">Guides</a></nav>
   </div></header>
   <main id="main">
     <section class="hero wrap" id="features" aria-labelledby="page-title">
@@ -45,15 +45,15 @@
             <img src="assets/timer-stable.png" width="222" height="86" alt="">
             <img src="assets/timer-approaching.png" width="222" height="86" alt="">
           </div>
-          <h2>Wave Timer</h2><p>See the rupture countdown and choose which stages appear on your HUD.</p>
+          <h2>Wave Timer</h2><p>Track the rupture countdown and see how close nearby Monoliths are to an attack.</p>
         </a>
         <a class="feature-group" href="#gameplay-info">
           <div class="group-art group-art-gameplay" aria-hidden="true">
             <div class="group-art-crop group-art-codex"><img src="assets/codex/production.webp" width="1920" height="1079" alt=""></div>
             <div class="group-art-crop group-art-pins"><img src="assets/v1-3-0/pinned-requirements.png" width="349" height="523" alt=""></div>
-            <div class="group-art-crop group-art-rail"><img src="assets/v1-3-0/rail-storage.png" width="600" height="250" alt=""></div>
+            <div class="group-art-crop group-art-rail"><img src="assets/rail-detail-storage.png" width="600" height="192" alt=""></div>
           </div>
-          <h2>Gameplay info</h2><p>Look things up in the Codex, pin what you need, and check what a rail carries.</p>
+          <h2>Gameplay Info</h2><p>Look things up in the Codex, pin what you need, and check what a rail carries.</p>
         </a>
         <a class="feature-group" href="#navigation">
           <div class="group-art group-art-navigation" aria-hidden="true">
@@ -70,6 +70,10 @@
         <div><h3>For StarRupture Update 3</h3><p class="download-version" id="update-3-version">StarRupture Overlay</p><p>Latest stable build for Steam on Windows 10 or 11 (64-bit).</p></div>
         <div class="download-actions"><a class="button primary" id="update-3-download" href="https://ahjephson.dev/star-rupture-overlay/downloads/latest.zip">Download for Update 3 <span aria-hidden="true">↓</span></a><p class="release-note"><a id="update-3-release-notes" href="https://ahjephson.dev/star-rupture-overlay/releases/latest">See what’s changed ↗</a></p></div>
       </div>
+      <dl class="download-compatibility" aria-label="Minimum overlay versions for Update 3">
+        <div><dt>StarRupture 0.4.1</dt><dd>Overlay 1.4.0 or later</dd></div>
+        <div><dt>StarRupture 0.4.0</dt><dd>Overlay 1.1.0 or later</dd></div>
+      </dl>
       <div class="download-links"><p>Still on StarRupture Update 2? <a class="text-link" href="guides/downloads.html#update-2">Get the older build ↗</a></p><a class="text-link" href="guides/downloads.html">All downloads ↗</a><a class="text-link" href="guides/install.html">Setup guide ↗</a></div>
     </section>
     <section class="wrap section feature-group-detail" aria-labelledby="wave">
@@ -78,22 +82,23 @@
       <article class="feature feature-overview timer-feature">
         <div class="feature-content">
           <h3>Rupture countdown</h3>
-          <p>See the current rupture stage and how long it has left. The countdown follows in-game time and pauses with the game.</p>
+          <p>See the current rupture stage and how long it has left. The countdown ticks smoothly, follows in-game time and pauses with the game.</p>
           <dl class="feature-breakdown">
             <div><dt>Visible stages</dt><dd>Choose which stages show the timer. You can show just Pre-wave and Approaching, for example. The timer keeps tracking hidden stages. Hover over a stage in Settings for an explanation, or use <strong>Select all stages</strong> to check or clear the list.</dd></div>
             <div><dt>Countdown format</dt><dd>Show long countdowns in hours when needed or as total minutes. Stage colours help you recognise the current phase.</dd></div>
-            <div><dt>Panel controls</dt><dd>Turn the Wave Timer on or off independently of other overlay features. Move the panel and lock it where you want it.</dd></div>
+            <div><dt>Monolith charge</dt><dd>See charge for nearby Monoliths and whether an attack is ready, underway or on cooldown. Show it alongside the countdown or on its own. Turn on the optional estimate to see how long until it is ready.</dd></div>
+            <div><dt>Panel controls</dt><dd>Turn the Wave Timer on or off independently of other overlay features.</dd></div>
           </dl>
-          <div class="feature-links"><a class="text-link" href="guides/settings.html#wave-timer">Wave Timer settings ↗</a></div>
+          <div class="feature-links"><a class="text-link" href="guides/settings.html#wave-timer">Wave timer settings ↗</a><a class="text-link" href="guides/settings.html#base-attack-timer">Base attack timer settings ↗</a></div>
         </div>
-        <div class="feature-visual timer-visual timer-cycle" aria-label="All six rupture timer stages"><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-stable.png" alt="STABLE timer stage, 13:58, from an actual in-game capture." loading="lazy"></div><figcaption>STABLE</figcaption></figure><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-pre-wave.png" alt="PRE-WAVE timer stage, 00:05, from an actual in-game capture." loading="lazy"></div><figcaption>PRE-WAVE</figcaption></figure><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-approaching.png" alt="APPROACHING timer stage, 00:03, from an actual in-game capture." loading="lazy"></div><figcaption>APPROACHING</figcaption></figure><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-incinerating.png" alt="INCINERATING timer stage, 00:04, from an actual in-game capture." loading="lazy"></div><figcaption>INCINERATING</figcaption></figure><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-cooling.png" alt="COOLING timer stage, 01:09, from an actual in-game capture." loading="lazy"></div><figcaption>COOLING</figcaption></figure><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-growback.png" alt="GROWBACK timer stage, 12:12, from an actual in-game capture." loading="lazy"></div><figcaption>GROWBACK</figcaption></figure><p class="stage-note">All six stages, captured in game. Times shown are examples.</p></div>
+        <div class="feature-visual timer-visual timer-cycle" aria-label="Rupture timer stages and Monolith charge examples"><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-stable.png" alt="STABLE timer stage, 13:58, from an actual in-game capture." loading="lazy"></div><figcaption>STABLE</figcaption></figure><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-pre-wave.png" alt="PRE-WAVE timer stage, 00:05, from an actual in-game capture." loading="lazy"></div><figcaption>PRE-WAVE</figcaption></figure><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-approaching.png" alt="APPROACHING timer stage, 00:03, from an actual in-game capture." loading="lazy"></div><figcaption>APPROACHING</figcaption></figure><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-incinerating.png" alt="INCINERATING timer stage, 00:04, from an actual in-game capture." loading="lazy"></div><figcaption>INCINERATING</figcaption></figure><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-cooling.png" alt="COOLING timer stage, 01:09, from an actual in-game capture." loading="lazy"></div><figcaption>COOLING</figcaption></figure><figure class="timer-stage"><div class="capture-window"><img width="222" height="86" src="assets/timer-growback.png" alt="GROWBACK timer stage, 12:12, from an actual in-game capture." loading="lazy"></div><figcaption>GROWBACK</figcaption></figure><figure class="monolith-example"><img width="286" height="122" src="assets/timer-monolith-charge.png" alt="Stable rupture countdown with Monolith charge at 97% and an estimated four minutes to readiness." loading="lazy"><figcaption>Monolith charge with an estimate</figcaption></figure><figure class="monolith-example"><img width="286" height="122" src="assets/timer-monolith-inactive.png" alt="Stable rupture countdown with the message No active Monolith nearby." loading="lazy"><figcaption>No active Monolith nearby</figcaption></figure><p class="stage-note">All panels were captured in game. Times shown are examples.</p></div>
       </article>
       </div>
     </section>
     <section class="wrap section feature-group-detail" aria-labelledby="gameplay-info">
-      <h2 id="gameplay-info">Gameplay info</h2>
+      <h2 id="gameplay-info">Gameplay Info</h2>
     <section class="feature-detail codex-detail" id="codex">
-      <h3>Codex</h3><p>Press <kbd>K</kbd> to open the Codex in game. Search recipes, buildings and interiors, or browse equipment and corporation progress. Follow links to ingredients, producers and unlock requirements. Use Back and Forward to retrace your steps.</p>
+      <h3>Codex</h3><p>Press <kbd>K</kbd> to open the Codex in game. Search recipes, buildings and interiors, or browse equipment and corporation progress. Follow links to ingredients, producers and unlock requirements. Drag either scrollbar to move through long lists or details. Use Back and Forward to retrace your steps.</p>
       <fieldset class="codex-carousel">
         <legend>Choose a Codex tab</legend>
         <input type="radio" name="codex-tab" id="codex-tab-production" checked>
@@ -110,24 +115,24 @@
         </div>
         <div class="codex-slides">
           <figure class="codex-slide" id="codex-slide-production">
-            <div class="codex-shot"><img src="assets/codex/production.webp" width="1920" height="1079" loading="lazy" alt="Calcium Powder in the Production tab, with its input, output and base cycle time."></div>
+            <div class="codex-shot"><img src="assets/codex/production.webp" width="1920" height="1079" loading="eager" fetchpriority="low" alt="Calcium Powder in the Production tab, with its input, output and base cycle time."></div>
             <figcaption><h4>Production</h4><p>Compare recipes by machine, ingredients, output and base cycle time. Follow an ingredient to its own entry, or pin a recipe to keep its requirements on your HUD.</p><button class="codex-open-screenshot" type="button" aria-haspopup="dialog" hidden>Open full screenshot</button></figcaption>
           </figure>
           <figure class="codex-slide" id="codex-slide-buildings">
-            <div class="codex-shot"><img src="assets/codex/buildings.webp" width="1920" height="1079" loading="lazy" alt="The Buildings tab showing construction costs, the corporation unlock and recipes for the Compounder."></div>
+            <div class="codex-shot"><img src="assets/codex/buildings.webp" width="1920" height="1079" loading="eager" fetchpriority="low" alt="The Buildings tab showing construction costs, the corporation unlock and recipes for the Compounder."></div>
             <figcaption><h4>Buildings</h4><p>Check what a building costs, how to unlock it and which items it produces. The Base Core entry also shows cooling capacity and materials for each available upgrade.</p><button class="codex-open-screenshot" type="button" aria-haspopup="dialog" hidden>Open full screenshot</button></figcaption>
           </figure>
           <figure class="codex-slide" id="codex-slide-interiors">
-            <div class="codex-shot"><img src="assets/codex/interiors.webp" width="1920" height="1079" loading="lazy" alt="The Interiors tab showing the Equipment Upgrade Station and its construction and unlock requirements."></div>
+            <div class="codex-shot"><img src="assets/codex/interiors.webp" width="1920" height="1079" loading="eager" fetchpriority="low" alt="The Interiors tab showing the Equipment Upgrade Station and its construction and unlock requirements."></div>
             <figcaption><h4>Interiors</h4><p>Look up indoor stations and storage. See what you need to build them and which corporation level unlocks them.</p><button class="codex-open-screenshot" type="button" aria-haspopup="dialog" hidden>Open full screenshot</button></figcaption>
           </figure>
           <figure class="codex-slide" id="codex-slide-equipment">
-            <div class="codex-shot"><img src="assets/codex/equipment.webp" width="1920" height="1079" loading="lazy" alt="The Equipment tab showing the MAR-9 Phantom, its ammunition and barrel and sight options."></div>
+            <div class="codex-shot"><img src="assets/codex/equipment.webp" width="1920" height="1079" loading="eager" fetchpriority="low" alt="The Equipment tab showing the MAR-9 Phantom, its ammunition and barrel and sight options."></div>
             <figcaption><h4>Equipment</h4><p>Compare weapons, ammunition and attachments. See what you already own, what costs War Bonds and which materials you need to equip an item.</p><button class="codex-open-screenshot" type="button" aria-haspopup="dialog" hidden>Open full screenshot</button></figcaption>
           </figure>
           <figure class="codex-slide" id="codex-slide-corporations">
-            <div class="codex-shot"><img src="assets/codex/corporations.webp" width="1920" height="1079" loading="lazy" alt="The Corporations tab showing reputation thresholds, War Bond rewards and the Defense Turret unlock."></div>
-            <figcaption><h4>Corporations</h4><p>See your reputation progress, level rewards and the delivery options for your next level. Pin deliveries to track how much you still need as you earn reputation.</p><button class="codex-open-screenshot" type="button" aria-haspopup="dialog" hidden>Open full screenshot</button></figcaption>
+            <div class="codex-shot codex-shot--cropped"><img src="assets/codex/corporations-level-max.webp" width="1691" height="1093" loading="eager" fetchpriority="low" alt="The Corporations tab with Future Health Solutions at Level max and a full striped progress bar."></div>
+            <figcaption><h4>Corporations</h4><p>See your reputation progress, level rewards and delivery options. Pin deliveries to track what you still need. A corporation at its cap shows Level max and a striped bar.</p><button class="codex-open-screenshot" type="button" aria-haspopup="dialog" hidden>Open full screenshot</button></figcaption>
           </figure>
         </div>
       </fieldset>
@@ -141,9 +146,9 @@
           <dl class="feature-breakdown">
             <div><dt>Recipes</dt><dd>Keep production ingredients in view, or track what you’ve submitted toward a recipe unlock. Recipe Station pins close when you unlock the recipe.</dd></div>
             <div><dt>Upgrades</dt><dd>See what you need for a machine upgrade or a specific Base Core level.</dd></div>
-            <div><dt>Corporation deliveries</dt><dd>See which items you can deliver for the next corporation level. Quantities update as you earn reputation, and the pin clears when you reach that level.</dd></div>
+            <div><dt>Corporation deliveries</dt><dd>See which items you can deliver for the next corporation level. Quantities update as you earn reputation, even with an in-game dialog open while the world is running. The pin clears when you reach the target level.</dd></div>
           </dl>
-          <p class="pin-controls">Pin from the Codex. At the Recipe Station, use <kbd>Alt</kbd> + <kbd>X</kbd> or double-click a recipe. Update 3 restores your pins after restarts and when switching local worlds.</p>
+          <p class="pin-controls">Pin from the Codex. At the Recipe Station, use <kbd>Alt</kbd> + <kbd>X</kbd> or double-click a recipe. The overlay restores your pins after restarts and when switching local worlds. With the cursor visible, click an ingredient or recipe output icon to open its Codex entry. Choose <strong>Left</strong> in Settings to place pins above the minimap.</p>
           <div class="feature-links"><a class="text-link" href="guides/features.html#recipe-pins">How to pin requirements ↗</a><a class="text-link" id="recipe-demo" href="guides/features.html#recipe-demo">Watch the Recipe Station demo ↗</a></div>
         </div>
         <figure class="feature-visual recipe-visual">
@@ -158,14 +163,15 @@
           <dl class="feature-breakdown">
             <div><dt>Item and source</dt><dd>See which item a rail carries and whether it comes from Storage, a Factory or a Dispatcher. The overlay traces both directions through junctions and can follow a Cargo Receiver back to its paired Dispatcher.</dd></div>
             <div><dt>Supply and demand</dt><dd>Expects shows what the destination needs when no supply is identified. Provides shows what the source supplies when no downstream requirement is identified.</dd></div>
+            <div><dt>Building names</dt><dd>See where a rail starts and ends, including multiple destinations when it branches. You can turn off building names in Settings.</dd></div>
             <div><dt>Tooltip settings</dt><dd>Adjust how long you need to aim and how large the tooltip appears. Turn diagnostics off to show only results that identify an item.</dd></div>
           </dl>
           <div class="feature-links"><a class="text-link" href="guides/features.html#rail-tooltip-guide">How to read the rail tooltip ↗</a><a class="text-link" href="guides/settings.html#rail-tooltip">Rail tooltip settings ↗</a></div>
         </div>
         <div class="feature-visual feature-screens">
-          <figure><img src="assets/v1-3-0/rail-storage-example.png" width="600" height="180" loading="lazy" alt="Tooltip identifying Sulphuric Acid from Storage beside the targeted rail."><figcaption>Sulphuric Acid traced back to Storage.</figcaption></figure>
-          <figure><img src="assets/v1-3-0/rail-expects.png" width="600" height="180" loading="lazy" alt="Expects (not connected) tooltip for Pressurized Helium beside a targeted rail."><figcaption>The destination expects Pressurized Helium.</figcaption></figure>
-          <figure><img src="assets/v1-3-0/rail-provides.png" width="600" height="180" loading="lazy" alt="Provides (not connected) tooltip for Pressurized Helium beside a targeted rail."><figcaption>The source provides Pressurized Helium.</figcaption></figure>
+          <figure><img src="assets/rail-detail-storage.png" width="600" height="192" loading="lazy" alt="Storage-to-storage tooltip for Heat Resistant Sheet with a named source and destination."><figcaption>Heat Resistant Sheet traced between two named storage depots.</figcaption></figure>
+          <figure><img src="assets/rail-detail-expects.png" width="600" height="192" loading="lazy" alt="Expects (not connected) tooltip for Chemicals with the destination name visible."><figcaption>The named destination expects Chemicals.</figcaption></figure>
+          <figure><img src="assets/rail-detail-provides.png" width="600" height="192" loading="lazy" alt="Provides (not connected) tooltip for Nozzle with the source name visible."><figcaption>The named source provides Nozzle.</figcaption></figure>
         </div>
       </article>
       </div>
@@ -194,7 +200,7 @@
       <article class="feature feature-overview" id="minimap">
         <div class="feature-content">
           <h3>Minimap</h3>
-          <p>Enable the Minimap after unlocking the in-game map. It follows your character and shows your Personal Marker on terrain that reflects the current radiation layer.</p>
+          <p>The Minimap appears after you unlock the in-game map. It follows your character and shows your Personal Marker on terrain that reflects the current radiation layer.</p>
           <dl class="feature-breakdown">
             <div><dt>Nearby landmarks</dt><dd>See the nearest enabled Habitat, Base Core, Zipline and Teleporter, with distances in the legend. Smaller, faded icons show landmarks beyond the map edge.</dd></div>
             <div><dt>Zipline routes</dt><dd>While you ride, the minimap draws the route ahead and behind you within the visible area, including curves.</dd></div>

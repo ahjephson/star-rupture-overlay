@@ -453,7 +453,8 @@ pub fn self_test(directory: &Path) -> Result<()> {
         SendDlgItemMessageW(window, 191, BM_SETCHECK, BST_UNCHECKED as usize, 0);
         SendMessageW(window, WM_COMMAND, 191, 0);
         assert_ne!(IsWindowEnabled(GetDlgItem(window, IDOK)), 0);
-        SendDlgItemMessageW(window, updates::ON_STARTUP, BM_SETCHECK, BST_CHECKED as usize, 0);
+        SendDlgItemMessageW(window, updates::ON_STARTUP, BM_SETCHECK, BST_UNCHECKED as usize, 0);
+        SendDlgItemMessageW(window, updates::DAILY, BM_SETCHECK, BST_CHECKED as usize, 0);
         SendDlgItemMessageW(window, 111, CB_SETCURSEL, 2, 0);
         SendDlgItemMessageW(window, 156, CB_SETCURSEL, 1, 0);
         set_shortcut(
@@ -481,8 +482,12 @@ pub fn self_test(directory: &Path) -> Result<()> {
         "Startup notification preference was not saved"
     );
     ensure!(
-        preferences::load(&context.preferences_path)?.check_updates_on_startup,
+        !preferences::load(&context.preferences_path)?.check_updates_on_startup,
         "Startup update checks preference was not saved"
+    );
+    ensure!(
+        preferences::load(&context.preferences_path)?.check_updates_daily,
+        "Daily update checks preference was not saved"
     );
     ensure!(
         preferences::load(&context.preferences_path)?.game_exit == GameExit::Exit,
@@ -567,12 +572,22 @@ pub fn self_test(directory: &Path) -> Result<()> {
     unsafe {
         SendMessageW(window, WM_COMMAND, IDCANCEL as usize, 0);
     }
-    context.connection.borrow_mut().update(crate::connection::GameStatus::Running {pid:123,creation_ticks:456,executable:r"D:\SteamLibrary\steamapps\common\StarRupture\StarRupture\Binaries\Win64\StarRuptureGameSteam-Win64-Shipping.exe".into(),supported:true});
+    context.connection.borrow_mut().update(crate::connection::GameStatus::Running {pid:123,creation_ticks:456,details: Default::default(),executable:r"D:\SteamLibrary\steamapps\common\StarRupture\StarRupture\Binaries\Win64\StarRuptureGameSteam-Win64-Shipping.exe".into(),supported:true});
     context.connection.borrow_mut().ready(123);
     check_settings_header(&mut dialogs, &context)?;
     dialogs.open(ABOUT, std::ptr::null_mut(), context.clone())?;
     let about =
         dialogs.windows.iter().find(|dialog| dialog.0.kind == ABOUT).unwrap().0.window.get();
+    // SAFETY: The fixture owns this native dialog and validates the resource's button ID.
+    let save = unsafe { GetDlgItem(about, 146) };
+    ensure!(!save.is_null(), "The Save diagnostics button is missing");
+    // SAFETY: The fixture owns this child control throughout both checks.
+    unsafe {
+        ensure!(IsWindowEnabled(save) == 0, "Diagnostics enabled before a gameplay report");
+        context.diagnostics_ready.set(true);
+        dialogs.refresh_about();
+        ensure!(IsWindowEnabled(save) != 0, "Diagnostics still disabled with a gameplay report");
+    }
     // SAFETY: The About window is owned, and the buffer remains valid for the synchronous read.
     let length = unsafe { GetDlgItemTextW(about, 120, value.as_mut_ptr(), value.len() as i32) };
     ensure!(length > 0, "About version text is missing");
@@ -600,6 +615,7 @@ pub fn self_test(directory: &Path) -> Result<()> {
     context.connection.borrow_mut().update(crate::connection::GameStatus::Running {
         pid: 123,
         creation_ticks: 456,
+        details: Default::default(),
         executable: r"D:\SteamLibrary\StarRuptureGameSteam-Win64-Shipping.exe".into(),
         supported: false,
     });
@@ -913,13 +929,25 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
                     == SETTINGS_GROUPS.len() as isize,
             "Expected all Settings pages in four sidebar groups"
         );
-        let tooltips = state.wave_tooltips.get();
-        ensure!(
-            !tooltips.is_null()
-                && SendMessageW(tooltips, TTM_GETTOOLCOUNT, 0, 0)
-                    == WAVE_STAGE_FIELDS.len() as isize,
-            "Expected one tooltip per timer stage"
-        );
+        let tooltips = state.settings_tooltips.get();
+        ensure!(!tooltips.is_null(), "Settings hover help popup is missing");
+        for &(ids, _) in setting_help::DESCRIPTIONS {
+            for &id in ids {
+                let mut tool = TTTOOLINFOW {
+                    cbSize: size_of::<TTTOOLINFOW>() as u32,
+                    uFlags: TTF_IDISHWND,
+                    hwnd: window,
+                    uId: GetDlgItem(window, id) as usize,
+                    ..Default::default()
+                };
+                ensure!(
+                    tool.uId != 0
+                        && SendMessageW(tooltips, TTM_GETTOOLINFOW, 0, (&raw mut tool) as isize)
+                            != 0,
+                    "Settings control {id} has no tooltip"
+                );
+            }
+        }
         for (page, toggle, fields, name) in [
             (
                 1,
@@ -927,6 +955,7 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
                 &[170, 156, 194, WAVE_SELECT_ALL, 196, 197, 198, 199, 200, 201, 202][..],
                 "wave",
             ),
+            (BASE_ATTACK_PAGE, 225, &[226][..], "base-attack"),
             (2, 174, &[175, 181, 182, 183, 184, 185, 186, 192, 193][..], "compass"),
             (4, 187, &[188, 189, 190][..], "codex"),
             (6, 216, &[217, 218, 219, 220, 221, 222, 224][..], "rail-tooltip"),
@@ -969,8 +998,10 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
             GetNextDlgTabItem(window, GetDlgItem(window, SETTINGS_NAV), 0)
                 == GetDlgItem(window, updates::ON_STARTUP)
                 && GetNextDlgTabItem(window, GetDlgItem(window, updates::ON_STARTUP), 0)
+                    == GetDlgItem(window, updates::DAILY)
+                && GetNextDlgTabItem(window, GetDlgItem(window, updates::DAILY), 0)
                     == GetDlgItem(window, updates::CHECK),
-            "Updates should focus the startup toggle and then the manual check"
+            "Updates should focus the startup and daily toggles before the manual check"
         );
         ensure!(
             GetWindowLongW(GetDlgItem(window, updates::RELEASE), GWL_STYLE) as u32 & WS_VISIBLE
@@ -978,6 +1009,10 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
             "Release notes appeared before an update was found"
         );
     }
+    ensure!(
+        checked(window, updates::ON_STARTUP) && !checked(window, updates::DAILY),
+        "Startup checks should default on and daily checks off"
+    );
     capture(window, &directory.join("settings-updates.bmp"))?;
     // SAFETY: The diagnostic owns these sidebar, dropdown and button handles and their geometry queries.
     unsafe {
@@ -1019,8 +1054,15 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
                 && dropdown.right <= layout(SETTINGS_PAGE_HEADING)?.right,
             "Minimap view does not fit beside the sidebar"
         );
+        ensure!(checked(window, 205), "Minimap should default to on");
+        ensure!(
+            selected(state).recipe_tracker.position == preferences::RecipeSettings::LEFT_POSITION
+                && IsWindowEnabled(GetDlgItem(window, 207)) == 0,
+            "Minimap size should follow the default left pins"
+        );
         capture(window, &directory.join("settings-minimap.bmp"))?;
-        SendDlgItemMessageW(window, 205, BM_SETCHECK, BST_CHECKED as usize, 0);
+        SendDlgItemMessageW(window, 152, CB_SETCURSEL, 1, 0);
+        refresh_settings_page(state);
         SendDlgItemMessageW(window, 207, CB_SETCURSEL, 2, 0);
         text(window, 215, "35");
         SendDlgItemMessageW(window, 211, BM_SETCHECK, BST_UNCHECKED as usize, 0);
@@ -1037,7 +1079,13 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
         text(window, 215, "101");
         ensure!(selected(state).minimap.validate().is_err(), "Accepted out-of-range transparency");
         text(window, 215, "0");
-        SendDlgItemMessageW(window, 205, BM_SETCHECK, BST_UNCHECKED as usize, 0);
+        SendDlgItemMessageW(
+            window,
+            152,
+            CB_SETCURSEL,
+            preferences::RecipeSettings::LEFT_POSITION.into(),
+            0,
+        );
         SendDlgItemMessageW(window, 207, CB_SETCURSEL, 1, 0);
         SendDlgItemMessageW(window, 211, BM_SETCHECK, BST_CHECKED as usize, 0);
         SendDlgItemMessageW(window, 174, BM_SETCHECK, BST_CHECKED as usize, 0);
@@ -1052,7 +1100,7 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
                     aim_delay_ms: 250,
                     size: preferences::RailTooltipSize::Standard,
                     show_diagnostics: true,
-                    show_endpoint_names: false,
+                    show_endpoint_names: true,
                 },
             "Rail tooltip defaults changed"
         );
@@ -1085,7 +1133,7 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
             rail.enabled
                 && rail.aim_delay_ms == 750
                 && !rail.show_diagnostics
-                && rail.show_endpoint_names
+                && !rail.show_endpoint_names
                 && rail.size == preferences::RailTooltipSize::Large
                 && rail.validate().is_ok()
                 && IsWindowEnabled(GetDlgItem(window, IDOK)) != 0,

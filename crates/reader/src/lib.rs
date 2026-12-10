@@ -28,6 +28,9 @@ use serde::{Deserialize, Serialize};
 use starrupture_observation_model::observation::{PlayerSample, Position};
 #[cfg(test)]
 use starrupture_observation_model::overlay_stream::GAME_HASH as BUILD_HASH;
+
+// Steam 27251815, ++Earth20+Kobalt-CL-131596.
+const HOTFIX_041_HASH: &str = "b5cdb403808e5f9a0d4fcbf4419ff874e3c0f8310ea5d61ede9d03c5570fe404";
 use std::{
     collections::{BTreeMap, HashSet},
     time::{SystemTime, UNIX_EPOCH},

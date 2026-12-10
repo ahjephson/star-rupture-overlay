@@ -4,7 +4,7 @@ use crate::{
     preferences::{MinimapSize, RecipeSettings},
 };
 use anyhow::{Context, Result, ensure};
-use starrupture_observation_model::recipe::{Catalogue, Control, View};
+use starrupture_observation_model::recipe::{Catalogue, Control, MAX_PINS, View};
 use std::{cell::RefCell, collections::BTreeMap, mem::size_of, path::Path, rc::Rc, sync::Arc};
 use windows_sys::Win32::{
     Foundation::*,
@@ -321,7 +321,7 @@ pub(crate) fn left_column_width(
     if settings.position != RecipeSettings::LEFT_POSITION {
         return None;
     }
-    layout::left_slots(client, settings.scale, pause).map(|slots| slots.span())
+    layout::left_slots(client, MAX_PINS, settings.scale, pause, false).map(|slots| slots.span())
 }
 
 pub(crate) struct Presentation {
@@ -392,6 +392,31 @@ impl Panel {
         self.unregister();
         self.mouse.configure(std::ptr::null_mut(), std::ptr::null_mut(), false);
     }
+    pub fn diagnostic_status(&self) -> &'static str {
+        if self.assets.is_none() {
+            if self.status.starts_with("Recipe setup could not finish")
+                || self.status.starts_with("Recipe tracker could not load its cache")
+            {
+                "Could not prepare the pinned requirements catalogue"
+            } else {
+                "Waiting for the pinned requirements catalogue"
+            }
+        } else if self.status.starts_with("Shortcut unavailable") {
+            "Windows could not register the pin shortcut"
+        } else if !self.control.has_pins() {
+            "Ready. No requirements pinned"
+        } else {
+            if self.windows.iter().any(|&window| {
+                // SAFETY: These are the pin windows owned by the UI-thread panel.
+                !window.is_null() && unsafe { IsWindowVisible(window) } != 0
+            }) {
+                "Pins shown"
+            } else {
+                "Pins selected. Waiting for requirements data or a valid layout"
+            }
+        }
+    }
+
     pub fn tracker(&self) -> Option<starrupture_overlay_reader::recipe::Tracker> {
         self.assets.as_ref().map(|a| starrupture_overlay_reader::recipe::Tracker {
             catalogue: a.catalogue.clone(),
@@ -699,8 +724,11 @@ impl Panel {
         let left = settings.position == RecipeSettings::LEFT_POSITION;
         let mut placements = [layout::Placement::default(); 3];
         let placements = &mut placements[..total_pins];
+        let map_open = !pause && self.control.map_open(process);
         if left {
-            let Some(slots) = layout::left_slots(client, settings.scale, pause) else {
+            let Some(slots) =
+                layout::left_slots(client, total_pins, settings.scale, pause, map_open)
+            else {
                 self.hide();
                 return;
             };
@@ -721,7 +749,7 @@ impl Panel {
             }
         } else {
             let Some(geometry) =
-                layout::fit(client, total_pins, tallest_count, settings.scale, pause)
+                layout::fit(client, total_pins, tallest_count, settings.scale, pause, map_open)
             else {
                 self.hide();
                 return;

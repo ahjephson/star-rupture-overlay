@@ -79,6 +79,12 @@ for (const guide of ['install', 'features', 'settings', 'help']) {
   assert.doesNotMatch(article, /\bUpdate [23]\b|href="update-two\.html"/i, `${guide}: keep version-specific instructions out of the current guide`);
   assert.ok(html.includes('href="update-two.html">Update 2 instructions</a>'), `${guide}: link to the legacy guide from the sidebar`);
 }
+const settings = await readFile(new URL('guides/settings.html', root), 'utf8');
+const settingHeadings = [...settings.matchAll(/<h3\b[^>]*>(.*?)<\/h3>/gs)];
+assert.ok(settingHeadings.length > 0, 'Settings guide has option headings');
+for (const [, heading] of settingHeadings) {
+  assert.equal([...heading.matchAll(/class="inline-badge"/g)].length, 1, heading.replace(/<[^>]+>/g, ''));
+}
 const legacy = await readFile(new URL('guides/update-two.html', root), 'utf8');
 assert.ok(downloads.includes('href="update-two.html">Update 2 instructions'));
 assert.ok(legacy.includes('Hotfix 0.3.5') && legacy.includes('starrupture-overlay-v1.0.0-windows-x64.zip'));
@@ -91,7 +97,8 @@ assert.deepEqual(codexTabs.filter(match => match[2]).map(match => match[1]), ['p
 for (const [, tab] of codexTabs) {
   assert.ok(home.includes(`<label for="codex-tab-${tab}">`));
   assert.ok(home.includes(`id="codex-slide-${tab}"`));
-  assert.ok(home.includes(`src="assets/codex/${tab}.webp"`));
+  const image = tab === 'corporations' ? 'corporations-level-max' : tab;
+  assert.ok(home.includes(`src="assets/codex/${image}.webp"`));
 }
 assert.match(home, /restores your pins after restarts/);
 assert.match(home, /Compass close-up with a Personal Marker flag and a distance of 41 metres/);

@@ -8,7 +8,7 @@ use starrupture_assets::codex::{Icon, Prepared};
 use starrupture_observation_model::recipe::{MAX_PINS, PIN_LIMIT_NOTICE};
 use starrupture_overlay_reader::{codex::Progress, recipe::Tracker};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::c_void,
     mem::size_of,
     ptr::null_mut,
@@ -39,6 +39,7 @@ const BROWSER_BACK_COMMAND: u32 = 1; // APPCOMMAND_BROWSER_BACKWARD
 const BROWSER_FORWARD_COMMAND: u32 = 2; // APPCOMMAND_BROWSER_FORWARD
 const HISTORY_LIMIT: usize = 64;
 pub(super) const FOOTER_CLICK: u32 = WM_APP + 4;
+const RESTORE_SEARCH_FOCUS: u32 = WM_APP + 5;
 pub(super) const PANEL: u32 = rgb(12, 11, 10);
 const TILE: u32 = rgb(39, 38, 37);
 const SEARCH_BACKGROUND: u32 = rgb(33, 31, 29);
@@ -147,7 +148,6 @@ impl Drop for Font {
 pub(super) struct Window {
     pub hwnd: HWND,
     state: Box<State>,
-    game_focused: bool,
 }
 
 #[derive(Clone)]
@@ -160,6 +160,7 @@ struct Location {
     other_scroll: i32,
     detail_tab: usize,
     corporation_level: Option<u32>,
+    corporation_toggles: BTreeSet<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -240,6 +241,7 @@ struct State {
     detail_tab: usize,
     detail_tabs: bool,
     corporation_level: Option<u32>,
+    corporation_toggles: BTreeSet<u32>,
     heights: Vec<DetailSize>,
     details: Vec<view::Detail>,
     producer: Option<view::Detail>,
@@ -270,6 +272,7 @@ impl State {
             other_scroll: self.other_scroll,
             detail_tab: self.detail_tab,
             corporation_level: self.corporation_level,
+            corporation_toggles: self.corporation_toggles.clone(),
         }
     }
 
@@ -280,6 +283,7 @@ impl State {
         self.tab = previous.tab;
         self.query = previous.query;
         self.corporation_level = previous.corporation_level;
+        self.corporation_toggles = previous.corporation_toggles;
         self.top = 0;
         self.refresh(previous.entry.clone());
         if previous
@@ -315,6 +319,7 @@ impl State {
     fn open_row(&mut self, index: usize) {
         if self.selected != index {
             self.corporation_level = None;
+            self.corporation_toggles.clear();
             self.select(index);
         }
     }
@@ -341,10 +346,23 @@ impl State {
         self.details = self
             .rows
             .get(index)
-            .map(|row| {
-                view::details(&self.prepared.catalogue, &self.progress, row, self.corporation_level)
-            })
+            .map(|row| view::details(&self.prepared.catalogue, &self.progress, row))
             .unwrap_or_default();
+        if self.tab == Tab::Corporations {
+            let mut expanded = true;
+            self.details.retain(|detail| {
+                if let Some(state) = view::corporation_level_expanded(
+                    detail,
+                    self.corporation_level,
+                    &self.corporation_toggles,
+                ) {
+                    expanded = state;
+                    true
+                } else {
+                    expanded
+                }
+            });
+        }
         self.producer = self
             .details
             .last()
@@ -353,7 +371,8 @@ impl State {
             .flatten();
         self.detail_tabs = self.details.iter().any(|row| row.produced)
             && self.rows.get(index).is_some_and(|row| {
-                matches!(&row.key, Entry::Building(id) if self.prepared.catalogue.buildings[id]
+                view::upgrades_visible(&self.progress)
+                    && matches!(&row.key, Entry::Building(id) if self.prepared.catalogue.buildings[id]
                     .unlocks.iter().any(|rule| matches!(rule, starrupture_assets::codex::BuildingUnlock::Upgrade { .. })))
             });
         self.measure_details();
@@ -392,7 +411,7 @@ impl State {
 }
 
 impl Window {
-    pub fn open(
+    pub fn new(
         game: HWND,
         prepared: Arc<Prepared>,
         progress: Arc<Progress>,
@@ -450,6 +469,7 @@ impl Window {
             detail_tab: 0,
             detail_tabs: false,
             corporation_level: None,
+            corporation_toggles: BTreeSet::new(),
             heights: Vec::new(),
             details: Vec::new(),
             producer: None,
@@ -492,7 +512,6 @@ impl Window {
         let result = Self {
             hwnd,
             state,
-            game_focused: false,
         };
         // SAFETY: The child Edit lives as long as its parent. All message arguments are local or scalar.
         unsafe {
@@ -552,7 +571,11 @@ impl Window {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
             (*ptr).edit = edit;
             (*ptr).clear_search = clear_search;
-            SetLayeredWindowAttributes(hwnd, TRANSPARENT_COLOUR, 236, LWA_ALPHA | LWA_COLORKEY);
+            ensure!(
+                SetLayeredWindowAttributes(hwnd, TRANSPARENT_COLOUR, 236, LWA_ALPHA | LWA_COLORKEY)
+                    != 0,
+                "Unable to configure Codex window transparency"
+            );
             let points = scale.points(outline(0, 0, WIDTH, HEIGHT));
             let region = CreatePolygonRgn(points.as_ptr(), points.len() as i32, WINDING);
             if !region.is_null() {
@@ -570,15 +593,14 @@ impl Window {
                     DeleteObject(region);
                 }
             }
-            ShowWindow(hwnd, SW_SHOW);
-            SetForegroundWindow(hwnd);
-            SetFocus(edit);
         }
         Ok(result)
     }
 
     pub fn open_item(&mut self, item: &str, from_open_window: bool) {
-        if !self.state.prepared.catalogue.items.contains_key(item) {
+        if !self.state.prepared.catalogue.items.contains_key(item)
+            || !view::item_visible(&self.state.prepared.catalogue, &self.state.progress, item)
+        {
             return;
         }
         let state = &mut *self.state;
@@ -586,6 +608,7 @@ impl Window {
         state.tab = Tab::Production;
         state.query.clear();
         state.corporation_level = None;
+        state.corporation_toggles.clear();
         state.top = 0;
         state.hover = None;
         state.refresh(Some(Entry::Item(item.into())));
@@ -629,17 +652,11 @@ impl Window {
         unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
     }
 
-    pub fn visible(&self) -> bool {
-        // SAFETY: The HWND is owned by this window.
-        unsafe { IsWindowVisible(self.hwnd) != 0 }
-    }
-
     pub fn close_requested(&self) -> bool {
         self.state.close_requested
     }
 
     pub fn hide(&mut self, game: HWND, pid: u32) {
-        self.game_focused = false;
         self.state.close_requested = false;
         self.state.close_pressed = None;
         self.state.hover = None;
@@ -661,51 +678,41 @@ impl Window {
         }
     }
 
-    pub fn show(&mut self, game: HWND) {
-        let focus = self.focus_target();
-        // SAFETY: The parent and child HWNDs are live; native messages retain no Rust borrow.
-        unsafe {
-            let mut anchor = POINT::default();
-            let mut client = RECT::default();
-            if GetClientRect(game, &mut client) != 0 && ClientToScreen(game, &mut anchor) != 0 {
-                let x = anchor.x + (client.right - self.state.scale.pixels(WIDTH)) / 2;
-                let y = anchor.y + (client.bottom - self.state.scale.pixels(HEIGHT)) / 2;
-                SetWindowPos(
-                    self.hwnd,
-                    null_mut(),
-                    x,
-                    y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+    pub fn show(&self, game: HWND, backdrop: HWND) -> bool {
+        let mut anchor = POINT::default();
+        let mut client = RECT::default();
+        // SAFETY: The game is borrowed for geometry queries and only the owned Codex moves.
+        let positioned = unsafe {
+            if GetClientRect(game, &mut client) == 0 || ClientToScreen(game, &mut anchor) == 0 {
+                return false;
             }
-            ShowWindow(self.hwnd, SW_SHOW);
-            SetForegroundWindow(self.hwnd);
-            SetFocus(focus);
-        }
+            let x = anchor.x + (client.right - self.state.scale.pixels(WIDTH)) / 2;
+            let y = anchor.y + (client.bottom - self.state.scale.pixels(HEIGHT)) / 2;
+            SetWindowPos(
+                self.hwnd,
+                null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            ) != 0
+        };
+        positioned && self.focus(game, backdrop)
     }
 
-    pub fn follow_focus(&mut self, game: HWND) {
-        let focused = crate::compass::focused(game);
-        if focused && !self.game_focused {
-            // SAFETY: Only reclaim input after the game itself becomes foreground.
-            unsafe {
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_TOP,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-                if SetForegroundWindow(self.hwnd) != 0 {
-                    SetFocus(self.focus_target());
-                }
-            }
+    pub fn focus(&self, game: HWND, backdrop: HWND) -> bool {
+        if !crate::stacking::follow_companion(self.hwnd, backdrop, game) {
+            return false;
         }
-        self.game_focused = focused;
+        // SAFETY: The panel and its focus target are owned by this UI thread.
+        unsafe {
+            if GetForegroundWindow() != self.hwnd && SetForegroundWindow(self.hwnd) == 0 {
+                return false;
+            }
+            SetFocus(self.focus_target());
+        }
+        true
     }
 
     fn focus_target(&self) -> HWND {
@@ -742,7 +749,10 @@ impl Window {
             let eligible = |id: &str| {
                 s.progress.research.contains(id) && tracker.catalogue.recipes.contains_key(id)
             };
-            let key = s.rows.get(s.selected).and_then(|row| super::pins::key(catalogue, &row.key));
+            let key = s
+                .rows
+                .get(s.selected)
+                .and_then(|row| super::pins::key(catalogue, &s.progress, &row.key));
             if let Some((id, add)) = s.pin_action.take() {
                 if !add {
                     tracker.control.remove(&id);
@@ -1462,7 +1472,10 @@ impl State {
                     return (slot < detail.tiles.len() && (x - left) % pitch < pitch - TILE_GAP)
                         .then_some(Hit::Tile(index, slot));
                 }
-                return (detail.link.is_some() || detail.warm_icon).then_some(Hit::Detail(index));
+                return (detail.link.is_some()
+                    || detail.warm_icon
+                    || detail.level_status.is_some())
+                .then_some(Hit::Detail(index));
             }
         }
         None
@@ -1487,7 +1500,22 @@ impl State {
                 }
                 return false;
             }
-            Hit::Detail(index) => self.details[index].link.clone(),
+            Hit::Detail(index) => {
+                let detail = &self.details[index];
+                if detail.level_status.is_some()
+                    && let Some(level) = detail.corporation_level
+                {
+                    if !self.corporation_toggles.remove(&level) {
+                        self.corporation_toggles.insert(level);
+                    }
+                    let scroll = self.scroll;
+                    self.select(self.selected);
+                    self.scroll = scroll.min(self.scroll_max());
+                    self.hover = None;
+                    return false;
+                }
+                detail.link.clone()
+            }
             Hit::Producer => self.producer.as_ref().and_then(|detail| detail.link.clone()),
             Hit::DetailTab(tab) => {
                 if self.detail_tab != tab {
@@ -1513,6 +1541,7 @@ impl State {
             }
             let source = self.location();
             self.corporation_level = corporation_level;
+            self.corporation_toggles.clear();
             self.tab = tab;
             if tab.search_enabled() {
                 self.query.clear();
@@ -1628,10 +1657,29 @@ fn paint_detail(
         };
         d.label(&s.text, &detail.heading, bounds, colour, inner);
         if let Some(status) = detail.level_status {
+            let expanded = view::corporation_level_expanded(
+                detail,
+                s.corporation_level,
+                &s.corporation_toggles,
+            )
+            .unwrap_or(false);
+            let accent = if hover {
+                CYAN
+            } else {
+                colour
+            };
+            let x = right - 12;
+            let y = top + 16;
+            let triangle = if expanded {
+                [point(x - 5, y - 2), point(x + 5, y - 2), point(x, y + 3)]
+            } else {
+                [point(x - 2, y - 5), point(x - 2, y + 5), point(x + 3, y)]
+            };
+            d.polygon(&triangle, accent, accent);
             let badge = x + d.label_width(&s.text, &detail.heading) + 10;
             let y = top + 16;
             match status {
-                LevelStatus::Unlocked => d.polygon(
+                LevelStatus::Unlocked | LevelStatus::Max => d.polygon(
                     &[
                         point(badge, y),
                         point(badge + 2, y - 2),
@@ -1868,7 +1916,7 @@ fn paint(dc: HDC, s: &mut State) {
                 hovered: s.hover == Some(Hit::Row(i)),
             },
         );
-        let pinned = super::pins::key(&s.prepared.catalogue, &row.key)
+        let pinned = super::pins::key(&s.prepared.catalogue, &s.progress, &row.key)
             .is_some_and(|key| s.pinned.contains(&key));
         if pinned {
             d.label(
@@ -2171,6 +2219,30 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
     let mut sync_search = false;
     let mut result = 0;
     match message {
+        WM_SETFOCUS if s.tab.search_enabled() => {
+            // Defer until activation finishes. Win32 can restore focus to the parent
+            // after the initial SetFocus call for the edit control.
+            // SAFETY: The message carries scalar data to this owned window.
+            unsafe { PostMessageW(hwnd, RESTORE_SEARCH_FOCUS, 0, 0) };
+            return 0;
+        }
+        RESTORE_SEARCH_FOCUS => {
+            let edit = s.edit;
+            if s.tab.search_enabled() {
+                // SAFETY: The State borrow ends before SetFocus dispatches native
+                // notifications. Only transfer focus within the foreground Codex.
+                unsafe {
+                    if GetForegroundWindow() == hwnd
+                        && GetFocus() == hwnd
+                        && IsWindowVisible(edit) != 0
+                        && IsWindowEnabled(edit) != 0
+                    {
+                        SetFocus(edit);
+                    }
+                }
+            }
+            return 0;
+        }
         WM_PAINT => {
             // SAFETY: Paint buffers/DCs live until EndPaint. Clip children excludes the search control.
             unsafe {
@@ -2271,6 +2343,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
                 s.query = query;
                 s.top = 0;
                 s.corporation_level = None;
+                s.corporation_toggles.clear();
                 s.refresh(None);
                 show_search_clear(s.clear_search, !s.query.is_empty());
                 // SAFETY: Invalidation queues paint for the Codex window.
@@ -2301,6 +2374,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
                     s.tab = tab;
                     s.top = 0;
                     s.corporation_level = None;
+                    s.corporation_toggles.clear();
                     s.refresh(None);
                     sync_search = true;
                 }
@@ -2504,6 +2578,7 @@ mod tests {
             other_scroll: 0,
             detail_tab: 0,
             corporation_level: None,
+            corporation_toggles: BTreeSet::new(),
         };
         let mut history = History::default();
         assert!(history.step(Back).is_none());

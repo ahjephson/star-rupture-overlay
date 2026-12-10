@@ -71,6 +71,31 @@ struct Session {
     epoch: u64,
     live: live_context::resident::Resident,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionRole {
+    #[default]
+    Unknown,
+    SinglePlayer,
+    Host,
+    Guest,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionDetails {
+    pub game_build: Option<u32>,
+    pub role: SessionRole,
+    pub wave_layout: Option<bool>,
+}
+
+impl SessionDetails {
+    fn build_number(change_list: Option<&str>) -> Option<u32> {
+        let (_, number) = change_list?.rsplit_once("-CL-")?;
+        (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| number.parse().ok())
+            .flatten()
+    }
+}
+
 /// Process presence is independent of whether a world can currently be sampled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameStatus {
@@ -84,6 +109,7 @@ pub enum GameStatus {
         creation_ticks: u64,
         executable: String,
         supported: bool,
+        details: SessionDetails,
     },
     Unknown,
 }
@@ -111,15 +137,34 @@ async fn attach(
         }
     }
     let process = retained.as_ref().unwrap().clone();
-    status(GameStatus::Running {
+    let running = |details| GameStatus::Running {
         pid: process.identity.pid,
         creation_ticks: process.identity.creation_ticks,
         executable: process.identity.executable.clone(),
         supported: true,
-    });
-
+        details,
+    };
+    status(running(SessionDetails::default()));
     let base = load_base(&process, directory).await?;
-    let live = live_context::resident::Resident::open(&process, &base, directory).await?;
+    let game_build = SessionDetails::build_number(base.config.build_change_list.as_deref());
+    let live = match live_context::resident::Resident::open(&process, &base, directory).await {
+        Ok(live) => live,
+        Err(error) => {
+            status(running(SessionDetails {
+                game_build,
+                ..Default::default()
+            }));
+            return Err(error);
+        }
+    };
+    let role = crate::recipe_pins::session_role(&live.context(), live.world_address())
+        .await
+        .unwrap_or_default();
+    status(running(SessionDetails {
+        game_build,
+        role,
+        wave_layout: Some(live.has_wave_bindings()),
+    }));
     Ok(Session {
         process,
         base: Arc::new(base),
@@ -254,15 +299,17 @@ fn run_landmarks(
     smol::block_on(async {
         let mut session: Option<Session> = None;
         let mut due = Instant::now();
+        let mut sampled_revision = None;
         let mut last_error = None;
         while !stop.is_requested() {
-            let requested = hub.requested_landmarks().filter(|_| control.enabled());
+            let (revision, request) = hub.requested_landmarks();
+            let requested = request.filter(|_| control.enabled());
             if session.as_ref().is_some_and(|session| !hub.current(session.epoch)) {
                 session = None;
                 due = Instant::now();
             }
             if let Some((epoch, position)) = requested
-                && Instant::now() >= due
+                && (sampled_revision != Some(revision) || Instant::now() >= due)
             {
                 budget.renew(250);
                 if session.as_ref().is_none_or(|session| session.epoch != epoch) {
@@ -276,7 +323,7 @@ fn run_landmarks(
                             .fog_snapshot(&session.process, &session.base, position)
                             .await
                         {
-                            hub.publish_fog(epoch, fog);
+                            hub.publish_fog(epoch, revision, fog);
                         }
                     }
                     budget.renew(250);
@@ -290,7 +337,7 @@ fn run_landmarks(
                                     elapsed.as_secs_f64() * 1000.
                                 );
                             }
-                            hub.publish_landmarks(session.epoch, snapshot);
+                            hub.publish_landmarks(session.epoch, revision, snapshot);
                             last_error = None;
                         }
                         Err(error) => {
@@ -302,20 +349,25 @@ fn run_landmarks(
                         }
                     }
                 }
+                sampled_revision = Some(revision);
                 due = Instant::now() + Duration::from_secs(1);
             }
-            stop.wait_until(Instant::now() + Duration::from_millis(100));
+            hub.wait_for_minimap(revision, &stop);
         }
     });
 }
 
 fn run_raid(hub: Arc<Hub>, stop: Arc<StopSignal>) {
-    use starrupture_observation_model::raid::{Estimate, Sample};
+    use starrupture_observation_model::{
+        overlay_stream::RaidReading,
+        raid::{Estimate, Sample},
+    };
     let budget = platform::ReadBudget::new(stop.clone());
     smol::block_on(async {
         let mut session: Option<Session> = None;
         let mut bindings = live_context::resident::RaidBindings::default();
         let mut estimate = Estimate::default();
+        let mut unlock = live_context::resident::RaidUnlock::default();
         let mut next = Instant::now();
         let mut last_error = None;
         while !stop.is_requested() {
@@ -323,6 +375,7 @@ fn run_raid(hub: Arc<Hub>, stop: Arc<StopSignal>) {
                 session = None;
                 bindings = Default::default();
                 estimate = Estimate::default();
+                unlock = Default::default();
                 last_error = None;
                 next = Instant::now();
             }
@@ -334,16 +387,36 @@ fn run_raid(hub: Arc<Hub>, stop: Arc<StopSignal>) {
                 next = Instant::now() + Duration::from_secs(1);
                 if let Some(s) = session.as_ref().filter(|s| s.epoch == epoch) {
                     budget.renew(250);
-                    match s.live.local_raid_snapshot(&s.process, &s.base, &mut bindings).await {
-                        Ok((time, rows)) => {
-                            let value = estimate.update(time, &rows).map(|status| Sample {
-                                status,
-                                observed_ms: clock_ms(),
-                            });
+                    let reading = async {
+                        if !s.live.raid_unlocked(&s.process, &s.base, &mut unlock).await? {
+                            return Ok::<_, anyhow::Error>(None);
+                        }
+                        budget.renew(250);
+                        s.live
+                            .local_raid_snapshot(&s.process, &s.base, &mut bindings)
+                            .await
+                            .map(Some)
+                    }
+                    .await;
+                    match reading {
+                        Ok(sample) => {
+                            let value = match sample {
+                                None => RaidReading::FirstUpgradeRequired,
+                                Some((time, rows)) => estimate.update(time, &rows).map_or(
+                                    RaidReading::NoEstimate,
+                                    |status| {
+                                        RaidReading::Sample(Sample {
+                                            status,
+                                            observed_ms: clock_ms(),
+                                        })
+                                    },
+                                ),
+                            };
                             hub.publish_raid(epoch, value);
                             last_error = None;
                         }
                         Err(error) => {
+                            hub.publish_raid(epoch, RaidReading::ReadFailed);
                             let reason = format!("{error:#}");
                             if last_error.as_ref() != Some(&reason) {
                                 eprintln!("Monolith readiness observation unavailable: {reason}");
@@ -426,6 +499,7 @@ fn run_feature(
 
         let mut recipe_generation = 0;
         let mut recipe_due = Instant::now();
+        let mut map_screen_due = Instant::now();
         while !stop.is_requested() {
             if let (Some(t), Some(s)) = (&tracker, &session)
                 && let Some(Err(e)) = hub.recipes(s.epoch, |r| r.checkpoint(&t.control))
@@ -787,6 +861,18 @@ fn run_feature(
                         }
                     }
                     recipe_setup_retry = Instant::now() + Duration::from_secs(2);
+                }
+                if Instant::now() >= map_screen_due
+                    && t.control.has_pins()
+                    && let Some(binding) = &recipe_binding
+                {
+                    map_screen_due = Instant::now() + Duration::from_millis(150);
+                    budget.renew(50);
+                    if let Ok(open) = binding.map_open(&s.live.context(), &s.base).await {
+                        hub.with_epoch(s.epoch, || {
+                            t.control.publish_map_open(s.process.identity.pid, open)
+                        });
+                    }
                 }
                 if request.generation != recipe_generation {
                     recipe_generation = request.generation;

@@ -1,7 +1,8 @@
 //! Paint for the Settings dialog. The native controls own values, input, and accessibility.
 use super::{
-    ABOUT, ABOUT_FOOTER, ABOUT_PATH, SETTINGS_CLOSE, SETTINGS_FOOTER, SETTINGS_GROUPS,
-    SETTINGS_ICON, SETTINGS_NAV, SETTINGS_PAGES, WAVE_SELECT_ALL, WAVE_STAGE_FIELDS, updates,
+    ABOUT, ABOUT_FOOTER, ABOUT_PATH, BASE_ATTACK_PAGE, SETTINGS_CLOSE, SETTINGS_FOOTER,
+    SETTINGS_GROUPS, SETTINGS_ICON, SETTINGS_NAV, SETTINGS_PAGES, WAVE_SELECT_ALL,
+    WAVE_STAGE_FIELDS, updates,
 };
 use crate::{
     desktop::{
@@ -63,10 +64,11 @@ const TOGGLES: &[i32] = &[
     211,
     212,
     updates::ON_STARTUP,
+    updates::DAILY,
 ];
 const COMBOS: &[i32] = &[111, 152, 153, 156, 193, 204, 207, 220];
 const NUMBER_FIELDS: &[i32] = &[183, 185, 215, 218];
-const ABOUT_BUTTONS: &[i32] = &[125, 126, 127, 128, IDCANCEL, SETTINGS_CLOSE];
+const ABOUT_BUTTONS: &[i32] = &[125, 126, 127, 128, 146, IDCANCEL, SETTINGS_CLOSE];
 
 pub(super) fn is_combo(id: i32) -> bool {
     COMBOS.contains(&id)
@@ -419,13 +421,14 @@ impl Style {
             let sections: &[i32] = match (about, page) {
                 (true, _) => &[109, 217],
                 (false, 0) => &[57, 109, 133, 158],
-                (false, 1) => &[57, 95, 119, 157, 227, 262],
+                (false, 1) => &[57, 82, 106, 144],
+                (false, BASE_ATTACK_PAGE) => &[57, 82],
                 (false, 2) => &[57, 79, 101, 138, 162],
                 (false, 3) => &[57, 79, 138, 159, 198],
                 (false, 4) => &[57, 83],
                 (false, 5) => &[57, 81, 103, 127, 151, 176],
                 (false, 6) => &[57, 84, 110, 136, 174],
-                (false, updates::PAGE) => &[57, 86, 111],
+                (false, updates::PAGE) => &[57, 86, 111, 136],
                 _ => &[54],
             };
             for &y in sections {

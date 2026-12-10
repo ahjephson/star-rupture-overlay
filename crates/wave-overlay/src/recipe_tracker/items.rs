@@ -401,7 +401,7 @@ mod tests {
     fn hover_targets_only_the_actual_tile_at_normal_and_pause_scales() {
         let views = [view()];
         for pause in [false, true] {
-            let g = layout::fit([2560, 1440], 1, 1, 100, pause).unwrap();
+            let g = layout::fit([2560, 1440], 1, 1, 100, pause, false).unwrap();
             let [x, y, size] = layout::tile(g.width, g.height, 1, 0);
             let left = 1000 - g.width;
             let cards = [layout::Placement {
@@ -425,7 +425,7 @@ mod tests {
     fn delay_resets_on_item_or_selection_change_and_leave() {
         let mut h = Hover::default();
         let now = Instant::now();
-        let g = layout::fit([2560, 1440], 1, 1, 100, false).unwrap();
+        let g = layout::fit([2560, 1440], 1, 1, 100, false, false).unwrap();
         let [x, y, _] = layout::tile(g.width, g.height, 1, 0);
         let cards = [layout::Placement {
             x: 1000 - g.width,

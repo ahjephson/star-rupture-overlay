@@ -18,7 +18,7 @@ Under **Visible stages**, choose when the timer panel appears. All stages are se
 
 The wave panel hides while the game reports waves stopped, including the observed tutorial state. INCINERATING lasts seven seconds before the display changes to COOLING.
 
-The display moves below the pause-menu border. To position it yourself, choose **Unlock to move** from the tray menu, drag it, then **Lock position**. **Reset position** restores automatic placement. You can also hide and show the overlays from the tray menu.
+The display moves below the pause-menu border. Use **Hide overlay** or **Show overlay** in the tray menu to control HUD visibility.
 
 Borderless, windowed and the supported fullscreen mode are covered in [compatibility](COMPATIBILITY.md). The overlays hide at the main menu and when the game is minimized or closed. Other windows can cover the game and overlays; fullscreen overlays hide when the game loses focus.
 
@@ -52,7 +52,7 @@ Each panel shows material icons and submitted/required research amounts. White c
 
 When the game's UI cursor is visible, click a panel's **×** to remove that recipe. The close cross turns blue when hovered, without a surrounding hover border, and keeps the game's cursor appearance when available. The rest of the panel lets clicks pass through to the game.
 
-Panels sit side by side along the right edge with a top tab on the leftmost panel and a cut lower-right corner on the rightmost panel. A single panel has both details; the other panel edges are plain. They share the height of the tallest selected recipe, with space reserved for two-line names and close buttons. In Settings, **Enable recipe tracker** controls the whole tab. Turning it off greys out the other recipe controls while preserving their values. **Pinning** groups the shortcut and double-click option; **Appearance** groups the upper/middle/lower right position and 75–150% scale. To change the shortcut, click its box and press Alt or Ctrl with a letter, top-row number or F1–F11, optionally adding Shift, then Save. The Recipe tracker tab fits its controls and expands when setup has a status message. Icons and spacing are compact; a new panel appears only after a successful reading. The rightmost panel keeps the same screen-edge gap during gameplay and pause. On the pause menu, the group shrinks only if it needs more room, leaving at least the same gap beside the menu. Smaller groups keep their normal size and right-edge position. If it cannot fit at a readable size, it hides until the menu closes. Close buttons keep their click area when panels shrink.
+Panels sit side by side above the minimap by default, with a top tab on the leftmost panel and a cut lower-right corner on the rightmost panel. A single panel has both details; the other panel edges are plain. They share the height of the tallest selected recipe, with space reserved for two-line names and close buttons. In Settings, **Enable recipe tracker** controls the whole tab. Turning it off greys out the other recipe controls while preserving their values. **Pinning** groups the shortcut and double-click option; **Appearance** offers Left and three right-side positions at scales from 75% to 150%. On the left, the scale also sets the width of the timer and minimap. To change the shortcut, click its box and press Alt or Ctrl with a letter, top-row number or F1–F11, optionally adding Shift, then Save. The Recipe tracker tab fits its controls and expands when setup has a status message. Icons and spacing are compact; a new panel appears only after a successful reading. When the pins are on the right, the rightmost panel keeps the same screen-edge gap during gameplay and pause. On the pause menu, the group shrinks only if it needs more room, leaving at least the same gap beside the menu. Smaller groups keep their normal size and right-edge position. If it cannot fit at a readable size, it hides until the menu closes. Close buttons keep their click area when panels shrink.
 
 The app prepares names, icons and the recipe font automatically from your installed game. Setup works offline, and later launches reuse the local cache. Recipe preparation runs independently so the compass and rupture countdown can keep updating. Progress appears in **Settings > Recipe tracker**. Disabling the tracker or exiting the app stops setup. See [support](SUPPORT.md) if preparation fails.
 
@@ -64,7 +64,12 @@ Right-click the notification-area icon for the tray menu, or double-click it to 
 - The optional **Play StarRupture with Overlay** desktop shortcut starts the app and game. Settings can create, update or remove it.
 - **Start with Windows** waits in the tray for the game. It is optional and off by default.
 - Choose whether the app keeps running, asks or exits when a connected game closes.
+- **Check for updates at startup** is on by default. **Check daily** is optional. Both can notify you from the tray when a newer stable version is available.
 - **About** shows version and connection information. **Copy support details** helps prepare a bug report.
 - **Exit** closes the overlay.
 
 For installation, updates and removal, see the [README](../README.md). For troubleshooting, see [support](SUPPORT.md).
+
+## Save diagnostics
+
+If an enabled panel is missing, choose **Save diagnostics** from the tray menu or About. The text report records the overlay and detected game build, the session role when available, and the status of each enabled feature. It excludes personal paths, player and world names, saves, and raw error logs. You can attach the report to a bug report.

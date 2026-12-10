@@ -103,6 +103,33 @@ impl Panel {
             self.minimap = None;
         }
     }
+    pub(crate) fn minimap_menu(
+        &mut self,
+        game: HWND,
+        session: Option<u64>,
+        paused: bool,
+        settings: crate::preferences::MinimapSettings,
+        pins: crate::preferences::RecipeSettings,
+    ) {
+        if let Some(map) = &mut self.minimap {
+            map.menu(game, session, paused, settings, pins);
+        }
+    }
+    pub(crate) fn diagnostic_visible(&self) -> bool {
+        // SAFETY: The panel owns this window on the UI thread.
+        !self.window.is_null() && unsafe { IsWindowVisible(self.window) } != 0
+    }
+
+    pub(crate) fn diagnostic_minimap_visible(&self) -> bool {
+        self.minimap.as_ref().is_some_and(minimap::Panel::diagnostic_visible)
+    }
+
+    pub(crate) fn diagnostic_minimap_rendering(&self) -> &'static str {
+        self.minimap
+            .as_ref()
+            .map_or("Minimap renderer unavailable", minimap::Panel::diagnostic_rendering)
+    }
+
     pub(crate) fn update_minimap(
         &mut self,
         game: HWND,

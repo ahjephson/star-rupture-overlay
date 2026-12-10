@@ -1,12 +1,10 @@
-//! Local-player fog raster for StarRupture Update 3 build 130045.
+//! Local-player fog raster for the supported StarRupture Update 3 layouts.
 use super::{Resident, strong_stamp};
 use crate::{RuntimeCache, path, platform};
 use anyhow::{Context, Result, ensure};
 use jmap_dumper::mem::Ctx;
 use starrupture_observation_model::compass::{FOG_MAP_TILES, FOG_TILE_SIDE, FogMask};
 
-const MAP_COMPONENT: u64 = 0x7d0;
-const DECODED_FOG: u64 = 0x100;
 const ARRAY_HEADER: usize = 16;
 const TILE_BYTES: usize = FOG_TILE_SIDE * FOG_TILE_SIDE;
 const TILE_COUNT: usize = FOG_MAP_TILES * FOG_MAP_TILES;
@@ -44,14 +42,14 @@ impl Resident {
     }
 
     async fn read_fog(&self, base: &RuntimeCache, world: [f64; 2]) -> Result<FogMask> {
-        ensure!(self.record.identity.executable_sha256 == super::LANDMARK_BUILD);
         let ctx = &self.ctx;
         let main = base.controller.address + self.bindings.fields.main_character;
         let possessed = base.controller.address + base.fields.character;
         let character: u64 = ctx.read(main).await?;
         ensure!(character != 0 && ctx.read::<u64>(possessed).await? == character);
         let owner = strong_stamp(ctx, character).await?;
-        let slot = character + MAP_COMPONENT;
+        let slot = character
+            + self.record.offset("Chimera.CrCharacterPlayerBase", "PlayerMapMenuDataComponent")?;
         let component: u64 = ctx.read(slot).await?;
         let identity = strong_stamp(ctx, component).await?;
         ensure!(
@@ -61,7 +59,22 @@ impl Resident {
             "Fog component ownership changed"
         );
         let mut fog = FogMask::new(world).context("Fog position outside the supported map")?;
-        let location = component + DECODED_FOG;
+        // The private decoded table follows the reflected encoded array. The
+        // nested array and tile dimensions are corroborated before using it.
+        let encoded =
+            self.record.offset("Chimera.CrPlayerMapMenuDataComponent", "EncodedFogOfWar")?;
+        let size = jmap_dumper::mem::Ptr::<jmap_dumper::objects::UStruct>::new(
+            identity.basic.class,
+            ctx.clone(),
+        )?
+        .properties_size()
+        .read()
+        .await?;
+        ensure!(
+            i64::from(size) >= (encoded + (2 * ARRAY_HEADER) as u64) as i64,
+            "Decoded fog field outside player component"
+        );
+        let location = component + encoded + ARRAY_HEADER as u64;
         let header = read::<ARRAY_HEADER>(ctx, location).await?;
         let table = array(&header, TILE_COUNT, 128)?;
         let rows = read::<{ ARRAY_HEADER * TILE_COUNT }>(ctx, table).await?;

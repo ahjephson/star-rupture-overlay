@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Mutex,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -154,6 +155,7 @@ struct State {
     cards: Vec<(String, u32)>,
     research_cards: BTreeSet<String>,
     notice: String,
+    map_open: Option<(u32, Instant)>,
 }
 #[derive(Default)]
 pub struct Control {
@@ -178,6 +180,21 @@ impl State {
     }
 }
 impl Control {
+    pub fn has_pins(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        !state.pins.is_empty() || !state.cards.is_empty()
+    }
+    pub fn publish_map_open(&self, process: u32, open: bool) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).map_open =
+            open.then(|| (process, Instant::now()));
+    }
+    pub fn map_open(&self, process: u32) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map_open
+            .is_some_and(|(pid, at)| pid == process && at.elapsed() < Duration::from_secs(1))
+    }
     pub fn request(&self) -> Request {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).request
     }
@@ -246,6 +263,7 @@ impl Control {
         state.cards.clear();
         state.research_cards.clear();
         state.edited = false;
+        state.map_open = None;
         state.settle();
     }
     pub fn restoration_request(&self) -> Option<Request> {

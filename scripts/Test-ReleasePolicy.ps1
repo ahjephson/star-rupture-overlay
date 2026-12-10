@@ -4,6 +4,11 @@ $ErrorActionPreference='Stop'
 $cases=0
 foreach($case in @(
  @{branch='main';tag='v1.0.0';valid=$true;pre=$false},
+ @{branch='main';tag='v1.4.1-beta.1';valid=$true;pre=$true},
+ @{branch='main';tag='v1.4.1-beta';valid=$false},
+ @{branch='main';tag='v1.4.1-beta.01';valid=$false},
+ @{branch='main';tag='v1.4.1-rc.1';valid=$false},
+ @{branch='update3';tag='v1.4.1-beta.1';valid=$false},
  @{branch='update3';tag='v1.1.0-update3.1';valid=$true;pre=$true},
  @{branch='update3';tag='v1.1.0-update3.0';valid=$true;pre=$true},
  @{branch='main';tag='v1.1.0-update3.1';valid=$false},
@@ -53,6 +58,16 @@ try{
     & git -c commit.gpgsign=false -c user.name='Release policy fixture' -c user.email='release-fixture@example.invalid' commit -qm changed
     & git -c tag.gpgsign=false tag v1.1.0-update3.2
     Must-Reject {Confirm-ReleaseTag -Tag v1.1.0-update3.2 -Branch update3};$cases++
+    & git -c tag.gpgsign=false tag v1.0.1-beta.1
+    if ($LASTEXITCODE -ne 0) { throw 'Beta fixture tag failed.' }
+    Must-Reject {Confirm-ReleaseTag -Tag v1.0.1-beta.1 -Branch main};$cases++
+    & git update-ref refs/remotes/origin/main HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Fixture main update failed.' }
+    $beta = Confirm-ReleaseTag -Tag v1.0.1-beta.1 -Branch main -Version 1.0.1-beta.1
+    if (-not $beta.Prerelease -or $beta.Commit -cne (& git rev-parse HEAD)) { throw 'Wrong beta source or classification.' }
+    if ((Get-OverlayVersion -ReleaseTag $beta.Tag) -cne $beta.Version) { throw 'Exact beta tag did not supply the build version.' }
+    Must-Reject {Confirm-ReleaseTag -Tag v1.0.1-beta.1 -Branch main -Version 1.0.1}
+    $cases += 3
     Must-Reject {Get-OverlayVersion -ReleaseTag v1.0.0};$cases++
     foreach ($increment in @{Minor='1.1.0-dev.1';Patch='1.0.1-dev.1';Major='2.0.0-dev.1'}.GetEnumerator()) {
         if ((Get-OverlayVersion -VersionIncrement $increment.Key) -cne $increment.Value) {

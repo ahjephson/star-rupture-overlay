@@ -174,6 +174,33 @@ impl Binding {
         Ok(Some(screen))
     }
 
+    pub(crate) async fn map_open(&self, ctx: &Ctx, base: &RuntimeCache) -> Result<bool> {
+        let mut read = Read::default();
+        let mut open = false;
+        if let Some(screen) = self.displayed_screen(ctx, base, &mut read).await?
+            && read.visible(ctx, screen).await?
+        {
+            let screen_class =
+                read.object(ctx, screen, Some(self.user_widget_class)).await?.0.class;
+            let mut class = Some(Ptr::<UStruct>::new(screen_class, ctx.clone())?);
+            for _ in 0..16 {
+                let Some(current) = class else {
+                    break;
+                };
+                let identity = read.object(ctx, current.address(), None).await?;
+                if identity.0.name == "CrUW_MapMenu"
+                    && path(ctx, current.address()).await? == "/Script/ChimeraUI.CrUW_MapMenu"
+                {
+                    open = true;
+                    break;
+                }
+                class = current.super_struct().read().await?;
+            }
+        }
+        read.finish(ctx).await?;
+        Ok(open)
+    }
+
     pub(crate) async fn gameplay(&self, ctx: &Ctx, base: &RuntimeCache) -> Result<bool> {
         let mut read = Read::default();
         let screen = self.displayed_screen(ctx, base, &mut read).await?;
@@ -409,4 +436,54 @@ mod tests {
         h[12..16].copy_from_slice(&1u32.to_le_bytes());
         assert!(array_shape(&h, 8, 16).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a loaded world and the map opened and closed during the test"]
+fn live_map_screen_open_and_close() -> Result<()> {
+    use crate::platform;
+    use std::{
+        path::PathBuf,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    let directory =
+        PathBuf::from(std::env::var_os("OVERLAY_MAP_SCREEN_TEST_CACHE").context(
+            "Set OVERLAY_MAP_SCREEN_TEST_CACHE to a copy of the running overlay's cache",
+        )?);
+    let stop = Arc::new(starrupture_observation_model::shutdown::StopSignal::default());
+    let budget = platform::ReadBudget::new(stop);
+    let process = platform::find_game(budget.clone())?;
+    let record = crate::cache::read_json::<crate::Cache>(&directory.join("session.json"), 100000)?;
+    ensure!(crate::cache_matches(&record, &process.identity), "Cache belongs to another session");
+    let base = RuntimeCache::new(record)?;
+    smol::block_on(async {
+        budget.renew(5000);
+        let live =
+            crate::live_context::resident::Resident::open(&process, &base, &directory).await?;
+        let lookup = crate::native_lookup::Lookup::new(&directory);
+        let binding = Binding::from_lookup(&live.context(), &base, &lookup).await?;
+        println!("Ready to observe the map opening and closing.");
+        let mut map_seen = false;
+        let mut last_error = None;
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while Instant::now() < deadline {
+            budget.renew(100);
+            match binding.map_open(&live.context(), &base).await {
+                Ok(true) if !map_seen => {
+                    map_seen = true;
+                    println!("Map detected. Close it to verify the return to normal size.");
+                }
+                Ok(false) if map_seen => return Ok(()),
+                Ok(_) => {}
+                Err(error) => last_error = Some(error),
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        anyhow::bail!(
+            "Did not observe the map open and close. Map seen: {map_seen}. Last read error: {last_error:?}"
+        )
+    })
 }

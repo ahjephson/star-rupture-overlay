@@ -129,16 +129,38 @@ pub(crate) fn run(directory: &FilePath) -> Result<()> {
         let timer = object(&ctx, timer_subsystem.address, image, size as u64).await?;
         let mut phase = object(&ctx, wave_subsystem.address, image, size as u64).await?;
         let pointer = ctx.read::<u64>(wave_subsystem.address + 0x1f8).await?;
-        let probe_runtime = RuntimeBindings::new(&bindings)?;
+        let mut probe_runtime = RuntimeBindings::new(&bindings)?;
+        probe_runtime.bind_timer(&ctx, image).await?;
         let (_, probe_level) = world(&ctx, &base, &probe_runtime).await?;
         let probe_settings =
             ctx.read::<u64>(probe_level + probe_runtime.fields.world_settings).await?;
+        if let Some(timer) = &probe_runtime.timer {
+            phase["timerConfiguration"] = match &probe_runtime.timer_config {
+                Some(layout) => match layout.read(&ctx, timer_subsystem.address).await {
+                    Ok(value) => json!({"value":format!("{value:?}")}),
+                    Err(error) => json!({"error":format!("{error:#}")}),
+                },
+                None => json!({"error":"No timer configuration proof"}),
+            };
+            if pointer == 0 {
+                phase["idleClockProof"] = match probe_runtime
+                    .phase_clock
+                    .read(&ctx, timer.save_method, image, probe_settings, Some(timer.save_method))
+                    .await
+                {
+                    Ok(cap) => json!({"deltaCap":cap}),
+                    Err(error) => json!({"error":format!("{error:#}")}),
+                };
+            }
+        }
         phase["activeRead"] = match crate::live_phase::read_with_clock(
             &ctx,
             wave_subsystem.address,
             image,
             probe_settings,
             &probe_runtime.phase_clock,
+            probe_runtime.timer.as_ref().map(|layout| layout.save_method),
+            probe_runtime.wave.as_ref().context("Wave layout")?.phase_fields,
         )
         .await
         {

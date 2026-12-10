@@ -2,6 +2,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use starrupture_observation_model::codex::{NativeContext, asset_id};
 use std::collections::BTreeMap;
+
+pub const CATALOGUE_VERSION: u32 = 12;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Amount {
@@ -12,6 +14,7 @@ pub struct Amount {
 #[serde(deny_unknown_fields)]
 pub struct Item {
     pub name: String,
+    pub raw_food: bool,
     pub description: Option<String>,
     pub icon: String,
 }
@@ -200,7 +203,7 @@ impl Catalogue {
     pub fn validate(&self) -> Result<()> {
         self.context.validate().map_err(anyhow::Error::msg)?;
         ensure!(
-            self.version == 11
+            self.version == CATALOGUE_VERSION
                 && self.lock_icon.as_ref().is_none_or(|id| asset_id(id))
                 && self.corporations.len() <= 32
                 && !self.items.is_empty()

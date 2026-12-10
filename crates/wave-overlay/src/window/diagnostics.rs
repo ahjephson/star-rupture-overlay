@@ -55,6 +55,8 @@ pub(super) fn window_events_self_test() -> Result<()> {
         let shared = Arc::new(Mutex::new(Reading {
             compass: None,
             minimap_sample: None,
+            minimap_session: 0,
+            raid_reading: None,
             raid: None,
             navigation: Arc::new(Default::default()),
             no_world: false,
@@ -66,6 +68,7 @@ pub(super) fn window_events_self_test() -> Result<()> {
         }));
         let mut state = Box::new(App {
             runtime: None,
+            panel_status: None,
             compass: crate::compass::Panel::default(),
             raid: None,
             wave_height: None,
@@ -86,8 +89,6 @@ pub(super) fn window_events_self_test() -> Result<()> {
             preview: None,
             hidden: false,
             countdown_eligible: true,
-            unlocked: false,
-            user_moved: false,
             pause_position: false,
             game: std::ptr::null_mut(),
         });
@@ -109,6 +110,69 @@ pub(super) fn window_events_self_test() -> Result<()> {
             return Err("Cannot create event fixture game".into());
         }
         state.game = game.0;
+        {
+            use starrupture_observation_model::overlay_stream::RaidReading;
+            use starrupture_overlay_reader::overlay_stream::{SessionDetails, SessionRole};
+
+            let mut reading = shared.lock().unwrap();
+            let original_connection = reading.connection.clone();
+            let original_preferences = state.dialog_context.preferences.get();
+            state.dialog_context.preferences.set(crate::preferences::Preferences {
+                wave_enabled: true,
+                raid_enabled: true,
+                compass_enabled: false,
+                codex_enabled: true,
+                ..original_preferences
+            });
+            reading.connection.update(crate::connection::GameStatus::Running {
+                pid: 987_654,
+                creation_ticks: 876_543,
+                executable: "Z:/Fixtures/PrivatePlayer/Game.exe".into(),
+                supported: true,
+                details: SessionDetails {
+                    game_build: Some(131596),
+                    role: SessionRole::Guest,
+                    wave_layout: Some(false),
+                },
+            });
+            reading.connection.ready(987_654);
+            reading.raid_reading = Some(RaidReading::FirstUpgradeRequired);
+            drop(reading);
+            state.countdown_eligible = false;
+            assert!(super::support::report(&state).is_none());
+            super::support::remember(&mut state);
+            shared.lock().unwrap().gameplay_ready = false;
+            assert!(super::support::report(&state).is_none());
+            shared.lock().unwrap().gameplay_ready = true;
+            state.pause_position = true;
+            {
+                let mut reading = shared.lock().unwrap();
+                reading.menu = Some((true, 0));
+                reading.raid_reading = None;
+            }
+            let report = super::support::report(&state).unwrap();
+            assert!(!report.contains("pause menu"));
+            state.pause_position = false;
+            for expected in [
+                "Game version: 0.4.1 (build 131596)",
+                "Session role: Guest",
+                "Wave Timer: Could not validate",
+                "Base attack timer: First Base Core upgrade required",
+                "Codex: Waiting for the Codex reader",
+            ] {
+                assert!(report.contains(expected), "{expected}");
+            }
+            for excluded in ["PrivatePlayer", "Game.exe", "987654", "876543", "Compass:"] {
+                assert!(!report.contains(excluded), "{excluded}");
+            }
+            state.countdown_eligible = true;
+            state.dialog_context.preferences.set(original_preferences);
+            let mut reading = shared.lock().unwrap();
+            reading.connection = original_connection;
+            reading.menu = None;
+            state.panel_status = None;
+            reading.raid_reading = None;
+        }
         let hud = Fixture(CreateWindowExW(
             crate::stacking::EXTENDED_STYLE,
             hud_class.as_ptr(),
@@ -316,6 +380,7 @@ pub(super) fn window_self_test() -> Result<()> {
         let stop = Arc::new(StopSignal::default());
         let mut state = Box::new(App {
             runtime: None,
+            panel_status: None,
             compass: crate::compass::Panel::default(),
             raid: None,
             wave_height: None,
@@ -331,6 +396,8 @@ pub(super) fn window_self_test() -> Result<()> {
             shared: Arc::new(Mutex::new(Reading {
                 compass: None,
                 minimap_sample: None,
+                minimap_session: 0,
+                raid_reading: None,
                 raid: None,
                 navigation: Arc::new(Default::default()),
                 no_world: false,
@@ -347,8 +414,6 @@ pub(super) fn window_self_test() -> Result<()> {
             preview: Some("Moving".into()),
             hidden: true,
             countdown_eligible: false,
-            unlocked: false,
-            user_moved: false,
             pause_position: false,
             game: std::ptr::null_mut(),
         });
@@ -394,9 +459,7 @@ pub(super) fn window_self_test() -> Result<()> {
         let resize_repaint = resized
             && state.renderer.render(window, screen, Some(&state.frame), Some(59), Some(&raid));
         ReleaseDC(std::ptr::null_mut(), screen);
-        let locked = SendMessageW(window, WM_NCHITTEST, 0, 0) == HTTRANSPARENT as isize;
-        state.unlocked = true;
-        let movable = SendMessageW(window, WM_NCHITTEST, 0, 0) == HTCLIENT as isize;
+        let click_through = SendMessageW(window, WM_NCHITTEST, 0, 0) == HTTRANSPARENT as isize;
         let no_activate = SendMessageW(window, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE as isize;
         let styles = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & flags == flags
             && GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0;
@@ -411,8 +474,7 @@ pub(super) fn window_self_test() -> Result<()> {
         if !(assigned_icons
             && alpha_update
             && resize_repaint
-            && locked
-            && movable
+            && click_through
             && no_activate
             && styles
             && shaped
@@ -434,8 +496,7 @@ pub(super) fn window_self_test() -> Result<()> {
                 "resizedLayerUpdate": resize_repaint,
                 "backgroundAlpha": BACKGROUND_ALPHA,
                 "textAndBorderAlpha": 255,
-                "clickThroughHitTest": locked,
-                "movableHitTest": movable,
+                "clickThroughHitTest": click_through,
                 "noActivate": no_activate,
                 "styles": styles,
                 "chamferedRegion": shaped,

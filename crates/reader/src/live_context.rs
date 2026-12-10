@@ -17,9 +17,12 @@ use std::{
     path::Path as FilePath,
     time::{SystemTime, UNIX_EPOCH},
 };
+mod rail_layout;
 mod runtime;
+pub(crate) mod wave_layout;
 use runtime::RuntimeBindings;
-const BINDINGS_VERSION: u32 = 8;
+// Refresh sessions cached before all 0.4.1 feature bindings were supported.
+const BINDINGS_VERSION: u32 = 13;
 const LOADING_MANAGER_CLASS: &str = "/Script/CommonLoadingScreen.LoadingScreenManager";
 const LOADING_OWNER_FIELD: (&str, &str, usize) = ("Engine.World", "OwningGameInstance", 8);
 const FIELDS: &[(&str, &str, usize)] = &[
@@ -38,6 +41,22 @@ const FIELDS: &[(&str, &str, usize)] = &[
     ("Chimera.CrCharacterPlayerBase", "DroneCamera", 8),
     ("Engine.ActorComponent", "bIsActive", 1),
     ("Chimera.CrGameStateBase", "bIsGamePaused", 1),
+];
+const MINIMAP_FIELDS: &[(&str, &str, usize)] = &[
+    ("Chimera.CrRadiationBordersSubsystem", "CurrentRadiationLevel", 4),
+    ("Chimera.CrCharacterPlayerBase", "PlayerMapMenuDataComponent", 8),
+    ("Chimera.CrPlayerMapMenuDataComponent", "EncodedFogOfWar", 16),
+    ("Chimera.CrGameStateBase", "MapMenuDataReplicationHelper", 8),
+    ("Chimera.CrMapMenuDataReplicationHelper", "BuildingsMarkerDataContainer", 288),
+    ("Chimera.CrGameStateBase", "TeleportReplicator", 8),
+    ("Chimera.CrTeleportReplicator", "TeleportersContainer", 288),
+    ("Chimera.CrGameStateBase", "BaseCoreReplicationHelper", 8),
+    ("Chimera.CrBaseCoreReplicationHelper", "BaseCoreDataContainer", 288),
+    ("Chimera.CrZiplineActorsManagerWorldSubsystem", "SplinesData", 80),
+    ("Engine.Character", "CharacterMovement", 8),
+    ("Engine.CharacterMovementComponent", "CharacterOwner", 8),
+    ("Engine.CharacterMovementComponent", "MovementMode", 1),
+    ("Engine.CharacterMovementComponent", "CustomMovementMode", 1),
 ];
 const WAVE_FIELDS: &[(&str, &str, usize)] = &[
     ("Chimera.CrGameStateBase", "WaveTimerActor", 8),
@@ -137,20 +156,33 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
     let count = array.num_elements().await?;
     let started = std::time::Instant::now();
     ensure!((1..=2_000_000).contains(&count), "Invalid registry size");
-    let fields = || FIELDS.iter().chain(WAVE_FIELDS).chain(std::iter::once(&LOADING_OWNER_FIELD));
+    let fields = || {
+        FIELDS
+            .iter()
+            .chain(WAVE_FIELDS)
+            .chain(MINIMAP_FIELDS)
+            .chain(std::iter::once(&LOADING_OWNER_FIELD))
+            .chain(rail_layout::fields())
+    };
     let wanted: HashSet<&str> = fields()
         .map(|(c, _, _)| c.rsplit('.').next().unwrap())
         .chain(GETTERS.iter().copied())
-        .chain(["CrEnviroWaveTimerSubsystem"])
+        .chain([
+            "CrEnviroWaveTimerSubsystem",
+            "IsGamePaused",
+            "GetCurrentStageProgress",
+            "GetTimeSinceLastWaveStarted",
+        ])
         .collect();
     let mut offsets = BTreeMap::new();
     let mut masks = BTreeMap::new();
     let mut getters = BTreeMap::new();
+    let (mut pause_fn, mut progress_fn, mut elapsed_fn) = (None, None, None);
     let mut subsystems = vec![];
     let mut core_objects = Vec::new();
     let mut loading_managers = Vec::new();
     let mut name_subsystems = Vec::new();
-    let core_build = process.identity.executable_sha256 == resident::LANDMARK_BUILD;
+    let loading_build = resident::supports_loading_screen(&process.identity.executable_sha256);
     for index in 0..count as usize {
         let Some(obj) = array.read_item_ptr(index).await? else {
             continue;
@@ -159,24 +191,22 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
             continue;
         }
         let name = obj.name_private().read().await?;
-        if core_build
+        if loading_build
             && name.starts_with("LoadingScreenManager_")
             && obj.object_flags().read().await?.bits() & (0x10 | 0x20 | 0x8000 | 0x10000) == 0
         {
             loading_managers.push(obj.address());
             continue;
         }
-        if core_build
-            && name.starts_with("CrBuildingCustomNameSubsystem_")
+        if name.starts_with("CrBuildingCustomNameSubsystem_")
             && obj.object_flags().read().await?.bits() & (0x10 | 0x20 | 0x8000 | 0x10000) == 0
         {
             name_subsystems.push(obj.address());
             continue;
         }
-        if core_build
-            && (name == "TransformFragment"
-                || name.starts_with("MassEntitySubsystem_")
-                || name.starts_with("CrMassPersistentIDSubsystem_"))
+        if name == "TransformFragment"
+            || name.starts_with("MassEntitySubsystem_")
+            || name.starts_with("CrMassPersistentIDSubsystem_")
         {
             core_objects.push(obj.address());
             continue;
@@ -190,6 +220,19 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
             continue;
         }
         let object_path = path(&ctx, obj.address()).await?;
+        let optional_native = match object_path.as_str() {
+            "/Script/Engine.GameplayStatics:IsGamePaused" => Some(&mut pause_fn),
+            "/Script/Chimera.CrEnviroWaveSubsystem:GetCurrentStageProgress" => {
+                Some(&mut progress_fn)
+            }
+            "/Script/Chimera.CrEnviroWaveSubsystem:GetTimeSinceLastWaveStarted" => {
+                Some(&mut elapsed_fn)
+            }
+            _ => None,
+        };
+        if let Some(slot) = optional_native {
+            *slot = Some(obj.cast::<UFunction>().func().read().await? as u64);
+        }
         if GETTERS.contains(&name.as_str())
             && object_path == format!("/Script/Engine.GameplayStatics:{name}")
         {
@@ -227,8 +270,12 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
                 if let Some((c, f, size)) =
                     fields().find(|(c, f, _)| object_path == format!("/Script/{c}") && name == *f)
                 {
+                    let offset = prop.offset_internal().read().await?;
+                    let owner_size = obj.cast::<UStruct>().properties_size().read().await?;
                     if prop.element_size().read().await? as usize != *size
                         || prop.array_dim().read().await? != 1
+                        || offset < 0
+                        || offset.checked_add(*size as i32).is_none_or(|end| end > owner_size)
                     {
                         ensure!(
                             !FIELDS.iter().any(|(class, field, _)| class == c && field == f),
@@ -237,7 +284,7 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
                         continue;
                     }
                     let k = property_key(c, f);
-                    offsets.insert(k.clone(), prop.offset_internal().read().await? as u64);
+                    offsets.insert(k.clone(), offset as u64);
                     if f.starts_with('b') {
                         masks.insert(k, prop.cast::<ZBoolProperty>().field_mask().read().await?);
                     }
@@ -251,6 +298,20 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
             && obj.object_flags().read().await?.bits() & (0x10 | 0x20 | 0x8000 | 0x10000) == 0
         {
             subsystems.push(obj.address());
+        }
+    }
+    if let Some(&time) = getters.get("GetTimeSeconds") {
+        if let (Some(pause), Some(&pauser)) =
+            (pause_fn, offsets.get(&property_key("Engine.WorldSettings", "PauserPlayerState")))
+            && let Ok(offset) = wave_layout::pause_offset(&ctx, pause, time, pauser).await
+        {
+            getters.insert("PauseDelay".into(), offset);
+        }
+        if let (Some(progress), Some(elapsed)) = (progress_fn, elapsed_fn)
+            && let Ok(fields) = wave_layout::phase_fields(&ctx, progress, elapsed, time).await
+        {
+            getters.insert("ActivePhase".into(), fields.implementation);
+            getters.insert("WaveStart".into(), fields.start);
         }
     }
     let mut b = Bindings {
@@ -469,8 +530,7 @@ async fn read_context(
     if pauser != 0 {
         stamp(&ctx, pauser).await?;
     }
-    // Exact build pinned at entry. This native IsPaused offset/branch was disassembled and calibrated.
-    let pause_delay = signed_finite(ctx.read::<f64>(world + 0x860).await?)?;
+    let pause_delay = signed_finite(ctx.read::<f64>(world + wave.pause_delay).await?)?;
     let menu = b.fields.menu_open.read(&ctx, controller).await?;
     let game_flag = b.fields.game_paused.read(&ctx, state).await?;
     let fpp = ctx.read::<u64>(character + b.fields.first_person_camera).await?;
@@ -495,8 +555,10 @@ async fn read_context(
     let timer_layout = b.timer.as_ref().context("Missing verified timer layout")?;
     timer_layout.verify(&ctx).await?;
     let fields = timer_layout.fields;
-    let timing_configuration =
-        crate::live_timer_config::read(&ctx, sub, base.config.image_base).await.ok();
+    let timing_configuration = match &b.timer_config {
+        Some(layout) => layout.read(&ctx, sub).await.ok(),
+        None => None,
+    };
     // Private offsets are corroborated by the current native save/load methods.
     let remaining = signed_finite(ctx.read::<f32>(sub + fields.remaining).await? as f64)?;
     ensure!(remaining <= 86400., "Waiting countdown out of supported range");
@@ -509,13 +571,16 @@ async fn read_context(
     let actor_next_time = ctx.read::<f32>(timer + wave.actor_next_time).await?;
     let actor_next_phase = ctx.read::<i32>(timer + wave.actor_next_phase).await?;
     let actor_pause = wave.actor_paused.read(&ctx, timer).await?;
-    let phase_pointer = ctx.read::<u64>(wave.wave_subsystem.address + 0x1f8).await?;
+    let phase_pointer =
+        ctx.read::<u64>(wave.wave_subsystem.address + wave.phase_fields.implementation).await?;
     let phase_evidence = match crate::live_phase::read_with_clock(
         &ctx,
         wave.wave_subsystem.address,
         base.config.image_base,
         settings,
         &b.phase_clock,
+        Some(timer_layout.save_method),
+        wave.phase_fields,
     )
     .await
     {
@@ -552,17 +617,18 @@ async fn read_context(
         "Player changed during observation"
     );
     process.ensure_alive()?;
-    if let Some(configuration) = timing_configuration {
+    if let (Some(layout), Some(configuration)) = (&b.timer_config, timing_configuration) {
         ensure!(
-            ctx.read::<f32>(sub + 0x78).await? as f64 == configuration.interval_seconds
-                && ctx.read::<f32>(sub + 0x64).await? as f64
-                    == configuration.warning_duration_seconds,
+            layout.unchanged(&ctx, sub, configuration).await?,
             ObservationConflict::TimerConfiguration
         );
     }
     ensure!(
         stamp(&ctx, wave.wave_subsystem.address).await? == wave.wave_subsystem
-            && ctx.read::<u64>(wave.wave_subsystem.address + 0x1f8).await? == phase_pointer
+            && ctx
+                .read::<u64>(wave.wave_subsystem.address + wave.phase_fields.implementation)
+                .await?
+                == phase_pointer
             && (ctx.read::<u8>(sub + fields.waiting).await? != 0) == waiting
             && ctx.read::<u8>(sub + fields.previous).await? == previous,
         ObservationConflict::Wave

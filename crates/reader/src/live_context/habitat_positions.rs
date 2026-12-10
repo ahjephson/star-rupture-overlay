@@ -1,6 +1,6 @@
 //! Read the current world's Habitat transforms through Mass chunk building definitions.
 use super::{
-    BUILD, Resident, bytes, entity_position, pointer, stable_payload, strong_stamp, u32_at, u64_at,
+    Resident, bytes, entity_position, pointer, stable_payload, strong_stamp, u32_at, u64_at,
 };
 use anyhow::{Context, Result, ensure};
 use jmap_dumper::mem::Ctx;
@@ -23,7 +23,6 @@ impl Resident {
         &self,
         candidates: &mut Option<HabitatCandidates>,
     ) -> Result<Vec<[f64; 2]>> {
-        ensure!(self.record.identity.executable_sha256 == BUILD);
         let binding =
             self.record.core_positions.as_ref().context("Habitat position binding unavailable")?;
         let ctx = &self.ctx;

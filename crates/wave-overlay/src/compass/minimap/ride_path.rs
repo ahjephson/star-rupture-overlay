@@ -118,6 +118,7 @@ mod tests {
         };
         for rotation in [0, 35, 90] {
             let frame = Frame {
+                layer: starrupture_observation_model::compass::TerrainLayer::Initial,
                 side,
                 alpha: 255,
                 map_height,

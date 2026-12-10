@@ -12,6 +12,7 @@ use starrupture_observation_model::shutdown::StopSignal;
 mod diagnostics;
 mod raid;
 mod render;
+mod support;
 pub(crate) use render::panel_points as hud_panel_points;
 mod runtime;
 mod startup;
@@ -37,7 +38,7 @@ use windows_sys::Win32::{
         LibraryLoader::GetModuleHandleW,
         Threading::{CreateMutexW, GetCurrentProcessId},
     },
-    UI::{HiDpi::*, Input::KeyboardAndMouse::ReleaseCapture, Shell::*, WindowsAndMessaging::*},
+    UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const TRAY: u32 = WM_APP + 1;
@@ -71,6 +72,8 @@ fn rgb(c: [u8; 3]) -> u32 {
 struct Reading {
     compass: Option<starrupture_observation_model::compass::Sample>,
     minimap_sample: Option<starrupture_observation_model::compass::Sample>,
+    minimap_session: u64,
+    raid_reading: Option<starrupture_observation_model::overlay_stream::RaidReading>,
     raid: Option<starrupture_observation_model::raid::Sample>,
     navigation: Arc<starrupture_observation_model::compass::Control>,
     no_world: bool,
@@ -82,6 +85,7 @@ struct Reading {
 }
 struct App {
     runtime: Option<runtime::Runtime>,
+    panel_status: Option<support::PanelStatus>,
     compass: crate::compass::Panel,
     raid: Option<raid::Row>,
     wave_height: Option<i32>,
@@ -102,8 +106,6 @@ struct App {
     preview: Option<String>,
     hidden: bool,
     countdown_eligible: bool,
-    unlocked: bool,
-    user_moved: bool,
     pause_position: bool,
     game: HWND,
 }
@@ -302,6 +304,9 @@ unsafe fn tick(window: HWND) {
         .map(|status| raid::row(status, preferences.raid_estimate, preferences.countdown_format));
     let fresh_raid = a.raid != raid;
     a.raid = raid;
+    if visible && crate::compass::focused(a.game) && crate::compass::gameplay_cursor() {
+        support::remember(a);
+    }
     if !a.countdown_eligible && a.raid.is_none() {
         // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles;
         // native position/style values are scalar, and referenced menu/state objects remain alive
@@ -349,14 +354,8 @@ unsafe fn tick(window: HWND) {
     // SAFETY: This queries the owned timer window by handle.
     let was_visible = unsafe { IsWindowVisible(window) } != 0;
     let gap = hud_edge_inset(w);
-    let x = if a.user_moved {
-        current.left
-    } else {
-        origin.x + gap
-    };
-    let y = if a.user_moved {
-        current.top
-    } else if a.pause_position {
+    let x = origin.x + gap;
+    let y = if a.pause_position {
         origin.y + gap + (h as f64 * (80.0 / 1440.0)).round() as i32
     } else {
         origin.y + gap
@@ -404,17 +403,18 @@ unsafe fn update_connection(window: HWND) {
     if a.preview.is_some() {
         return;
     }
-    let changed = {
+    let (changed, diagnostics_ready) = {
         let reading = a.shared.lock().unwrap_or_else(|error| error.into_inner());
         let mut previous = a.dialog_context.connection.borrow_mut();
-        if *previous != reading.connection {
+        let changed = *previous != reading.connection;
+        if changed {
             *previous = reading.connection.clone();
-            true
-        } else {
-            false
         }
+        (changed, support::available(a, &reading))
     };
-    if changed {
+    let diagnostics_changed =
+        a.dialog_context.diagnostics_ready.replace(diagnostics_ready) != diagnostics_ready;
+    if changed || diagnostics_changed {
         a.dialogs.refresh_about();
     }
     let connection = a.dialog_context.connection.borrow();
@@ -551,10 +551,12 @@ unsafe fn menu(window: HWND) {
     let Some(a) = (unsafe { app(window) }) else {
         return;
     };
-    let connection = a.shared.lock().unwrap_or_else(|error| error.into_inner()).connection.clone();
+    let (connection, diagnostics_ready) = {
+        let reading = a.shared.lock().unwrap_or_else(|error| error.into_inner());
+        (reading.connection.clone(), support::available(a, &reading))
+    };
     let running = connection.running() || a.preview.is_some();
     let hidden = a.hidden;
-    let unlocked = a.unlocked;
     let launching = a.launch.pending();
     let context = a.dialog_context.clone();
     use crate::status::{MenuEntry, TrayMenu};
@@ -566,27 +568,15 @@ unsafe fn menu(window: HWND) {
         divider_after,
     };
     if running {
-        entries.extend([
-            action(
-                1,
-                if hidden {
-                    "Show overlay"
-                } else {
-                    "Hide overlay"
-                },
-                false,
-            ),
-            action(
-                2,
-                if unlocked {
-                    "Lock position"
-                } else {
-                    "Unlock to move"
-                },
-                false,
-            ),
-            action(3, "Reset position", true),
-        ]);
+        entries.push(action(
+            1,
+            if hidden {
+                "Show overlay"
+            } else {
+                "Hide overlay"
+            },
+            true,
+        ));
     } else if connection.can_launch() {
         entries.push(MenuEntry {
             id: 5,
@@ -602,6 +592,12 @@ unsafe fn menu(window: HWND) {
     entries.extend([
         action(6, "Settings…", false),
         action(7, "About…", true),
+        MenuEntry {
+            id: 8,
+            label: "Save diagnostics…",
+            disabled: !diagnostics_ready,
+            divider_after: true,
+        },
         action(4, "Exit", false),
     ]);
     let Some(menu) = TrayMenu::new(window, &connection, launching, entries) else {
@@ -640,39 +636,6 @@ unsafe fn menu(window: HWND) {
                 a.hidden = !a.hidden;
             }
         }
-        2 => {
-            // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
-            // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
-            if let Some(a) = unsafe { app(window) } {
-                a.unlocked = !a.unlocked;
-                let unlocked = a.unlocked;
-                // SAFETY: These Win32 queries use scalar values or borrowed handles, validate
-                // native handle identity themselves, and neither dereference Rust memory nor
-                // transfer ownership.
-                let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
-                // SAFETY: This is an owned window on its UI thread; a stored creation-state pointer
-                // remains boxed through HWND teardown, and changing native style bits does not
-                // transfer Rust ownership.
-                unsafe {
-                    SetWindowLongPtrW(
-                        window,
-                        GWL_EXSTYLE,
-                        if unlocked {
-                            style & !(WS_EX_TRANSPARENT as isize)
-                        } else {
-                            style | WS_EX_TRANSPARENT as isize
-                        },
-                    );
-                }
-            }
-        }
-        3 => {
-            // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
-            // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
-            if let Some(a) = unsafe { app(window) } {
-                a.user_moved = false;
-            }
-        }
         // SAFETY: Only this UI/fixture owner destroys its HWND; boxed callback state remains alive
         // until DestroyWindow completes, and stale handles are validated by Win32.
         4 => unsafe {
@@ -692,6 +655,10 @@ unsafe fn menu(window: HWND) {
         // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
         7 => unsafe {
             open_dialog(window, dialogs::ABOUT, context);
+        },
+        // SAFETY: The request queues only a command to the retained, UI-owned HWND.
+        8 => unsafe {
+            PostMessageW(window, dialogs::SAVE_DIAGNOSTICS, 0, 0);
         },
         _ => {}
     }
@@ -716,6 +683,21 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
             unsafe {
                 update_connection(window);
+            }
+            0
+        }
+        dialogs::SAVE_DIAGNOSTICS => {
+            // SAFETY: The report copies only owned scalar and static metadata. The App borrow
+            // ends before the file dialog enters its own message loop.
+            if let Some(report) = (unsafe { app(window) }).and_then(|app| support::report(app)) {
+                let requested = w as HWND;
+                // SAFETY: IsWindow validates the supplied dialog handle before it is used.
+                let owner = if !requested.is_null() && unsafe { IsWindow(requested) } != 0 {
+                    requested
+                } else {
+                    window
+                };
+                support::save(owner, &report);
             }
             0
         }
@@ -874,32 +856,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
         }
         WM_ERASEBKGND => 1,
         WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
-        WM_NCHITTEST => {
-            // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
-            // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
-            if unsafe { app(window) }.is_some_and(|a| !a.unlocked) {
-                HTTRANSPARENT as isize
-            } else {
-                HTCLIENT as isize
-            }
-        }
-        WM_LBUTTONDOWN => {
-            // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
-            // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
-            if let Some(a) = unsafe { app(window) }
-                && a.unlocked
-            {
-                a.user_moved = true;
-                // SAFETY: These synchronous messages target owned UI controls/windows; scalar
-                // parameters or initialized text/message buffers remain live until the call
-                // returns, with no retained Rust pointers.
-                unsafe {
-                    ReleaseCapture();
-                    SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0)
-                };
-            }
-            0
-        }
+        WM_NCHITTEST => HTTRANSPARENT as isize,
         TRAY => {
             if l as u32 == WM_RBUTTONUP {
                 // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-
@@ -1290,6 +1247,7 @@ pub fn run() -> Result<()> {
         preferences_path,
         config: path,
         diagnostic: false,
+        diagnostics_ready: Rc::new(Cell::new(false)),
         minimap_status: Rc::new(RefCell::new(String::new())),
         recipe_status: Rc::new(RefCell::new(String::new())),
     };
@@ -1298,6 +1256,8 @@ pub fn run() -> Result<()> {
     let shared = Arc::new(Mutex::new(Reading {
         compass: None,
         minimap_sample: None,
+        minimap_session: 0,
+        raid_reading: None,
         raid: None,
         navigation: Arc::new(Default::default()),
         no_world: false,
@@ -1333,6 +1293,7 @@ pub fn run() -> Result<()> {
     }
     let mut app = Box::new(App {
         runtime: None,
+        panel_status: None,
         compass: crate::compass::Panel::default(),
         raid: None,
         wave_height: None,
@@ -1359,8 +1320,6 @@ pub fn run() -> Result<()> {
         preview: preview_phase,
         hidden: false,
         countdown_eligible: false,
-        unlocked: false,
-        user_moved: false,
         pause_position: false,
         game: std::ptr::null_mut(),
     });
@@ -1425,8 +1384,11 @@ pub fn run() -> Result<()> {
         if !minimap {
             crate::desktop::refresh_launch_targets();
         }
-        app.startup
-            .start(!windows_startup, app.dialog_context.preferences.get().check_updates_on_startup);
+        app.startup.start(
+            !windows_startup,
+            app.dialog_context.preferences.get().check_updates_on_startup,
+            app.dialog_context.preferences_path.with_file_name("last-automatic-update-check"),
+        );
         app.runtime = Some(runtime::Runtime::new(config));
     }
     // SAFETY: These UI-thread APIs use scalar IDs or documented Win32 pseudo-handles;
@@ -1517,7 +1479,16 @@ unsafe fn compass_tick(window: HWND) {
     let Ok(r) = a.shared.try_lock() else {
         return;
     };
-    let allowed = configured && r.gameplay_ready && !a.pause_position;
+    let ready = r.gameplay_ready && r.connection.connected && !r.no_world;
+    let paused = a.pause_position || r.menu.is_some_and(|(menu, _)| menu);
+    a.compass.minimap_menu(
+        a.game,
+        (configured && ready && settings.minimap.enabled).then_some(r.minimap_session),
+        paused,
+        settings.minimap,
+        settings.recipe_tracker,
+    );
+    let allowed = configured && r.gameplay_ready && !paused;
     let focused = crate::compass::focused(a.game);
     let enabled = allowed && focused && crate::compass::gameplay_cursor();
     r.navigation.configure(configured);
@@ -1565,7 +1536,7 @@ unsafe fn compass_tick(window: HWND) {
     let minimap_sample = if r.no_world {
         None
     } else {
-        r.minimap_sample.clone().or_else(|| sample.clone())
+        r.minimap_sample.clone().or_else(|| sample.clone().filter(|s| !s.menu_open))
     };
     let executable = (enabled && settings.minimap.enabled && r.connection.connected)
         .then(|| PathBuf::from(r.connection.location()));
@@ -1630,6 +1601,7 @@ fn reader(
                 }
                 Update::Status(status) => r.connection.update(status),
                 Update::Reset(pid) => {
+                    r.minimap_session = r.minimap_session.wrapping_add(1);
                     r.no_world = false;
                     r.connection.ready(pid);
                     r.process = pid;
@@ -1638,26 +1610,42 @@ fn reader(
                     r.compass = None;
                     r.minimap_sample = None;
                     r.raid = None;
+                    r.raid_reading = None;
                     r.gameplay_ready = false;
                 }
                 Update::Menu(menu, at, ready) => {
+                    if !ready && r.gameplay_ready {
+                        r.minimap_session = r.minimap_session.wrapping_add(1);
+                    }
                     r.gameplay_ready = ready;
                     if !ready {
                         r.compass = None;
                         r.raid = None;
+                        r.raid_reading = None;
                     }
                     if menu || !ready {
                         r.minimap_sample = None;
                     }
                     r.menu = Some((menu, at));
                 }
-                Update::Raid(value) => r.raid = value,
+                Update::Raid(reading) => {
+                    use starrupture_observation_model::overlay_stream::RaidReading;
+                    r.raid_reading = Some(reading);
+                    match reading {
+                        RaidReading::Sample(sample) => r.raid = Some(sample),
+                        RaidReading::FirstUpgradeRequired | RaidReading::NoEstimate => {
+                            r.raid = None
+                        }
+                        RaidReading::ReadFailed => {}
+                    }
+                }
                 Update::World(value) => {
                     r.no_world = false;
                     r.value = Some(value);
                 }
                 Update::WaveUnavailable => r.value = None,
                 Update::NoWorld => {
+                    r.minimap_session = r.minimap_session.wrapping_add(1);
                     r.no_world = true;
                     r.gameplay_ready = false;
                     r.connection.unavailable();
@@ -1666,9 +1654,11 @@ fn reader(
                     r.compass = None;
                     r.minimap_sample = None;
                     r.raid = None;
+                    r.raid_reading = None;
                     eprintln!("No local gameplay world loaded; overlay hidden.");
                 }
                 Update::Unavailable(reason) => {
+                    r.minimap_session = r.minimap_session.wrapping_add(1);
                     r.no_world = false;
                     r.gameplay_ready = false;
                     r.connection.unavailable();
@@ -1678,6 +1668,7 @@ fn reader(
                     r.compass = None;
                     r.minimap_sample = None;
                     r.raid = None;
+                    r.raid_reading = None;
                 }
             }
             drop(r);

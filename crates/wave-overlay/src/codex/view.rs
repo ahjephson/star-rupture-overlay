@@ -3,6 +3,12 @@ use starrupture_assets::codex::{Amount, BuildingUnlock, Catalogue, Unlock};
 use starrupture_overlay_reader::codex::Progress;
 use std::collections::BTreeSet;
 
+const DEVELOPMENT_STATION: &str =
+    "/Game/Chimera/Buildings/Interiors/UpgradeStation/BD_UpgradeStation";
+const RECYCLER: &str = "/Game/Chimera/Buildings/Interiors/Recycler/BD_Recycler";
+const ELEMENTARY_MATERIAL: &str = "/Game/Chimera/Items/I_ElementaryBuildingMaterial";
+const IGNITIUM: &str = "/Game/Chimera/Items/I_FireWaveOre";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
     Production,
@@ -95,17 +101,39 @@ fn owned(progress: &Progress, package: &str) -> bool {
         .any(|class| class == package || class.split_once('.').is_some_and(|(id, _)| id == package))
 }
 
-fn material_name<'a>(c: &'a Catalogue, id: &str) -> &'a str {
+pub(super) fn upgrades_visible(p: &Progress) -> bool {
+    p.buildings.contains(DEVELOPMENT_STATION)
+}
+
+fn upgrade_rule_visible(p: &Progress, unlock: &BuildingUnlock) -> bool {
+    upgrades_visible(p) || !matches!(unlock, BuildingUnlock::Upgrade { .. })
+}
+
+pub(super) fn item_visible(c: &Catalogue, p: &Progress, id: &str) -> bool {
+    if id == IGNITIUM {
+        return p.mined_ignitium;
+    }
+    c.items.get(id).is_none_or(|item| !item.raw_food || p.picked_up_items.contains(id))
+}
+
+fn recycler_locked(p: &Progress, id: &str) -> bool {
+    id == ELEMENTARY_MATERIAL && !p.buildings.contains(RECYCLER)
+}
+
+fn material_name<'a>(c: &'a Catalogue, p: &Progress, id: &str) -> &'a str {
+    if !item_visible(c, p, id) {
+        return "Undiscovered material";
+    }
     c.items
         .get(id)
         .map(|item| item.name.as_str())
         .or_else(|| c.equipment_material_names.get(id).and_then(|name| name.as_deref()))
         .unwrap_or("Unknown item")
 }
-fn amounts(c: &Catalogue, values: &[Amount]) -> String {
+fn amounts(c: &Catalogue, p: &Progress, values: &[Amount]) -> String {
     values
         .iter()
-        .map(|amount| format!("{} × {}", amount.quantity, material_name(c, &amount.item)))
+        .map(|amount| format!("{} × {}", amount.quantity, material_name(c, p, &amount.item)))
         .collect::<Vec<_>>()
         .join("  ·  ")
 }
@@ -146,14 +174,19 @@ pub(super) fn corporation_maxed(c: &Catalogue, p: &Progress, id: &str) -> bool {
     })
 }
 
-fn item_row(c: &Catalogue, id: &str) -> Option<Row> {
-    let item = c.items.get(id)?;
+fn item_row(c: &Catalogue, p: &Progress, id: &str) -> Option<Row> {
+    let item = c.items.get(id).filter(|_| item_visible(c, p, id))?;
+    let locked = recycler_locked(p, id);
     Some(Row::new(
         Entry::Item(id.into()),
         &item.name,
-        item.description.clone().unwrap_or_else(|| "Material".into()),
+        if locked {
+            "Unlock the Recycler".into()
+        } else {
+            item.description.clone().unwrap_or_else(|| "Material".into())
+        },
         Some(&item.icon),
-        false,
+        locked,
     ))
 }
 
@@ -200,7 +233,7 @@ pub(super) fn selection(
             return (listed, index);
         }
         // A linked material can be known before its production recipe becomes visible.
-        if let Some(item) = item_row(c, item_id) {
+        if let Some(item) = item_row(c, p, item_id) {
             let index = listed.partition_point(|row| compare_rows(row, &item).is_lt());
             listed.insert(index, item);
             return (listed, index);
@@ -225,11 +258,12 @@ fn recipe_lock(p: &Progress, id: &str, unlock: &Unlock) -> Option<bool> {
 pub(super) fn delivery_locked(c: &Catalogue, p: &Progress, item: &str) -> bool {
     let mut recipes = c.recipes.iter().filter(|(_, recipe)| recipe.output.item == item).peekable();
     // A gathered item can have no recipe. Any available production route unlocks an item.
-    recipes.peek().is_some()
-        && !recipes.any(|(id, recipe)| {
-            recipe_lock(p, id, &recipe.unlock) == Some(false)
-                && recipe.producers.iter().any(|machine| p.buildings.contains(machine))
-        })
+    recycler_locked(p, item)
+        || (recipes.peek().is_some()
+            && !recipes.any(|(id, recipe)| {
+                recipe_lock(p, id, &recipe.unlock) == Some(false)
+                    && recipe.producers.iter().any(|machine| p.buildings.contains(machine))
+            }))
 }
 
 pub(super) fn delivery_options<'a>(
@@ -248,9 +282,13 @@ pub(super) fn rows(c: &Catalogue, p: &Progress, tab: Tab, query: &str) -> Vec<Ro
     match tab {
         Tab::Production => {
             for (id, recipe) in &c.recipes {
+                if !item_visible(c, p, &recipe.output.item) {
+                    continue;
+                }
                 let Some(locked) = recipe_lock(p, id, &recipe.unlock) else {
                     continue;
                 };
+                let locked = locked || recycler_locked(p, &recipe.output.item);
                 // Extraction recipe art depicts the deposit. Show the item you collect.
                 let icon = if recipe.inputs.is_empty() {
                     c.items.get(&recipe.output.item).map_or(recipe.icon.as_str(), |item| &item.icon)
@@ -264,7 +302,7 @@ pub(super) fn rows(c: &Catalogue, p: &Progress, tab: Tab, query: &str) -> Vec<Ro
                     let Some(building) = c.buildings.get(machine) else {
                         continue;
                     };
-                    let inputs = amounts(c, &recipe.inputs);
+                    let inputs = amounts(c, p, &recipe.inputs);
                     result.push(Row::new(
                         Entry::Recipe {
                             id: id.clone(),
@@ -279,8 +317,8 @@ pub(super) fn rows(c: &Catalogue, p: &Progress, tab: Tab, query: &str) -> Vec<Ro
                 }
             }
             let recipe_outputs: BTreeSet<_> =
-                c.recipes.values().map(|recipe| &recipe.output.item).collect();
-            let materials: BTreeSet<_> = c
+                c.recipes.values().map(|recipe| recipe.output.item.as_str()).collect();
+            let mut materials: BTreeSet<&str> = c
                 .recipes
                 .values()
                 .flat_map(|recipe| &recipe.inputs)
@@ -291,13 +329,25 @@ pub(super) fn rows(c: &Catalogue, p: &Progress, tab: Tab, query: &str) -> Vec<Ro
                         .flat_map(|building| &building.materials),
                 )
                 .chain(c.core_tiers.iter().flat_map(|tier| &tier.materials))
-                .map(|amount| &amount.item)
+                .map(|amount| amount.item.as_str())
                 .collect();
-            result.extend(materials.difference(&recipe_outputs).filter_map(|id| item_row(c, id)));
+            materials.extend(
+                c.items.iter().filter_map(|(id, item)| item.raw_food.then_some(id.as_str())),
+            );
+            materials.extend([IGNITIUM, ELEMENTARY_MATERIAL]);
+            result.extend(
+                materials
+                    .into_iter()
+                    .filter(|id| !recipe_outputs.contains(id))
+                    .filter_map(|id| item_row(c, p, id)),
+            );
         }
         Tab::Buildings | Tab::Interiors => {
             for (id, building) in &c.buildings {
-                if building_tab(id) != tab {
+                if building_tab(id) != tab
+                    || (!building.unlocks.is_empty()
+                        && !building.unlocks.iter().any(|rule| upgrade_rule_visible(p, rule)))
+                {
                     continue;
                 }
                 let locked = !p.buildings.contains(id);
@@ -367,8 +417,8 @@ pub(super) fn rows(c: &Catalogue, p: &Progress, tab: Tab, query: &str) -> Vec<Ro
     if tab.search_enabled() && !query.is_empty() {
         let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
         result.retain(|row| {
-            let searchable = format!("{} {}", row.title, row.summary).to_lowercase();
-            terms.iter().all(|term| searchable.contains(term))
+            let title = row.title.to_lowercase();
+            terms.iter().all(|term| title.contains(term))
         });
     }
     if tab == Tab::Corporations {
@@ -397,8 +447,15 @@ pub(super) struct Tile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LevelStatus {
     Unlocked,
+    Max,
     Next,
     Locked,
+}
+
+impl LevelStatus {
+    fn opens_by_default(self) -> bool {
+        matches!(self, Self::Next | Self::Max)
+    }
 }
 
 pub(super) struct Detail {
@@ -422,20 +479,27 @@ pub(super) fn corporation_level_index(
     target_level: Option<u32>,
 ) -> Option<usize> {
     match target_level {
-        Some(level) => {
-            let heading = format!("Level {level}");
-            details.iter().position(|row| row.level_status.is_some() && row.heading == heading)
-        }
-        None => details.iter().position(|row| row.level_status == Some(LevelStatus::Next)),
+        Some(level) => details
+            .iter()
+            .position(|row| row.level_status.is_some() && row.corporation_level == Some(level)),
+        None => details
+            .iter()
+            .position(|row| row.level_status.is_some_and(LevelStatus::opens_by_default)),
     }
 }
 
-pub(super) fn details(
-    c: &Catalogue,
-    p: &Progress,
-    row: &Row,
-    target_level: Option<u32>,
-) -> Vec<Detail> {
+pub(super) fn corporation_level_expanded(
+    detail: &Detail,
+    target: Option<u32>,
+    toggles: &BTreeSet<u32>,
+) -> Option<bool> {
+    let status = detail.level_status?;
+    let level = detail.corporation_level?;
+    let expanded_by_default = status.opens_by_default() || target == Some(level);
+    Some(expanded_by_default ^ toggles.contains(&level))
+}
+
+pub(super) fn details(c: &Catalogue, p: &Progress, row: &Row) -> Vec<Detail> {
     let mut details = Vec::new();
     fn add(details: &mut Vec<Detail>, heading: &str, body: String, icon: Option<&str>) {
         if !body.is_empty() {
@@ -498,15 +562,17 @@ pub(super) fn details(
     let add_materials =
         |details: &mut Vec<Detail>, heading: &str, materials: &[Amount], link_items: bool| {
             for amount in materials {
+                let visible = item_visible(c, p, &amount.item);
                 add(
                     details,
                     heading,
-                    format!("{} × {}", amount.quantity, material_name(c, &amount.item)),
-                    c.items.get(&amount.item).map(|item| item.icon.as_str()),
+                    format!("{} × {}", amount.quantity, material_name(c, p, &amount.item)),
+                    c.items.get(&amount.item).filter(|_| visible).map(|item| item.icon.as_str()),
                 );
                 let detail = details.last_mut().unwrap();
-                detail.warm_icon = true;
-                if link_items {
+                detail.warm_icon = visible;
+                detail.locked = !visible || recycler_locked(p, &amount.item);
+                if link_items && visible {
                     detail.link = Some((Tab::Production, Entry::Item(amount.item.clone())));
                 }
             }
@@ -519,11 +585,22 @@ pub(super) fn details(
         } => {
             let recipe = &c.recipes[id];
             let building = &c.buildings[machine];
-            let cycle = if recipe.base_seconds > 0.0 {
-                format!("{} s base cycle", recipe.base_seconds)
-            } else {
-                "Base cycle unavailable".into()
-            };
+            let mut production = format!("{}  ·  ×{}", building.name, recipe.output.quantity);
+            let instant = recipe.base_seconds == 0.0
+                && building.crafting.as_ref().is_some_and(|crafting| {
+                    !crafting.processor
+                        && crafting.loop_seconds == 0.0
+                        && crafting.overwrite_seconds <= 0.0
+                });
+            if !instant {
+                let cycle = if recipe.base_seconds > 0.0 {
+                    format!("{} s base cycle", recipe.base_seconds)
+                } else {
+                    "Base cycle unavailable".into()
+                };
+                production.push_str("  ·  ");
+                production.push_str(&cycle);
+            }
             if let Some(description) = &c.items[&recipe.output.item].description {
                 add(&mut details, "Description", description.clone(), None);
             }
@@ -537,27 +614,18 @@ pub(super) fn details(
                 } = &recipe.unlock
             {
                 section(&mut details, "Unlock at Recipe Station");
-                for amount in materials {
-                    let item = &c.items[&amount.item];
-                    add(
-                        &mut details,
-                        "",
-                        format!("{} × {}", amount.quantity, item.name),
-                        Some(&item.icon),
-                    );
-                }
+                add_materials(&mut details, "", materials, false);
             }
-            add(
-                &mut details,
-                "Produced in",
-                format!("{}  ·  ×{}  ·  {cycle}", building.name, recipe.output.quantity),
-                Some(&building.icon),
-            );
+            add(&mut details, "Produced in", production, Some(&building.icon));
             let machine_row = details.last_mut().unwrap();
             machine_row.docked = true;
             machine_row.link = Some((building_tab(machine), Entry::Building(machine.clone())));
         }
         Entry::Item(id) => {
+            if recycler_locked(p, id) {
+                add(&mut details, "Unlock requirement", "Unlock the Recycler.".into(), None);
+                return details;
+            }
             let item = &c.items[id];
             if let Some(description) = &item.description {
                 add(&mut details, "Description", description.clone(), None);
@@ -596,10 +664,12 @@ pub(super) fn details(
                     None,
                 );
             }
-            if !building.unlocks.is_empty() {
+            let mut unlocks =
+                building.unlocks.iter().filter(|rule| upgrade_rule_visible(p, rule)).peekable();
+            if unlocks.peek().is_some() {
                 section(&mut details, "Unlock requirements");
             }
-            for unlock in &building.unlocks {
+            for unlock in unlocks {
                 match unlock {
                     BuildingUnlock::Corporation {
                         id,
@@ -757,7 +827,7 @@ pub(super) fn details(
                         status,
                         locked: !purchased,
                         icon: upgrade.icon.clone(),
-                        materials: amounts(c, &upgrade.equip_materials),
+                        materials: amounts(c, p, &upgrade.equip_materials),
                     });
                 }
                 let mut slots: Vec<_> = slots.into_iter().collect();
@@ -804,19 +874,20 @@ pub(super) fn details(
             if let Some(description) = &corporation.description {
                 add(&mut details, "Description", description.clone(), None);
             }
-            for level in corporation.levels.iter().filter(|r| {
-                r.level > 1
-                    && (r.level <= current.saturating_add(2) || Some(r.level) == target_level)
-            }) {
-                let status = if level.level <= current {
+            let maxed = corporation_maxed(c, p, id);
+            for level in &corporation.levels {
+                let status = if maxed && level.level == current {
+                    LevelStatus::Max
+                } else if level.level <= current {
                     LevelStatus::Unlocked
                 } else if level.level == current.saturating_add(1) {
                     LevelStatus::Next
                 } else {
                     LevelStatus::Locked
                 };
-                section(&mut details, &format!("Level {}", level.level)).level_status =
-                    Some(status);
+                let heading = section(&mut details, &format!("Level {}", level.level));
+                heading.level_status = Some(status);
+                heading.corporation_level = Some(level.level);
                 add(
                     &mut details,
                     "",
@@ -835,17 +906,24 @@ pub(super) fn details(
                     }
                     section(&mut details, "Delivery options");
                     for (item_id, reputation) in delivery_options(c, exports) {
+                        let visible = item_visible(c, p, item_id);
                         let item = &c.items[item_id];
                         let mut gain = format!("{} reputation each", reputation_text(*reputation));
                         if let Some(remaining) = remaining.filter(|value| *value > 0) {
                             let count = remaining.div_ceil(*reputation);
                             gain.push_str(&format!(" · {count} to reach Level {}", level.level));
                         }
-                        add(&mut details, &gain, item.name.clone(), Some(&item.icon));
+                        add(
+                            &mut details,
+                            &gain,
+                            material_name(c, p, item_id).into(),
+                            visible.then_some(item.icon.as_str()),
+                        );
                         let detail = details.last_mut().unwrap();
-                        detail.warm_icon = true;
-                        detail.locked = delivery_locked(c, p, item_id);
-                        detail.link = Some((Tab::Production, Entry::Item(item_id.clone())));
+                        detail.warm_icon = visible;
+                        detail.locked = !visible || delivery_locked(c, p, item_id);
+                        detail.link =
+                            visible.then(|| (Tab::Production, Entry::Item(item_id.clone())));
                     }
                     section(&mut details, "Rewards");
                 }
@@ -859,7 +937,10 @@ pub(super) fn details(
                         BuildingUnlock::Upgrade {
                             offers,
                             ..
-                        } => offers.iter().any(|o| o.id == *id && o.level == level.level),
+                        } => {
+                            upgrades_visible(p)
+                                && offers.iter().any(|o| o.id == *id && o.level == level.level)
+                        }
                         BuildingUnlock::Tutorial {
                             ..
                         } => false,
@@ -875,15 +956,7 @@ pub(super) fn details(
                         detail.link = Some((building_tab(key), Entry::Building(key.clone())));
                     }
                 }
-                for amount in &level.items {
-                    let item = &c.items[&amount.item];
-                    add(
-                        &mut details,
-                        "Item reward",
-                        format!("{} × {}", amount.quantity, item.name),
-                        Some(&item.icon),
-                    );
-                }
+                add_materials(&mut details, "Item reward", &level.items, false);
                 for feature in &level.features {
                     add(&mut details, "Feature reward", feature.clone(), None);
                 }
@@ -938,7 +1011,7 @@ mod tests {
             crafting: None,
         };
         let c = Catalogue {
-            version: 11,
+            version: starrupture_assets::codex::CATALOGUE_VERSION,
             drill_recipe_outputs: Default::default(),
             lock_icon: None,
             context: NativeContext {
@@ -962,6 +1035,7 @@ mod tests {
             items: BTreeMap::from([(
                 "sheet".into(),
                 Item {
+                    raw_food: false,
                     name: "Sheet".into(),
                     description: Some("A sample item".into()),
                     icon: String::new(),
@@ -993,7 +1067,9 @@ mod tests {
             excluded: BTreeMap::new(),
         };
         let progress = Progress {
-            buildings: BTreeSet::from(["v1".into()]),
+            buildings: BTreeSet::from(["v1".into(), DEVELOPMENT_STATION.into()]),
+            picked_up_items: BTreeSet::new(),
+            mined_ignitium: false,
             recipes: BTreeSet::from(["faster".into(), "alternative".into()]),
             research: BTreeSet::from(["base".into()]),
             upgrade_submissions: BTreeMap::new(),
@@ -1004,6 +1080,74 @@ mod tests {
             highest_unlocked_core_tier: None,
         };
         (c, progress)
+    }
+
+    #[test]
+    fn discovery_rules_gate_search_and_direct_item_links() {
+        let (mut catalogue, mut progress) = fixture();
+        let food = "/Game/Chimera/Items/I_TestFood";
+        for (id, name, raw_food) in [
+            (food, "Example food", true),
+            (IGNITIUM, "Ignitium", false),
+            (ELEMENTARY_MATERIAL, "Elementary Building Material", false),
+        ] {
+            catalogue.items.insert(
+                id.into(),
+                Item {
+                    name: name.into(),
+                    description: None,
+                    icon: "example".into(),
+                    raw_food,
+                },
+            );
+        }
+        for (query, id) in [("Example food", food), ("Ignitium", IGNITIUM)] {
+            assert!(rows(&catalogue, &progress, Tab::Production, query).is_empty());
+            let (listed, _) = selection(
+                &catalogue,
+                &progress,
+                Tab::Production,
+                query,
+                Some(&Entry::Item(id.into())),
+            );
+            assert!(listed.is_empty());
+        }
+        assert!(
+            rows(&catalogue, &progress, Tab::Production, "Elementary Building Material")[0].locked
+        );
+        progress.picked_up_items.insert(food.into());
+        progress.mined_ignitium = true;
+        progress.buildings.insert(RECYCLER.into());
+        for query in ["Example food", "Ignitium", "Elementary Building Material"] {
+            let rows = rows(&catalogue, &progress, Tab::Production, query);
+            assert_eq!(rows.len(), 1);
+            assert!(!rows[0].locked);
+        }
+    }
+
+    #[test]
+    fn building_upgrade_requires_development_station() {
+        let (mut catalogue, mut progress) = fixture();
+        catalogue.buildings.get_mut("v2").unwrap().unlocks.push(BuildingUnlock::Upgrade {
+            id: "upgrade".into(),
+            recipe: "recipe".into(),
+            offers: Vec::new(),
+            tasks: Vec::new(),
+            materials: Vec::new(),
+        });
+        progress.buildings.remove(DEVELOPMENT_STATION);
+        assert!(
+            !rows(&catalogue, &progress, Tab::Buildings, "")
+                .iter()
+                .any(|row| row.key == Entry::Building("v2".into()))
+        );
+        assert!(super::super::pins::card(&catalogue, &progress, "upgrade:v2".into()).is_none());
+        progress.buildings.insert(DEVELOPMENT_STATION.into());
+        assert!(
+            rows(&catalogue, &progress, Tab::Buildings, "")
+                .iter()
+                .any(|row| row.key == Entry::Building("v2".into()))
+        );
     }
 
     #[test]
@@ -1035,7 +1179,7 @@ mod tests {
         progress.corporations.insert(native_name.into(), 2);
         let row = rows(&catalogue, &progress, Tab::Corporations, "nonmatching search").remove(0);
         let headings = |progress: &Progress| {
-            details(&catalogue, progress, &row, Some(6))
+            details(&catalogue, progress, &row)
                 .into_iter()
                 .filter(|detail| detail.section)
                 .map(|detail| (detail.heading, detail.level_status))
@@ -1044,23 +1188,37 @@ mod tests {
         assert_eq!(
             headings(&progress),
             [
+                ("Level 1".into(), Some(LevelStatus::Unlocked)),
                 ("Level 2".into(), Some(LevelStatus::Unlocked)),
                 ("Level 3".into(), Some(LevelStatus::Next)),
                 ("Level 4".into(), Some(LevelStatus::Locked)),
+                ("Level 5".into(), Some(LevelStatus::Locked)),
                 ("Level 6".into(), Some(LevelStatus::Locked)),
             ]
         );
 
         progress.corporations.insert(native_name.into(), 3);
         assert_eq!(
-            headings(&progress)[1..3],
+            headings(&progress)[2..4],
             [
                 ("Level 3".into(), Some(LevelStatus::Unlocked)),
                 ("Level 4".into(), Some(LevelStatus::Next)),
             ]
         );
 
-        let levels = details(&catalogue, &progress, &row, Some(6));
+        let levels = details(&catalogue, &progress, &row);
+        let toggles = BTreeSet::from([4, 5]);
+        for heading in levels.iter().filter(|row| row.level_status.is_some()) {
+            let level = heading.corporation_level.unwrap();
+            assert_eq!(
+                corporation_level_expanded(heading, None, &BTreeSet::new()),
+                Some(level == 4)
+            );
+            assert_eq!(
+                corporation_level_expanded(heading, Some(6), &toggles),
+                Some(matches!(level, 5 | 6))
+            );
+        }
         for (target, expected) in [(None, "Level 4"), (Some(6), "Level 6")] {
             let index = corporation_level_index(&levels, target).unwrap();
             assert_eq!(levels[index].heading, expected);
@@ -1070,13 +1228,18 @@ mod tests {
         progress.corporations.insert(native_name.into(), 6);
         assert!(corporation_maxed(&catalogue, &progress, id));
         assert_eq!(rows(&catalogue, &progress, Tab::Corporations, "")[0].summary, "Level max");
-        assert!(
-            corporation_level_index(&details(&catalogue, &progress, &row, None), None).is_none()
-        );
-        assert_eq!(headings(&progress).len(), 5);
-        assert!(
-            headings(&progress).iter().all(|(_, status)| *status == Some(LevelStatus::Unlocked))
-        );
+        let levels = details(&catalogue, &progress, &row);
+        let index = corporation_level_index(&levels, None).unwrap();
+        assert_eq!(levels[index].corporation_level, Some(6));
+        assert_eq!(levels[index].level_status, Some(LevelStatus::Max));
+        for heading in levels.iter().filter(|row| row.level_status.is_some()) {
+            let max = heading.corporation_level == Some(6);
+            assert_eq!(corporation_level_expanded(heading, None, &BTreeSet::new()), Some(max));
+            assert_eq!(
+                corporation_level_expanded(heading, None, &BTreeSet::from([6])),
+                Some(false)
+            );
+        }
 
         progress.corporations.insert(native_name.into(), 2);
         progress.corporation_reputation.insert(native_name.into(), 2476);
@@ -1085,7 +1248,7 @@ mod tests {
             (3, BTreeMap::from([("sheet".into(), 200)])),
         ]);
         assert_eq!(corporation_progress(&catalogue, &progress, id), Some((2476, 3000)));
-        let next = details(&catalogue, &progress, &row, None);
+        let next = details(&catalogue, &progress, &row);
         let deliveries: Vec<_> =
             next.iter().filter(|detail| detail.heading.contains("reputation each")).collect();
         assert_eq!(deliveries.len(), 1);
@@ -1104,7 +1267,7 @@ mod tests {
         );
 
         progress.buildings.insert("v2".into());
-        let delivery = details(&catalogue, &progress, &row, None);
+        let delivery = details(&catalogue, &progress, &row);
         assert!(
             !delivery.iter().find(|row| row.heading.contains("reputation each")).unwrap().locked
         );
@@ -1125,7 +1288,7 @@ mod tests {
 
         progress.corporations.clear();
         assert!(!corporation_maxed(&catalogue, &progress, id));
-        assert!(details(&catalogue, &progress, &row, None).is_empty());
+        assert!(details(&catalogue, &progress, &row).is_empty());
     }
 
     #[test]
@@ -1165,7 +1328,7 @@ mod tests {
 
         let rows = rows(&catalogue, &progress, Tab::Buildings, "base core");
         assert_eq!(rows.len(), 1);
-        let details = details(&catalogue, &progress, &rows[0], None);
+        let details = details(&catalogue, &progress, &rows[0]);
         assert_eq!(
             details
                 .iter()
@@ -1197,9 +1360,46 @@ mod tests {
     }
 
     #[test]
+    fn production_search_matches_names_without_matching_inputs_or_producers() {
+        let (mut catalogue, progress) = fixture();
+        catalogue.buildings.get_mut("v1").unwrap().name = "Compounder".into();
+        catalogue.items.insert(
+            "calcium".into(),
+            Item {
+                raw_food: false,
+                name: "Calcium Powder".into(),
+                description: None,
+                icon: String::new(),
+            },
+        );
+
+        let recipe = catalogue.recipes.get_mut("base").unwrap();
+        recipe.name = "Aerogel".into();
+        recipe.inputs.push(Amount {
+            item: "calcium".into(),
+            quantity: 4,
+        });
+
+        let results = rows(&catalogue, &progress, Tab::Production, "  cAlC powder  ");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "Calcium Powder");
+        assert!(rows(&catalogue, &progress, Tab::Production, "Compounder").is_empty());
+        assert!(rows(&catalogue, &progress, Tab::Production, "aerogel calc").is_empty());
+
+        let results = rows(&catalogue, &progress, Tab::Production, "aero");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "Aerogel");
+        assert!(results[0].summary.contains("Compounder"));
+        assert!(results[0].summary.contains("Calcium Powder"));
+        let buildings = rows(&catalogue, &progress, Tab::Buildings, "Compounder");
+        assert_eq!(buildings.len(), 1);
+        assert_eq!(buildings[0].title, "Compounder");
+    }
+
+    #[test]
     fn exact_recipe_variants_respect_building_version_and_research() {
         let (c, mut progress) = fixture();
-        let search = |p: &Progress| rows(&c, p, Tab::Production, "sheet furnace");
+        let search = |p: &Progress| rows(&c, p, Tab::Production, "heat sheet");
         let initial = search(&progress);
         assert_eq!(initial.len(), 1);
         assert!(initial[0].locked);
@@ -1220,10 +1420,47 @@ mod tests {
     }
 
     #[test]
+    fn base_cycle_label_uses_the_producers_crafting_configuration() {
+        use starrupture_assets::codex::Crafting;
+
+        let (mut catalogue, mut progress) = fixture();
+        let id = "/Game/Chimera/Buildings/Interiors/Example/BD_Example";
+        let mut station = catalogue.buildings.remove("v1").unwrap();
+        station.name = "Example Station".into();
+        catalogue.buildings.insert(id.into(), station);
+        catalogue.recipes.get_mut("base").unwrap().producers = vec![id.into()];
+        progress.buildings = BTreeSet::from([id.into()]);
+
+        for (processor, base, overwrite, expected) in [
+            (false, 0.0, -1.0, "Example Station  ·  ×4"),
+            (true, 0.0, -1.0, "Example Station  ·  ×4  ·  Base cycle unavailable"),
+            (false, 0.0, 5.0, "Example Station  ·  ×4  ·  Base cycle unavailable"),
+            (false, 4.0, -1.0, "Example Station  ·  ×4  ·  4 s base cycle"),
+        ] {
+            catalogue.buildings.get_mut(id).unwrap().crafting = Some(Crafting {
+                collection: None,
+                recipe_order: Vec::new(),
+                loop_seconds: 0.0,
+                overwrite_seconds: overwrite,
+                processor,
+            });
+            catalogue.recipes.get_mut("base").unwrap().base_seconds = base;
+            let recipe = rows(&catalogue, &progress, Tab::Production, "").remove(0);
+            let detail = details(&catalogue, &progress, &recipe);
+            let producer = detail.last().unwrap();
+            assert_eq!(producer.body, expected);
+            assert!(producer.docked);
+            assert!(
+                matches!(&producer.link, Some((Tab::Interiors, Entry::Building(link))) if link == id)
+            );
+        }
+    }
+
+    #[test]
     fn production_scrolls_description_and_inputs_above_the_linked_machine() {
         let (catalogue, progress) = fixture();
         let row = rows(&catalogue, &progress, Tab::Production, "").remove(0);
-        let view = details(&catalogue, &progress, &row, None);
+        let view = details(&catalogue, &progress, &row);
         assert_eq!(view.first().unwrap().heading, "Description");
         assert_eq!(view[1].heading, "Production inputs");
         assert!(matches!(&view[2].link, Some((Tab::Production, Entry::Item(id))) if id == "sheet"));
@@ -1268,6 +1505,7 @@ mod tests {
         catalogue.items.insert(
             meteor.into(),
             Item {
+                raw_food: false,
                 name: "Meteor Heart".into(),
                 description: Some("Molten Core of a Meteor.".into()),
                 icon: "meteor-icon".into(),
@@ -1280,7 +1518,7 @@ mod tests {
             quantity: 1,
         });
         let building = rows(&catalogue, &progress, Tab::Buildings, "Furnace").remove(0);
-        let source = details(&catalogue, &progress, &building, None);
+        let source = details(&catalogue, &progress, &building);
         let (_, target) = source.iter().find_map(|detail| detail.link.as_ref()).unwrap();
         let (listed, selected) =
             selection(&catalogue, &progress, Tab::Production, "meteor heart", Some(target));
@@ -1289,20 +1527,20 @@ mod tests {
         assert!(matches!(&row.key, Entry::Item(id) if id == meteor));
         assert_eq!(row.summary, "Molten Core of a Meteor.");
         assert_eq!(row.icon.as_deref(), Some("meteor-icon"));
-        assert!(super::super::pins::key(&catalogue, &row.key).is_none());
+        assert!(super::super::pins::key(&catalogue, &progress, &row.key).is_none());
     }
 
     #[test]
     fn linked_item_shows_each_visible_recipe_and_works_without_any() {
         let (catalogue, mut progress) = fixture();
-        let item = item_row(&catalogue, "sheet").unwrap();
+        let item = item_row(&catalogue, &progress, "sheet").unwrap();
         progress.buildings.insert("v2".into());
-        let links = details(&catalogue, &progress, &item, None);
+        let links = details(&catalogue, &progress, &item);
         assert_eq!(links.iter().filter(|detail| detail.link.is_some()).count(), 3);
         assert_eq!(links.iter().filter(|detail| detail.locked).count(), 1);
         progress.recipes.clear();
         progress.research.clear();
-        let no_recipes = details(&catalogue, &progress, &item, None);
+        let no_recipes = details(&catalogue, &progress, &item);
         assert_eq!(no_recipes[0].body, "A sample item");
         assert_eq!(no_recipes[2].body, "No production recipes are visible.");
     }
@@ -1323,7 +1561,7 @@ mod tests {
             });
         let building = rows(&catalogue, &progress, Tab::Buildings, "Furnace").remove(0);
         let entries = |progress: &Progress| {
-            details(&catalogue, progress, &building, None)
+            details(&catalogue, progress, &building)
                 .into_iter()
                 .filter(|row| row.produced && !row.section)
                 .map(|row| {
@@ -1387,7 +1625,7 @@ mod tests {
             })
             .collect();
         let building = rows(&catalogue, &progress, Tab::Buildings, "Furnace").remove(0);
-        let view = details(&catalogue, &progress, &building, None);
+        let view = details(&catalogue, &progress, &building);
         let training = view.iter().find(|row| row.heading == "Training").unwrap();
         assert_eq!(training.body, "Complete training milestone 2");
         assert!(training.link.is_none());
@@ -1407,9 +1645,9 @@ mod tests {
             machine: "v1".into(),
             locked: false,
         };
-        assert!(super::super::pins::key(&catalogue, &entry("base")).is_none());
+        assert!(super::super::pins::key(&catalogue, &progress, &entry("base")).is_none());
         assert!(super::super::pins::card(&catalogue, &progress, "base".into()).is_none());
-        assert!(super::super::pins::key(&catalogue, &entry("faster")).is_some());
+        assert!(super::super::pins::key(&catalogue, &progress, &entry("faster")).is_some());
     }
 
     #[test]
@@ -1505,7 +1743,7 @@ mod tests {
         c.context.weapon_classes.push("weapon.Weapon_C".into());
         p.owned_equipment.insert("weapon".into());
         let row = rows(&c, &p, Tab::Equipment, "nonmatching search").remove(0);
-        let view = details(&c, &p, &row, None);
+        let view = details(&c, &p, &row);
         assert!(view.iter().any(|row| row.body == "2 × Gear"));
         assert!(view.iter().any(|row| row.section && row.heading == "Magazine"));
         let tile = view.iter().flat_map(|row| &row.tiles).next().unwrap();

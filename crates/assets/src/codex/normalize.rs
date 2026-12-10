@@ -79,6 +79,20 @@ impl Text {
         }
     }
 }
+fn raw_food(item: &Value) -> bool {
+    let source = &item["GatheredFrom"];
+    matches!(
+        (source["TableId"].as_str(), source["Key"].as_str()),
+        (
+            Some("/Game/Chimera/Localization/StringTables/Consumables.Consumables"),
+            Some("Glowcap_gather")
+        ) | (
+            Some("/Game/Chimera/Localization/StringTables/Items.Items"),
+            Some("NeutralLoot_Gather")
+        )
+    )
+}
+
 fn selected(
     archive: &mut Archive<'_>,
     package: &str,
@@ -476,6 +490,7 @@ pub(super) fn build(archive: &mut Archive<'_>, context: NativeContext) -> Result
             i,
             Item {
                 name: text.get(&p["ItemName"])?,
+                raw_food: raw_food(&p),
                 description: text.optional(&p["ItemDescription"])?,
                 icon: id(&p["ItemIcon"]["ResourceObject"])?,
             },
@@ -506,6 +521,7 @@ pub(super) fn build(archive: &mut Archive<'_>, context: NativeContext) -> Result
                         package.clone(),
                         Item {
                             name,
+                            raw_food: raw_food(&asset),
                             icon,
                             description: text.optional(&asset["ItemDescription"]).ok().flatten(),
                         },
@@ -590,7 +606,7 @@ pub(super) fn build(archive: &mut Archive<'_>, context: NativeContext) -> Result
     }
     let corporations = corporation_records;
     let catalogue = Catalogue {
-        version: 11,
+        version: CATALOGUE_VERSION,
         lock_icon: [
             "/Game/Chimera/UI/CommonAssets/Textures/SR_Locked_icon",
             "/Game/Chimera/UI/Buildings/Crafting/Textures/SR_lockedIcon2",

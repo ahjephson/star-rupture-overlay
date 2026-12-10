@@ -1,4 +1,6 @@
-//! Group geometry in game-client pixels. Pause-menu layout reserves the right gutter.
+//! Group geometry in game-client pixels.
+use starrupture_observation_model::recipe::MAX_PINS;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Layout {
     pub width: i32,
@@ -45,6 +47,9 @@ pub(super) fn tile(width: i32, height: i32, count: usize, index: usize) -> [i32;
     [(width - size) / 2, (controls(width) + HEADER * scale + index as f64 * row) as i32, size]
 }
 const PAUSE_GUTTER: f64 = 0.096;
+// Leave room for the full map's left legend and right zoom controls.
+const MAP_LEFT_GUTTER: f64 = 0.078;
+const MAP_RIGHT_GUTTER: f64 = 0.095;
 const SLOT_GAP: f64 = 6.0;
 const COLUMN_SPAN: f64 = WIDTH * 3.0 + SLOT_GAP * 2.0;
 
@@ -95,26 +100,40 @@ fn requested_pin_scale(height: i32, preference: u16) -> f64 {
 
 pub(super) fn left_slots(
     [width, height]: [i32; 2],
+    pins: usize,
     preference: u16,
     pause: bool,
+    map_open: bool,
 ) -> Option<LeftSlots> {
     if width <= 40 || height <= 40 {
         return None;
     }
     let left = crate::window::hud_edge_inset(width);
-    let available = if pause {
+    let fit_pause_gutter = pause && pins == MAX_PINS;
+    let available = if map_open {
+        (width as f64 * MAP_LEFT_GUTTER).floor() as i32
+    } else if fit_pause_gutter {
         (width as f64 * PAUSE_GUTTER).floor() as i32
     } else {
         width
     };
     let available = (available - left - 14).min(crate::window::MAX_HUD_COLUMN_WIDTH);
     let requested = requested_pin_scale(height, preference);
-    let minimum = if pause {
+    let minimum = if map_open {
+        requested.min(0.4)
+    } else if fit_pause_gutter {
         requested.min(0.5)
     } else {
         200.0 / COLUMN_SPAN
     };
-    let scale = requested.max(minimum).min(available as f64 / COLUMN_SPAN);
+    let slots_to_fit = if map_open {
+        pins
+    } else {
+        MAX_PINS
+    };
+    let gap_count = slots_to_fit.saturating_sub(1);
+    let group = WIDTH * slots_to_fit as f64 + SLOT_GAP * gap_count as f64;
+    let scale = requested.max(minimum).min(available as f64 / group);
     if scale < minimum {
         return None;
     }
@@ -123,7 +142,7 @@ pub(super) fn left_slots(
         width: (WIDTH * scale).floor() as i32,
         gap: (SLOT_GAP * scale).floor().max(3.0) as i32,
     };
-    (slots.span() <= available).then_some(slots)
+    (slots.width * slots_to_fit as i32 + slots.gap * gap_count as i32 <= available).then_some(slots)
 }
 pub(super) const HEADER: f64 = 128.0;
 pub(super) const ROW: f64 = 74.0;
@@ -133,6 +152,7 @@ pub(super) fn fit(
     ingredients: usize,
     preference: u16,
     pause: bool,
+    map_open: bool,
 ) -> Option<Layout> {
     let [w, h] = client;
     if w <= 40 || h <= 40 || pins == 0 || pins > 3 {
@@ -140,9 +160,9 @@ pub(super) fn fit(
     }
     let requested = requested_pin_scale(h, preference);
     let natural = HEADER + ROW * ingredients as f64 + 4.0;
-    // The pause menu leaves a narrow gutter at each outer edge.
-    // Other game UIs retain the full normal layout.
-    let available = if pause {
+    let available = if map_open {
+        (w as f64 * MAP_RIGHT_GUTTER - 28.0).max(0.0)
+    } else if pause {
         (w as f64 * PAUSE_GUTTER - 28.0).max(0.0)
     } else {
         w as f64 - 28.0
@@ -153,7 +173,13 @@ pub(super) fn fit(
     let height_fit = (height_budget as f64).max(0.0) / (natural + 10.0);
     let factor = requested.min(width_fit).min(height_fit);
     // Keep the group readable even when the normal preference is larger.
-    if factor < requested.min(0.65) {
+    if factor
+        < requested.min(if map_open {
+            0.5
+        } else {
+            0.65
+        })
+    {
         return None;
     }
     let width = (WIDTH * factor).floor() as i32;
@@ -179,8 +205,8 @@ mod tests {
     use super::*;
     #[test]
     fn fits_all_pins_as_one_group_and_restores_normal_size() {
-        let normal = fit([2560, 1440], 3, 5, 100, false).unwrap();
-        let pause = fit([2560, 1440], 3, 5, 100, true).unwrap();
+        let normal = fit([2560, 1440], 3, 5, 100, false, false).unwrap();
+        let pause = fit([2560, 1440], 3, 5, 100, true, false).unwrap();
         assert!(pause.width < normal.width);
         assert!(
             pause.width > 67 && pause.width < 75,
@@ -194,16 +220,16 @@ mod tests {
             "Scaled pause clearance must match the fixed right edge within pixel rounding"
         );
         assert!(control_y(normal.width) >= 16);
-        assert_eq!(fit([2560, 1440], 3, 5, 150, true).unwrap().width, pause.width);
+        assert_eq!(fit([2560, 1440], 3, 5, 150, true, false).unwrap().width, pause.width);
         assert!(pause.width * 3 + pause.gap * 2 <= (2560.0 * PAUSE_GUTTER - 28.0) as i32);
-        assert_eq!(fit([2560, 1440], 3, 5, 100, false).unwrap().width, 96);
+        assert_eq!(fit([2560, 1440], 3, 5, 100, false, false).unwrap().width, 96);
     }
     #[test]
     fn right_edge_is_fixed_and_small_groups_do_not_shrink_or_recentre() {
         for client in [[2560, 1440], [3840, 2160]] {
             for pins in 1..=3 {
-                let normal = fit(client, pins, 5, 100, false).unwrap();
-                let pause = fit(client, pins, 5, 100, true).unwrap();
+                let normal = fit(client, pins, 5, 100, false, false).unwrap();
+                let pause = fit(client, pins, 5, 100, true, false).unwrap();
                 assert_eq!(normal.right_margin, 14);
                 assert_eq!(pause.right_margin, 14);
                 if pins < 3 {
@@ -220,23 +246,58 @@ mod tests {
     }
     #[test]
     fn unreadable_or_invalid_groups_hide_instead_of_clipping() {
-        assert!(fit([1280, 720], 3, 5, 150, true).is_none());
-        assert!(fit([2560, 1440], 4, 5, 100, false).is_none());
-        assert!(fit([0, 0], 1, 5, 100, false).is_none());
-        assert!(fit([2560, 1440], 2, 5, 100, true).is_some());
-        assert!(fit([2560, 720], 3, 20, 100, false).is_none());
+        assert!(fit([1280, 720], 3, 5, 150, true, false).is_none());
+        assert!(fit([2560, 1440], 4, 5, 100, false, false).is_none());
+        assert!(fit([0, 0], 1, 5, 100, false, false).is_none());
+        assert!(fit([2560, 1440], 2, 5, 100, true, false).is_some());
+        assert!(fit([2560, 720], 3, 20, 100, false, false).is_none());
     }
     #[test]
-    fn left_group_stays_outside_pause_menu() {
-        for client in [[1920, 1080], [2560, 1440]] {
+    fn only_a_full_left_group_scales_to_the_pause_menu_gutter() {
+        for client in [[1920, 1080], [2560, 1440], [3840, 2160]] {
             let gutter = (client[0] as f64 * PAUSE_GUTTER).floor() as i32;
-            let slots = left_slots(client, 100, true).unwrap();
-            assert!(slots.left + slots.span() <= gutter - 14);
+            for pins in 1..=MAX_PINS {
+                let normal = left_slots(client, pins, 100, false, false).unwrap();
+                let paused = left_slots(client, pins, 100, true, false).unwrap();
+                assert_eq!(paused.left, normal.left);
+                if pins == MAX_PINS {
+                    assert!(paused.width < normal.width);
+                } else {
+                    assert_eq!(paused.width, normal.width);
+                    assert_eq!(paused.gap, normal.gap);
+                }
+                let last = paused.place([0, 0], pins - 1, 600, 300);
+                assert!(last.x + last.width <= gutter - 14);
+            }
         }
     }
     #[test]
+    fn full_map_pins_fit_beside_the_legend_and_zoom_controls() {
+        for client in [[1920, 1080], [2560, 1440], [3840, 2160]] {
+            for pins in 1..=MAX_PINS {
+                let left = left_slots(client, pins, 100, false, true).unwrap();
+                let last = left.place([0, 0], pins - 1, 800, 300);
+                assert!(last.x + last.width + 14 <= (client[0] as f64 * MAP_LEFT_GUTTER) as i32);
+
+                let right = fit(client, pins, 3, 100, false, true).unwrap();
+                let span = right.width * pins as i32 + right.gap * (pins as i32 - 1);
+                assert!(
+                    span + right.right_margin + 14 <= (client[0] as f64 * MAP_RIGHT_GUTTER) as i32
+                );
+
+                if pins == MAX_PINS {
+                    assert!(
+                        left.width < left_slots(client, pins, 100, false, false).unwrap().width
+                    );
+                    assert!(right.width < fit(client, pins, 3, 100, false, false).unwrap().width);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn left_slots_share_the_tallest_height_and_keep_their_fixed_width() {
-        let slots = left_slots([2560, 1440], 100, false).unwrap();
+        let slots = left_slots([2560, 1440], MAX_PINS, 100, false, false).unwrap();
         let origin = [400, 100];
         let bottom = 800;
         let height = slots.height(bottom, 4).unwrap();
@@ -261,7 +322,7 @@ mod tests {
 
     #[test]
     fn the_tallest_left_pin_is_constrained_by_available_height() {
-        let slots = left_slots([1280, 720], 150, false).unwrap();
+        let slots = left_slots([1280, 720], MAX_PINS, 150, false, false).unwrap();
         let height = slots.height(380, 6).unwrap();
         assert_eq!(height, 360);
         assert_eq!(slots.place([0, 0], 0, 380, height).y, 20);

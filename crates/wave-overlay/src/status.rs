@@ -500,6 +500,7 @@ pub fn self_test(window: HWND, directory: &std::path::Path) -> anyhow::Result<()
     connected.update(crate::connection::GameStatus::Running {
         pid: 123,
         creation_ticks: 456,
+        details: Default::default(),
         executable: "Game.exe".into(),
         supported: true,
     });
@@ -510,6 +511,7 @@ pub fn self_test(window: HWND, directory: &std::path::Path) -> anyhow::Result<()
     unsupported.update(crate::connection::GameStatus::Running {
         pid: 123,
         creation_ticks: 456,
+        details: Default::default(),
         executable: "Game.exe".into(),
         supported: false,
     });
@@ -640,6 +642,12 @@ pub fn self_test(window: HWND, directory: &std::path::Path) -> anyhow::Result<()
                 id: 7,
                 label: "About…",
                 disabled: false,
+                divider_after: true,
+            },
+            MenuEntry {
+                id: 8,
+                label: "Save diagnostics…",
+                disabled: true,
                 divider_after: true,
             },
             MenuEntry {

@@ -1,7 +1,7 @@
 //! Latest-value, bounded feature mailboxes and one shared discovery/session authority.
 use super::*;
 use starrupture_observation_model::compass::FogMask;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Role {
     Connection,
@@ -22,6 +22,8 @@ struct State {
     seed: Option<Arc<Seed>>,
     slots: [Option<Payload>; 4],
     gameplay_ready: bool,
+    menu_open: bool,
+    minimap_revision: u64,
     invalid: Option<String>,
     minimap_position: Option<[f64; 2]>,
     landmarks: Option<PublishedLandmarks>,
@@ -34,6 +36,7 @@ struct State {
 }
 pub(super) struct Hub {
     state: Mutex<State>,
+    minimap_changed: Condvar,
     pub definitions: Arc<crate::native_lookup::Lookup>,
     pub schemas: crate::schema::Store,
 }
@@ -69,6 +72,8 @@ impl Hub {
                 seed: None,
                 slots: [None, None, None, None],
                 gameplay_ready: false,
+                menu_open: false,
+                minimap_revision: 0,
                 invalid: None,
                 minimap_position: None,
                 landmarks: None,
@@ -79,6 +84,7 @@ impl Hub {
                 control,
                 fatal: None,
             }),
+            minimap_changed: Condvar::new(),
             definitions: Arc::new(crate::native_lookup::Lookup::new(directory)),
             schemas: crate::schema::Store::new(directory),
         }
@@ -103,7 +109,9 @@ impl Hub {
         s.no_world = false;
         s.slots = [None, None, None, None];
         s.gameplay_ready = false;
+        s.menu_open = false;
         s.minimap_position = None;
+        self.notify_minimap(&mut s);
         s.landmarks = None;
         s.fog = None;
         Ok(s.epoch)
@@ -153,6 +161,7 @@ impl Hub {
         if message.generation != s.epoch {
             return Ok(());
         }
+        let had_minimap_position = s.minimap_position.is_some();
         match message.payload {
             Payload::Ready => {}
             Payload::Unavailable(reason) if role == Role::Connection => {
@@ -183,6 +192,10 @@ impl Hub {
                 let slot = match (&role, &payload) {
                     (Role::Connection, Payload::Menu(menu)) => {
                         s.gameplay_ready = menu.gameplay_ready;
+                        s.menu_open = menu.menu_open;
+                        if menu.menu_open || !menu.gameplay_ready {
+                            s.minimap_position = None;
+                        }
                         if !menu.gameplay_ready {
                             s.slots[3] = None;
                         }
@@ -190,10 +203,15 @@ impl Hub {
                     }
                     (Role::Connection, Payload::World(_) | Payload::WaveUnavailable) => 1,
                     (Role::Compass, Payload::Compass(sample)) => {
-                        if let Some(position) =
-                            sample.as_ref().and_then(|sample| sample.map_position)
+                        if s.gameplay_ready
+                            && !s.menu_open
+                            && let Some(sample) = sample.as_ref()
                         {
-                            s.minimap_position = Some(position);
+                            if sample.map_unlocked == Some(false) || sample.menu_open {
+                                s.minimap_position = None;
+                            } else if let Some(position) = sample.map_position {
+                                s.minimap_position = Some(position);
+                            }
                         }
                         2
                     }
@@ -202,6 +220,9 @@ impl Hub {
                 s.slots[slot] = Some(payload);
             }
             _ => {}
+        }
+        if had_minimap_position != s.minimap_position.is_some() {
+            self.notify_minimap(&mut s);
         }
         Ok(())
     }
@@ -212,24 +233,44 @@ impl Hub {
     pub fn publish_raid(
         &self,
         epoch: u64,
-        value: Option<starrupture_observation_model::raid::Sample>,
+        value: starrupture_observation_model::overlay_stream::RaidReading,
     ) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.gameplay_ready && s.seed.as_ref().is_some_and(|seed| seed.epoch == epoch) {
             s.slots[3] = Some(Payload::Raid(value));
         }
     }
-    pub fn requested_landmarks(&self) -> Option<(u64, [f64; 2])> {
+    fn notify_minimap(&self, state: &mut State) {
+        state.minimap_revision = state.minimap_revision.wrapping_add(1);
+        self.minimap_changed.notify_one();
+    }
+
+    pub fn requested_landmarks(&self) -> (u64, Option<(u64, [f64; 2])>) {
         let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Some((s.seed.as_ref()?.epoch, s.minimap_position?))
+        (
+            s.minimap_revision,
+            s.seed.as_ref().zip(s.minimap_position).map(|(seed, position)| (seed.epoch, position)),
+        )
+    }
+
+    pub fn wait_for_minimap(&self, revision: u64, stop: &StopSignal) {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let _wait = self
+            .minimap_changed
+            .wait_timeout_while(s, Duration::from_millis(100), |state| {
+                state.minimap_revision == revision && !stop.is_requested()
+            })
+            .unwrap_or_else(|e| e.into_inner());
     }
     pub fn publish_landmarks(
         &self,
         epoch: u64,
+        revision: u64,
         snapshot: live_context::resident::LandmarkSnapshot,
     ) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if s.seed.as_ref().is_some_and(|seed| seed.epoch == epoch) {
+        if s.minimap_revision == revision && s.seed.as_ref().is_some_and(|seed| seed.epoch == epoch)
+        {
             s.landmarks = Some((Instant::now(), Arc::new(snapshot)));
         }
     }
@@ -241,9 +282,10 @@ impl Hub {
         let (at, snapshot) = s.landmarks.as_ref()?;
         (at.elapsed() <= Duration::from_secs(3)).then(|| snapshot.clone())
     }
-    pub fn publish_fog(&self, epoch: u64, fog: FogMask) {
+    pub fn publish_fog(&self, epoch: u64, revision: u64, fog: FogMask) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if s.seed.as_ref().is_some_and(|seed| seed.epoch == epoch) {
+        if s.minimap_revision == revision && s.seed.as_ref().is_some_and(|seed| seed.epoch == epoch)
+        {
             let now = Instant::now();
             if let Some((at, previous)) = &mut s.fog
                 && **previous == fog
@@ -591,6 +633,62 @@ mod tests {
         hub.emit(Role::Compass, message(next, compass(30.))).unwrap();
         assert!(hub.batch().slots.iter().all(Option::is_none));
     }
+    #[test]
+    fn resuming_minimap_requests_a_new_position_and_rejects_paused_refreshes() {
+        let hub = Hub::new(Path::new("unused"), None);
+        let (base, live) = metadata();
+        let epoch = hub.activate(base, live, Vec::new()).unwrap();
+
+        let menu = |menu_open| {
+            hub.emit(
+                Role::Connection,
+                message(
+                    epoch,
+                    Payload::Menu(MenuSample {
+                        menu_open,
+                        gameplay_ready: true,
+                        started_ms: clock_ms(),
+                        finished_ms: clock_ms(),
+                        guards_validated: true,
+                    }),
+                ),
+            )
+            .unwrap();
+        };
+        let position = [0., 0.];
+        let map = || {
+            let Payload::Compass(Some(mut sample)) = compass(90.) else {
+                unreachable!()
+            };
+            sample.map_position = Some(position);
+            sample.map_unlocked = Some(true);
+            hub.emit(Role::Compass, message(epoch, Payload::Compass(Some(sample)))).unwrap();
+        };
+
+        menu(false);
+        assert!(hub.requested_landmarks().1.is_none());
+        map();
+        let (before_pause, request) = hub.requested_landmarks();
+        assert_eq!(request, Some((epoch, position)));
+        map();
+        assert_eq!(hub.requested_landmarks().0, before_pause);
+
+        menu(true);
+        map();
+        assert!(hub.requested_landmarks().1.is_none());
+        menu(false);
+        assert!(hub.requested_landmarks().1.is_none());
+        map();
+        let (after_pause, request) = hub.requested_landmarks();
+        assert_eq!(request, Some((epoch, position)));
+        assert_ne!(after_pause, before_pause);
+
+        hub.publish_fog(epoch, before_pause, FogMask::new(position).unwrap());
+        assert!(hub.fog(epoch).is_none());
+        hub.publish_fog(epoch, after_pause, FogMask::new(position).unwrap());
+        assert!(hub.fog(epoch).is_some());
+    }
+
     #[test]
     fn old_recipe_completion_cannot_repopulate_a_replaced_session() {
         let control = Arc::new(starrupture_observation_model::recipe::Control::default());

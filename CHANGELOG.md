@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.4.1-beta.1
+
+This Windows x64 beta supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**.
+
+- Fixed a Codex window-ordering bug that could leave the game blurred with no visible Codex.
+- Codex search matches displayed names. Production results exclude matches found only in ingredients or producer names. To browse a machine’s recipes, open its **Produced items** tab in Buildings.
+
+## 1.4.0 — 2026-12-09
+
+This Windows x64 release supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**. Use Overlay 1.3.1 if you are still on game version 0.4.0.
+
+### Wave and Base attack timers
+
+- The Wave Timer ticks evenly while staying in sync with the game and still pauses with it. The minimap returns immediately when you unpause.
+- The Base attack timer shows nearby Monolith charge once you upgrade a Base Core for the first time. It shows when an attack is ready, underway or cooling down, and when no active Monolith is nearby. Turn on the optional time estimate in **Settings > Base attack timer**.
+
+### Codex, pins and rail tooltips
+
+- Raw food and Ignitium appear in the Codex as you discover them. Elementary Building Material unlocks with the Recycler, and machine upgrades appear once you unlock the Development Station.
+- Corporation pages show all levels. At **Level max**, the highest level opens automatically. The Codex also has a clear-search button and draggable scrollbars.
+- Pin requirements on the left above the minimap. Click an item on a pin to open its Codex entry. The overlay remembers pins in locally hosted worlds.
+- Detailed rail tooltips show source and destination buildings, including custom names and multiple destinations on branched routes. The tooltip can show a known item when the other end cannot be identified. Detailed tooltips and the minimap are on by default. Existing installations move pins to the left once and remember later changes.
+
+### Settings and support
+
+- Settings, About, the splash screen and tray menu share the overlay's styling. Settings has a sidebar and tooltips that explain each option.
+- Check for new overlay versions from **Settings > Updates**. The startup check is on by default. You can also enable a daily check and get notified through the tray.
+- Choose **Save diagnostics** from About or the tray menu after gameplay loads. The shareable report describes each enabled panel and excludes personal paths, player or world names, and raw logs.
+
 ## 1.3.1 — 2026-11-30
 
 This Windows x64 release supports StarRupture Update 3: Custom Game on Steam (game version 0.4.0, build 130045).

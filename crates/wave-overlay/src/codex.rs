@@ -90,8 +90,8 @@ pub fn self_test(directory: &Path, live: bool) -> Result<()> {
                 None,
                 &result.catalogue.context,
                 &pins::upgrade_recipes(&result.catalogue),
-                || None,
-                |_, value, _, _| {
+                |gameplay| (None, gameplay),
+                |_, value, _, _, _| {
                     if value.is_some() {
                         sample = value;
                         stop.request();
@@ -114,6 +114,7 @@ pub fn self_test(directory: &Path, live: bool) -> Result<()> {
                 .collect();
         let report = serde_json::json!({
             "buildings": sample.buildings, "recipes": sample.recipes, "research": sample.research,
+            "pickedUpItems": sample.picked_up_items, "minedIgnitium": sample.mined_ignitium,
             "upgradeSubmissions": sample.upgrade_submissions,
             "ownedEquipment": sample.owned_equipment, "corporations": sample.corporations,
             "corporationReputation": sample.corporation_reputation,
@@ -128,6 +129,8 @@ pub fn self_test(directory: &Path, live: bool) -> Result<()> {
     }
     // Exercise every equipment detail against the game's current catalogue independently of ownership.
     let equipment_progress = starrupture_overlay_reader::codex::Progress {
+        picked_up_items: Default::default(),
+        mined_ignitium: false,
         buildings: ["/Game/Chimera/Buildings/Interiors/Armory/BD_Armory".into()].into(),
         owned_equipment: result.catalogue.weapon_purchases.keys().cloned().collect(),
         recipes: Default::default(),
@@ -142,7 +145,7 @@ pub fn self_test(directory: &Path, live: bool) -> Result<()> {
     let equipment_tiles: usize = equipment
         .iter()
         .map(|row| {
-            view::details(&result.catalogue, &equipment_progress, row, None)
+            view::details(&result.catalogue, &equipment_progress, row)
                 .iter()
                 .map(|row| row.tiles.len())
                 .sum::<usize>()

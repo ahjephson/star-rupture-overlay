@@ -4,7 +4,7 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register}
 use jmap_dumper::mem::Ctx;
 use std::{cell::RefCell, rc::Rc};
 #[derive(Default)]
-pub(crate) struct Cache(RefCell<Option<Rc<Clock>>>);
+pub(crate) struct Cache(RefCell<Option<Result<Rc<Clock>, String>>>);
 struct Clock {
     proof: (u64, Vec<u8>),
     constant: u64,
@@ -73,7 +73,7 @@ pub(crate) fn update(bytes: &[u8]) -> Result<()> {
     ensure!(stored, "Unrecognised native phase progress arithmetic");
     Ok(())
 }
-fn controller(bytes: &[u8], address: u64) -> Result<u64> {
+fn controller(bytes: &[u8], address: u64, owner_register: Register) -> Result<u64> {
     let mut d = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE);
     let (mut owner, mut delta, mut provider, mut cap, mut phase, mut clipped, mut argument) =
         (false, false, false, None, false, false, false);
@@ -81,7 +81,7 @@ fn controller(bytes: &[u8], address: u64) -> Result<u64> {
         let i = d.decode();
         match i.mnemonic() {
             Mnemonic::Mov
-                if i.op0_register() == Register::R14 && i.op1_register() == Register::RCX =>
+                if i.op0_register() == owner_register && i.op1_register() == Register::RCX =>
             {
                 owner = true
             }
@@ -108,7 +108,7 @@ fn controller(bytes: &[u8], address: u64) -> Result<u64> {
             Mnemonic::Mov
                 if cap.is_some()
                     && i.op0_register() == Register::RCX
-                    && memory(&i, Register::R14, 0x1f8) =>
+                    && memory(&i, owner_register, 0x1f8) =>
             {
                 phase = true
             }
@@ -231,16 +231,47 @@ async fn effective(ctx: &Ctx, settings: u64, image: u64) -> Result<f32> {
     Ok(value)
 }
 impl Clock {
-    async fn resolve(ctx: &Ctx, update: u64, image: u64) -> Result<Self> {
+    async fn resolve(ctx: &Ctx, update: u64, image: u64, save_method: Option<u64>) -> Result<Self> {
+        let pattern = [0x48, 0x83, 0xb9, 0xf8, 1, 0, 0, 0];
+        if let Some(save) = save_method {
+            // Keep the search tied to the discovered timer code cluster. Do not
+            // search the image or register objects again if the controller moved.
+            let expected = save.checked_add(62730).context("Phase controller anchor")?;
+            let start = expected.checked_sub(8192).context("Phase controller range")?;
+            ensure!(
+                start > image && start + 16384 - image < 0x20000000,
+                "Phase controller outside image"
+            );
+            let mut bytes = vec![0; 16384];
+            ctx.read_buf(start, &mut bytes).await?;
+            let mut matches = Vec::new();
+            for (offset, window) in bytes.windows(192).enumerate() {
+                if window.starts_with(&pattern)
+                    && let Ok(constant) = controller(window, start + offset as u64, Register::RBP)
+                    && constant > image
+                    && constant - image < 0x20000000
+                    && ctx.read::<f32>(constant).await? == 0.1
+                {
+                    matches.push(Self {
+                        proof: (start + offset as u64, window.to_vec()),
+                        constant,
+                        scaled: true,
+                    });
+                }
+            }
+            ensure!(matches.len() <= 1, "Ambiguous phase controller");
+            if let Some(clock) = matches.pop() {
+                return Ok(clock);
+            }
+        }
         // A single bounded discovery near the owned phase methods, not a registry or image scan.
         let start = update.saturating_sub(32768).max(image);
         let mut bytes = vec![0; 65536];
         ctx.read_buf(start, &mut bytes).await?;
-        let pattern = [0x48, 0x83, 0xb9, 0xf8, 1, 0, 0, 0];
         let mut matches = Vec::new();
         for (index, window) in bytes.windows(256).enumerate() {
             if window.starts_with(&pattern)
-                && let Ok(constant) = controller(window, start + index as u64)
+                && let Ok(constant) = controller(window, start + index as u64, Register::R14)
             {
                 ensure!(
                     constant > image && constant - image < 0x20000000,
@@ -290,16 +321,27 @@ impl Clock {
     }
 }
 impl Cache {
-    pub async fn read(&self, ctx: &Ctx, update: u64, image: u64, settings: u64) -> Result<f32> {
+    pub async fn read(
+        &self,
+        ctx: &Ctx,
+        update: u64,
+        image: u64,
+        settings: u64,
+        save_method: Option<u64>,
+    ) -> Result<f32> {
         let existing = self.0.borrow().clone();
-        let clock = match existing {
+        let proof = match existing {
             Some(value) => value,
             None => {
-                let value = Rc::new(Clock::resolve(ctx, update, image).await?);
+                let value = Clock::resolve(ctx, update, image, save_method)
+                    .await
+                    .map(Rc::new)
+                    .map_err(|error| format!("{error:#}"));
                 *self.0.borrow_mut() = Some(value.clone());
                 value
             }
         };
+        let clock = proof.map_err(anyhow::Error::msg)?;
         clock.read(ctx, settings, image).await
     }
 }
@@ -321,14 +363,14 @@ mod tests {
     #[test]
     fn controller_requires_delta_source_clamp_and_owned_update_call() {
         let b = controller_code(0x1000, 0x4000);
-        assert_eq!(controller(&b, 0x1000).unwrap(), 0x4000);
+        assert_eq!(controller(&b, 0x1000, Register::R14).unwrap(), 0x4000);
         for n in 0..b.len() - 1 {
-            assert!(controller(&b[..n], 0x1000).is_err(), "length {n}");
+            assert!(controller(&b[..n], 0x1000, Register::R14).is_err(), "length {n}");
         }
         for (offset, value) in [(13, 0xf9), (16, 0x80), (22, 0x58), (37, 0x5f), (47, 0x10)] {
             let mut bad = b.clone();
             bad[offset] = value;
-            assert!(controller(&bad, 0x1000).is_err(), "offset {offset}");
+            assert!(controller(&bad, 0x1000, Register::R14).is_err(), "offset {offset}");
         }
     }
     #[test]
@@ -381,15 +423,15 @@ mod tests {
         });
         smol::block_on(async {
             let cache = Cache::default();
-            assert_eq!(cache.read(&ctx, 0x18000, 0x10000, 0x5000).await.unwrap(), 0.1);
-            assert_eq!(cache.read(&ctx, 0x18000, 0x10000, 0x5000).await.unwrap(), 0.1);
+            assert_eq!(cache.read(&ctx, 0x18000, 0x10000, 0x5000, None).await.unwrap(), 0.1);
+            assert_eq!(cache.read(&ctx, 0x18000, 0x10000, 0x5000, None).await.unwrap(), 0.1);
             assert_eq!(scans.get(), 1);
             memory.borrow_mut()[0x5044..0x5048].copy_from_slice(&2.0f32.to_le_bytes());
-            assert_eq!(cache.read(&ctx, 0x18000, 0x10000, 0x5000).await.unwrap(), 0.2);
+            assert_eq!(cache.read(&ctx, 0x18000, 0x10000, 0x5000, None).await.unwrap(), 0.2);
             memory.borrow_mut()[0x5070] = 0;
-            assert_eq!(cache.read(&ctx, 0x18000, 0x10000, 0x5000).await.unwrap(), 0.1);
+            assert_eq!(cache.read(&ctx, 0x18000, 0x10000, 0x5000, None).await.unwrap(), 0.1);
             memory.borrow_mut()[0x14000] = 0x90;
-            assert!(cache.read(&ctx, 0x18000, 0x10000, 0x5000).await.is_err());
+            assert!(cache.read(&ctx, 0x18000, 0x10000, 0x5000, None).await.is_err());
             assert_eq!(scans.get(), 1);
         });
     }

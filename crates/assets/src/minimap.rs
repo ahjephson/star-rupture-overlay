@@ -8,6 +8,9 @@ use std::{
     path::Path,
 };
 
+#[path = "minimap_archive.rs"]
+mod archive_recovery;
+
 pub const TILE_SIZE: usize = 512;
 pub const ICON_SIZE: usize = 128;
 pub const ICON_COUNT: usize = 6;
@@ -32,18 +35,30 @@ const EXPANDED_OFFSETS: [[u64; 6]; 6] = [
     [47302645760, 47202080768, 47274711040, 47221635072, 47207667712, 47260743680],
     [47288678400, 47352928256, 47336167424, 47308232704, 47361308672, 47358515200],
 ];
-const TOC_HASH: &str = "fc160f09d567cc09308c02aab8b42b3a5efe29fc25d703b5feba4583b2c77f87";
-const TOC_BYTES: u64 = 15_929_482;
-const UCAS_BYTES: u64 = 47_880_120_336;
-const PLAYER_ICON: u64 = 9_212_891_136 + 497;
-const PERSONAL_MARKER_ICON: u64 = 9_083_099_136 + 497;
+const MAX_TOC_BYTES: u64 = 32 * 1024 * 1024;
 
-const HABITAT_ICON: u64 = 9_212_762_609;
-const BASE_CORE_ICON: u64 = 4_494_879_217;
-const ZIPLINE_ICON: u64 = 999_315_945;
-const TELEPORTER_ICON: u64 = 8_630_153_216 + 529;
+struct Archive {
+    bytes: u64,
+    // Player, Personal Marker, Habitat, Base Core, Zipline, Teleporter.
+    icons: [u64; ICON_COUNT],
+}
 
-pub struct Terrain(File);
+const ORIGINAL: Archive = Archive {
+    bytes: 47_880_120_336,
+    icons: [
+        9_212_891_136 + 497,
+        9_083_099_136 + 497,
+        9_212_762_609,
+        4_494_879_217,
+        999_315_945,
+        8_630_153_216 + 529,
+    ],
+};
+
+pub struct Terrain {
+    file: File,
+    recovered: Option<Vec<archive_recovery::Payload>>,
+}
 
 impl Terrain {
     pub fn open(paks: &Path) -> Result<Self> {
@@ -52,24 +67,27 @@ impl Terrain {
 
     pub fn open_cancellable(paks: &Path, cancelled: impl Fn() -> bool) -> Result<Self> {
         let mut toc = File::open(paks.join("pakchunk0-Windows.utoc"))?;
-        ensure!(toc.metadata()?.len() == TOC_BYTES, "Minimap archive TOC size changed");
-        let mut buffer = vec![0; 1024 * 1024];
-        let mut remaining = TOC_BYTES as usize;
-        let mut hash = Sha256::new();
-        while remaining != 0 {
+        let size = toc.metadata()?.len();
+        ensure!((144..=MAX_TOC_BYTES).contains(&size), "Minimap archive TOC size bound");
+        let mut bytes = vec![0; size as usize];
+        for page in bytes.chunks_mut(1024 * 1024) {
             ensure!(!cancelled(), "Minimap asset validation cancelled");
-            let count = remaining.min(buffer.len());
-            toc.read_exact(&mut buffer[..count])?;
-            hash.update(&buffer[..count]);
-            remaining -= count;
+            toc.read_exact(page)?;
         }
-        ensure!(
-            toc.metadata()?.len() == TOC_BYTES && hex::encode(hash.finalize()) == TOC_HASH,
-            "Minimap archive differs from the calibrated test build"
-        );
-        let file = File::open(paks.join("pakchunk0-Windows.ucas"))?;
-        ensure!(file.metadata()?.len() == UCAS_BYTES, "Minimap archive size changed");
-        Ok(Self(file))
+        ensure!(toc.metadata()?.len() == size, "Minimap archive TOC size changed");
+        let mut file = File::open(paks.join("pakchunk0-Windows.ucas"))?;
+        let recovered = if hex::encode(Sha256::digest(&bytes))
+            == "fc160f09d567cc09308c02aab8b42b3a5efe29fc25d703b5feba4583b2c77f87"
+        {
+            ensure!(file.metadata()?.len() == ORIGINAL.bytes, "Minimap archive size changed");
+            None
+        } else {
+            Some(archive_recovery::resolve(&bytes, &mut file, cancelled)?)
+        };
+        Ok(Self {
+            file,
+            recovered,
+        })
     }
 
     pub fn tile(&mut self, layer: TerrainLayer, (x, y): Tile) -> Result<Vec<u8>> {
@@ -81,35 +99,41 @@ impl Terrain {
             .get(y)
             .and_then(|row| row.get(x))
             .ok_or_else(|| anyhow::anyhow!("Minimap tile out of range"))?;
-        self.decode(offset, TILE_SIZE, false)
+        let index = usize::from(layer == TerrainLayer::Expanded) * 36 + y * 6 + x;
+        self.decode(index, offset, TILE_SIZE, false)
     }
 
     pub fn icons(&mut self) -> Result<[Vec<u8>; ICON_COUNT]> {
-        let full = self.decode(ZIPLINE_ICON, TILE_SIZE, true)?;
+        let [player, marker, habitat, core, zipline_offset, teleporter] = ORIGINAL.icons;
+        let full = self.decode(76, zipline_offset, TILE_SIZE, true)?;
         let mut zipline = vec![0; ICON_SIZE * ICON_SIZE * 4];
         for (i, pixel) in zipline.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let source = (i / ICON_SIZE * TILE_SIZE + i % ICON_SIZE) * 16;
             pixel.copy_from_slice(&full[source..source + 4]);
         }
         Ok([
-            self.decode(PLAYER_ICON, ICON_SIZE, true)?,
-            self.decode(PERSONAL_MARKER_ICON, ICON_SIZE, true)?,
-            self.decode(HABITAT_ICON, ICON_SIZE, true)?,
-            self.decode(BASE_CORE_ICON, ICON_SIZE, true)?,
+            self.decode(72, player, ICON_SIZE, true)?,
+            self.decode(73, marker, ICON_SIZE, true)?,
+            self.decode(74, habitat, ICON_SIZE, true)?,
+            self.decode(75, core, ICON_SIZE, true)?,
             zipline,
-            self.decode(TELEPORTER_ICON, ICON_SIZE, true)?,
+            self.decode(77, teleporter, ICON_SIZE, true)?,
         ])
     }
 
-    fn decode(&mut self, offset: u64, side: usize, alpha: bool) -> Result<Vec<u8>> {
+    fn decode(&mut self, index: usize, offset: u64, side: usize, alpha: bool) -> Result<Vec<u8>> {
         let block_size = if alpha {
             16
         } else {
             8
         };
         let mut payload = vec![0; side * side / 16 * block_size];
-        self.0.seek(SeekFrom::Start(offset))?;
-        self.0.read_exact(&mut payload)?;
+        if let Some(sources) = &self.recovered {
+            sources[index].read(&mut self.file, &mut payload)?;
+        } else {
+            self.file.seek(SeekFrom::Start(offset))?;
+            self.file.read_exact(&mut payload)?;
+        }
         let mut pixels = vec![0; side * side * 4];
         for (index, input) in payload.chunks_exact(block_size).enumerate() {
             let mut block = [0; 64];

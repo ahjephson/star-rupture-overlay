@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing reviewed tag; update3 requires vMAJOR.MINOR.PATCH-update3.N
+        description: Existing stable or beta tag on main, or an update3 preview tag
         required: true
         type: string
       release_checks_confirmed:
@@ -55,11 +55,14 @@ jobs:
       - name: Build and test release archive
         env:
           OVERLAY_RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_BRANCH: ${{ github.ref_name }}
           # Older protected tags create an annotated fixture without a local Git identity.
           GIT_COMMITTER_NAME: Release policy fixture
           GIT_COMMITTER_EMAIL: release-fixture@example.invalid
         run: |
-          $buildLabel = if ($env:OVERLAY_RELEASE_TAG -match '-update3\.') { 'Pre-release build' } else { 'Release build' }
+          . ./scripts/Release-Policy.ps1
+          $policy = Get-ReleasePolicy -Tag $env:OVERLAY_RELEASE_TAG -Branch $env:RELEASE_BRANCH
+          $buildLabel = if ($policy.Prerelease) { 'Pre-release build' } else { 'Release build' }
           ./scripts/Build.ps1 -OutputDirectory local/release-build
           $manifest = Get-Content local/release-build/manifest.json -Raw | ConvertFrom-Json
           if ("v$($manifest.version)" -cne $env:OVERLAY_RELEASE_TAG) { throw 'Tag and app version differ.' }
@@ -96,11 +99,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_BRANCH: ${{ github.ref_name }}
-        run: |
-          . ./scripts/Release-Policy.ps1
-          $policy = Confirm-ReleaseTag -Tag $env:RELEASE_TAG -Branch $env:RELEASE_BRANCH
-          $assets = @(Get-ChildItem release-files -File | ForEach-Object FullName)
-          $arguments = @('release', 'create', $policy.Tag) + $assets + @('--verify-tag', '--draft', '--target', $policy.Commit, '--title', "StarRupture Overlay $($policy.Tag)", '--notes', 'Portable Windows x64 candidate. Review the changelog, supported game version, live verification and checksums before publishing. Unsigned executable; checksums establish integrity, not publisher identity.')
-          if ($policy.Prerelease) { $arguments += @('--prerelease', '--latest=false') }
-          gh @arguments
-          if ($LASTEXITCODE -ne 0) { throw 'Draft creation failed; existing releases were not overwritten.' }
+        run: ./scripts/Complete-ReleaseDraft.ps1 -Tag $env:RELEASE_TAG -Branch $env:RELEASE_BRANCH -AssetDirectory release-files

@@ -108,6 +108,49 @@ impl Materials {
         Ok(Some((selected as u32, counts)))
     }
 }
+async fn highest_address(ctx: &Ctx, owner: &live::Reference) -> Result<u64> {
+    let property = field(ctx, owner.target.0.class, "HighestBaseCoreLevelEverBeen").await?;
+    let offset = property.offset_internal().read().await?;
+    let class = Ptr::<UStruct>::new(owner.target.0.class, ctx.clone())?;
+    let size = class.properties_size().read().await?;
+    ensure!(
+        property.element_size().read().await? == 4
+            && property.array_dim().read().await? == 1
+            && property.zfield().cast_flags().await?.contains(K::CASTCLASS_FIntProperty)
+            && (0..=size - 4).contains(&offset),
+        "Shared Core progression field layout"
+    );
+    Ok(owner.target() + offset as u64)
+}
+
+pub(crate) struct HighestCoreTier {
+    owner: live::Reference,
+    address: u64,
+}
+
+impl HighestCoreTier {
+    pub(crate) async fn bind(ctx: &Ctx, state: u64) -> Result<Self> {
+        let owner = live::Reference::bind(ctx, state, "BaseCoreReplicationHelper").await?;
+        let address = highest_address(ctx, &owner).await?;
+        Ok(Self {
+            owner,
+            address,
+        })
+    }
+
+    pub(crate) async fn upgraded(&self, ctx: &Ctx) -> Result<bool> {
+        self.owner.check(ctx).await?;
+        let tier: i32 = ctx.read(self.address).await?;
+        ensure!(
+            (-1..64).contains(&tier) && ctx.read::<i32>(self.address).await? == tier,
+            "Shared Core progression changed or is invalid"
+        );
+        self.owner.check(ctx).await?;
+        // The initial Core is tier index zero, which the game displays as Level 1.
+        Ok(tier > 0)
+    }
+}
+
 impl Cores {
     pub(super) async fn bind(ctx: &Ctx, state: u64) -> Result<Self> {
         let owner = live::Reference::bind(ctx, state, "BaseCoreReplicationHelper").await?;
@@ -174,18 +217,7 @@ impl Cores {
         let level = level.offset_internal().read().await? as usize;
         let capacity = capacity.offset_internal().read().await? as usize;
         ensure!(level < stride && capacity + 4 <= stride, "Core record bounds");
-        let highest = async {
-            let property = field(ctx, owner.target.0.class, "HighestBaseCoreLevelEverBeen").await?;
-            ensure!(
-                property.element_size().read().await? == 4
-                    && property.zfield().cast_flags().await?.contains(K::CASTCLASS_FIntProperty),
-                "Shared Core progression field layout"
-            );
-            let offset = property.offset_internal().read().await? as u64;
-            Ok::<_, anyhow::Error>(owner.target() + offset)
-        }
-        .await
-        .ok();
+        let highest = highest_address(ctx, &owner).await.ok();
         Ok(Self {
             owner,
             highest,

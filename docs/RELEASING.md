@@ -13,8 +13,6 @@ Routine Windows CI checks development builds. Run **Windows package verification
 5. When a change affects the game's integration with the overlay or changes the supported game version, run the candidate's bounded `--self-test-reader ABSOLUTE-PRIVATE-DIRECTORY` diagnostic against the supported running game. Verify the affected game features. Run the relevant app checks for changes limited to desktop behavior. Those changes do not require a loaded game world. Record the supported game build, live checks, untested conditions and CI links in the internal release acceptance record. Keep captures and caches private.
 6. Review public content and all Git history again, including any newly added binary assets. Review the documented maintenance exception in deny.toml. Keep unsigned distribution and its SmartScreen guidance explicit. Verify offline first-run extraction, Rust licence notices, an empty asset cache, cache reuse and setup cancellation before publication.
 
-When the supported game version changes, run the candidate's bounded `--self-test-recipe-identity ABSOLUTE-PRIVATE-DIRECTORY` diagnostic on the supported loaded game and verify pin restoration after an overlay restart and a switch between local worlds. Confirm that each world restores only its own choices and fetches progress fresh. A failed existing feature blocks draft preparation; listing the regression as a limitation does not satisfy this gate.
-
 The build uses locked dependencies, static Visual C++ runtime linkage, thin LTO, one code-generation unit and stripped symbols. It remaps source and cache paths. ZIP entry ordering and timestamps are stable; compiler output can vary across SDK and toolchain environments.
 
 ## Public-repository checks
@@ -36,11 +34,12 @@ After reviewing and committing the candidate, create an annotated version tag on
 | Release channel | Dispatch branch | Tag format |
 | --- | --- | --- |
 | Stable | main | vMAJOR.MINOR.PATCH |
+| Beta | main | vMAJOR.MINOR.PATCH-beta.N |
 | Update 3 preview | update3 | vMAJOR.MINOR.PATCH-update3.N |
 
-Manually dispatch **Prepare draft release** from the appropriate branch with the existing tag and the release checks confirmation. The workflow rejects missing tags, tags outside that branch's history and packages whose app version differs from the selected tag. It builds and tests the tagged source and creates an **unpublished draft**. Update 3 drafts are marked **Pre-release** and cannot replace the latest stable release. The branch and tag rules are covered by the offline Test-ReleasePolicy.ps1 check.
+Manually dispatch **Prepare draft release** from the appropriate branch with the existing tag and the release checks confirmation. The workflow rejects missing tags, tags outside that branch's history and packages whose app version differs from the selected tag. It builds and tests the tagged source and creates an **unpublished draft**. The workflow marks beta and Update 3 drafts as **Pre-release**. After publication, the latest stable release stays in place and automatic update checks continue to use it. The branch and tag rules are covered by the offline Test-ReleasePolicy.ps1 check.
 
-Repeated creation fails when a release already exists. The ordinary CI workflow has read-only repository permissions; only the final draft job gets contents:write.
+If the asset upload is interrupted, rerun the draft job for the same tag. It resumes the matching unpublished draft, preserves its notes, and checks the SHA-256 digest of each attached file. The ordinary CI workflow has read-only repository permissions. Only the final draft job gets contents:write.
 
 Review the downloaded archive, checksums, release notes and supported public game version. Public release notes describe the features, improvements and fixes included in the release. Keep verification results, CI links, test counts, commit provenance and preparation instructions in the internal acceptance record. Put material user-facing requirements and known product limitations in the compatibility or support documentation. Publishing the draft requires explicit owner approval; draft preparation never publishes it.
 
