@@ -417,8 +417,8 @@ pub(super) fn rows(c: &Catalogue, p: &Progress, tab: Tab, query: &str) -> Vec<Ro
     if tab.search_enabled() && !query.is_empty() {
         let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
         result.retain(|row| {
-            let searchable = format!("{} {}", row.title, row.summary).to_lowercase();
-            terms.iter().all(|term| searchable.contains(term))
+            let title = row.title.to_lowercase();
+            terms.iter().all(|term| title.contains(term))
         });
     }
     if tab == Tab::Corporations {
@@ -1360,9 +1360,46 @@ mod tests {
     }
 
     #[test]
+    fn production_search_matches_names_without_matching_inputs_or_producers() {
+        let (mut catalogue, progress) = fixture();
+        catalogue.buildings.get_mut("v1").unwrap().name = "Compounder".into();
+        catalogue.items.insert(
+            "calcium".into(),
+            Item {
+                raw_food: false,
+                name: "Calcium Powder".into(),
+                description: None,
+                icon: String::new(),
+            },
+        );
+
+        let recipe = catalogue.recipes.get_mut("base").unwrap();
+        recipe.name = "Aerogel".into();
+        recipe.inputs.push(Amount {
+            item: "calcium".into(),
+            quantity: 4,
+        });
+
+        let results = rows(&catalogue, &progress, Tab::Production, "  cAlC powder  ");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "Calcium Powder");
+        assert!(rows(&catalogue, &progress, Tab::Production, "Compounder").is_empty());
+        assert!(rows(&catalogue, &progress, Tab::Production, "aerogel calc").is_empty());
+
+        let results = rows(&catalogue, &progress, Tab::Production, "aero");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "Aerogel");
+        assert!(results[0].summary.contains("Compounder"));
+        assert!(results[0].summary.contains("Calcium Powder"));
+        let buildings = rows(&catalogue, &progress, Tab::Buildings, "Compounder");
+        assert_eq!(buildings.len(), 1);
+        assert_eq!(buildings[0].title, "Compounder");
+    }
+
+    #[test]
     fn exact_recipe_variants_respect_building_version_and_research() {
         let (c, mut progress) = fixture();
-        let search = |p: &Progress| rows(&c, p, Tab::Production, "sheet furnace");
+        let search = |p: &Progress| rows(&c, p, Tab::Production, "heat sheet");
         let initial = search(&progress);
         assert_eq!(initial.len(), 1);
         assert!(initial[0].locked);
