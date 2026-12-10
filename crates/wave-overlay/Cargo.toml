@@ -20,7 +20,7 @@ starrupture-observation-model = { path = "../observation-model" }
 starrupture-overlay-reader = { path = "../reader" }
 starrupture-wave-core = { path = "../wave-core" }
 starrupture-assets = { path = "../assets" }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Networking_WinHttp",
     "Win32_Security",
