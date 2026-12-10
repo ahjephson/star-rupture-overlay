@@ -99,11 +99,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_BRANCH: ${{ github.ref_name }}
-        run: |
-          . ./scripts/Release-Policy.ps1
-          $policy = Confirm-ReleaseTag -Tag $env:RELEASE_TAG -Branch $env:RELEASE_BRANCH
-          $assets = @(Get-ChildItem release-files -File | ForEach-Object FullName)
-          $arguments = @('release', 'create', $policy.Tag) + $assets + @('--verify-tag', '--draft', '--target', $policy.Commit, '--title', "StarRupture Overlay $($policy.Tag)", '--notes', 'Portable Windows x64 candidate. Review the changelog, supported game version, live verification and checksums before publishing. Unsigned executable; checksums establish integrity, not publisher identity.')
-          if ($policy.Prerelease) { $arguments += @('--prerelease', '--latest=false') }
-          gh @arguments
-          if ($LASTEXITCODE -ne 0) { throw 'Draft creation failed; existing releases were not overwritten.' }
+        run: ./scripts/Complete-ReleaseDraft.ps1 -Tag $env:RELEASE_TAG -Branch $env:RELEASE_BRANCH -AssetDirectory release-files

@@ -39,7 +39,7 @@ After reviewing and committing the candidate, create an annotated version tag on
 
 Manually dispatch **Prepare draft release** from the appropriate branch with the existing tag and the release checks confirmation. The workflow rejects missing tags, tags outside that branch's history and packages whose app version differs from the selected tag. It builds and tests the tagged source and creates an **unpublished draft**. The workflow marks beta and Update 3 drafts as **Pre-release**. After publication, the latest stable release stays in place and automatic update checks continue to use it. The branch and tag rules are covered by the offline Test-ReleasePolicy.ps1 check.
 
-Repeated creation fails when a release already exists. The ordinary CI workflow has read-only repository permissions; only the final draft job gets contents:write.
+If the asset upload is interrupted, rerun the draft job for the same tag. It resumes the matching unpublished draft, preserves its notes, and checks the SHA-256 digest of each attached file. The ordinary CI workflow has read-only repository permissions. Only the final draft job gets contents:write.
 
 Review the downloaded archive, checksums, release notes and supported public game version. Public release notes describe the features, improvements and fixes included in the release. Keep verification results, CI links, test counts, commit provenance and preparation instructions in the internal acceptance record. Put material user-facing requirements and known product limitations in the compatibility or support documentation. Publishing the draft requires explicit owner approval; draft preparation never publishes it.
 
