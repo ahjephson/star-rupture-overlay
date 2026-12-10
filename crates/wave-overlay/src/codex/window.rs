@@ -148,7 +148,6 @@ impl Drop for Font {
 pub(super) struct Window {
     pub hwnd: HWND,
     state: Box<State>,
-    game_focused: bool,
 }
 
 #[derive(Clone)]
@@ -412,7 +411,7 @@ impl State {
 }
 
 impl Window {
-    pub fn open(
+    pub fn new(
         game: HWND,
         prepared: Arc<Prepared>,
         progress: Arc<Progress>,
@@ -513,7 +512,6 @@ impl Window {
         let result = Self {
             hwnd,
             state,
-            game_focused: false,
         };
         // SAFETY: The child Edit lives as long as its parent. All message arguments are local or scalar.
         unsafe {
@@ -573,7 +571,11 @@ impl Window {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
             (*ptr).edit = edit;
             (*ptr).clear_search = clear_search;
-            SetLayeredWindowAttributes(hwnd, TRANSPARENT_COLOUR, 236, LWA_ALPHA | LWA_COLORKEY);
+            ensure!(
+                SetLayeredWindowAttributes(hwnd, TRANSPARENT_COLOUR, 236, LWA_ALPHA | LWA_COLORKEY)
+                    != 0,
+                "Unable to configure Codex window transparency"
+            );
             let points = scale.points(outline(0, 0, WIDTH, HEIGHT));
             let region = CreatePolygonRgn(points.as_ptr(), points.len() as i32, WINDING);
             if !region.is_null() {
@@ -591,9 +593,6 @@ impl Window {
                     DeleteObject(region);
                 }
             }
-            ShowWindow(hwnd, SW_SHOW);
-            SetForegroundWindow(hwnd);
-            SetFocus(edit);
         }
         Ok(result)
     }
@@ -653,17 +652,11 @@ impl Window {
         unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
     }
 
-    pub fn visible(&self) -> bool {
-        // SAFETY: The HWND is owned by this window.
-        unsafe { IsWindowVisible(self.hwnd) != 0 }
-    }
-
     pub fn close_requested(&self) -> bool {
         self.state.close_requested
     }
 
     pub fn hide(&mut self, game: HWND, pid: u32) {
-        self.game_focused = false;
         self.state.close_requested = false;
         self.state.close_pressed = None;
         self.state.hover = None;
@@ -685,51 +678,41 @@ impl Window {
         }
     }
 
-    pub fn show(&mut self, game: HWND) {
-        let focus = self.focus_target();
-        // SAFETY: The parent and child HWNDs are live; native messages retain no Rust borrow.
-        unsafe {
-            let mut anchor = POINT::default();
-            let mut client = RECT::default();
-            if GetClientRect(game, &mut client) != 0 && ClientToScreen(game, &mut anchor) != 0 {
-                let x = anchor.x + (client.right - self.state.scale.pixels(WIDTH)) / 2;
-                let y = anchor.y + (client.bottom - self.state.scale.pixels(HEIGHT)) / 2;
-                SetWindowPos(
-                    self.hwnd,
-                    null_mut(),
-                    x,
-                    y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+    pub fn show(&self, game: HWND, backdrop: HWND) -> bool {
+        let mut anchor = POINT::default();
+        let mut client = RECT::default();
+        // SAFETY: The game is borrowed for geometry queries and only the owned Codex moves.
+        let positioned = unsafe {
+            if GetClientRect(game, &mut client) == 0 || ClientToScreen(game, &mut anchor) == 0 {
+                return false;
             }
-            ShowWindow(self.hwnd, SW_SHOW);
-            SetForegroundWindow(self.hwnd);
-            SetFocus(focus);
-        }
+            let x = anchor.x + (client.right - self.state.scale.pixels(WIDTH)) / 2;
+            let y = anchor.y + (client.bottom - self.state.scale.pixels(HEIGHT)) / 2;
+            SetWindowPos(
+                self.hwnd,
+                null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            ) != 0
+        };
+        positioned && self.focus(game, backdrop)
     }
 
-    pub fn follow_focus(&mut self, game: HWND) {
-        let focused = crate::compass::focused(game);
-        if focused && !self.game_focused {
-            // SAFETY: Only reclaim input after the game itself becomes foreground.
-            unsafe {
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_TOP,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-                if SetForegroundWindow(self.hwnd) != 0 {
-                    SetFocus(self.focus_target());
-                }
-            }
+    pub fn focus(&self, game: HWND, backdrop: HWND) -> bool {
+        if !crate::stacking::follow_companion(self.hwnd, backdrop, game) {
+            return false;
         }
-        self.game_focused = focused;
+        // SAFETY: The panel and its focus target are owned by this UI thread.
+        unsafe {
+            if GetForegroundWindow() != self.hwnd && SetForegroundWindow(self.hwnd) == 0 {
+                return false;
+            }
+            SetFocus(self.focus_target());
+        }
+        true
     }
 
     fn focus_target(&self) -> HWND {

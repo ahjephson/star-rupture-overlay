@@ -32,6 +32,17 @@ pub(super) fn follow_companion(overlay: HWND, anchor: HWND, game: HWND) -> bool 
     follow(overlay, anchor, game, || unsafe { GetForegroundWindow() })
 }
 
+/// Temporarily hide a promoted Codex when neither it nor the game has focus.
+pub(super) fn suspend_topmost_codex(codex: HWND, backdrop: HWND) {
+    // SAFETY: Both HWNDs belong to the Codex on this UI thread.
+    unsafe {
+        if topmost(codex) || topmost(backdrop) {
+            hide_and_demote(codex);
+            hide_and_demote(backdrop);
+        }
+    }
+}
+
 fn follow(overlay: HWND, anchor: HWND, game: HWND, foreground: impl Fn() -> HWND) -> bool {
     // SAFETY: Only the overlay HWND is moved or hidden. Game and anchor HWNDs are borrowed
     // for native queries and no pointers are retained across message dispatch.
@@ -553,6 +564,57 @@ pub(super) fn self_test() -> Result<(), Box<dyn std::error::Error>> {
                 && GetWindowLongPtrW(hud.0, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0,
             "accidental HUD promotion recovered",
         )?;
+        let backdrop = create(-30000, -30000, 1000, 800, normal | WS_EX_LAYERED)?;
+        let codex = create(-29920, -29920, 840, 640, WS_EX_TOOLWINDOW | WS_EX_LAYERED)?;
+        let show_codex = || follow(codex.0, backdrop.0, game.0, || game.0);
+        let codex_is_above_backdrop = || {
+            IsWindowVisible(codex.0) != 0
+                && IsWindowVisible(backdrop.0) != 0
+                && topmost(codex.0) == topmost(backdrop.0)
+                && above(codex.0, backdrop.0)
+                && above(backdrop.0, game.0)
+        };
+        require(
+            follow_game(backdrop.0, game.0) && show_codex() && codex_is_above_backdrop(),
+            "Codex opens above the normal game backdrop",
+        )?;
+        ShowWindow(codex.0, SW_HIDE);
+        ShowWindow(backdrop.0, SW_HIDE);
+        require(
+            raise(game.0, HWND_TOPMOST)
+                && follow_game_with_foreground(backdrop.0, game.0, || game.0)
+                && show_codex()
+                && codex_is_above_backdrop(),
+            "Codex opens above the topmost game backdrop",
+        )?;
+        suspend_topmost_codex(codex.0, backdrop.0);
+        require(
+            IsWindowVisible(codex.0) == 0
+                && IsWindowVisible(backdrop.0) == 0
+                && !topmost(codex.0)
+                && !topmost(backdrop.0),
+            "switching away hides and demotes the topmost Codex and backdrop",
+        )?;
+        require(
+            follow_game_with_foreground(backdrop.0, game.0, || game.0)
+                && show_codex()
+                && codex_is_above_backdrop(),
+            "retained Codex reopens above the topmost game backdrop",
+        )?;
+        ShowWindow(codex.0, SW_HIDE);
+        ShowWindow(backdrop.0, SW_HIDE);
+        require(
+            raise(game.0, HWND_NOTOPMOST)
+                && follow_game(backdrop.0, game.0)
+                && show_codex()
+                && codex_is_above_backdrop(),
+            "retained Codex reopens in the normal game window band",
+        )?;
+        ShowWindow(backdrop.0, SW_HIDE);
+        require(
+            !show_codex() && IsWindowVisible(codex.0) == 0,
+            "Codex cannot show against an unavailable backdrop",
+        )?;
         game.close();
         require(!follow_game(hud.0, game.0) && IsWindowVisible(hud.0) == 0, "destroyed target")?;
         require(foreground == GetForegroundWindow(), "foreground focus preserved")?;
@@ -563,7 +625,8 @@ pub(super) fn self_test() -> Result<(), Box<dyn std::error::Error>> {
                 "gameRead": false,
                 "actualWindowsModified": false,
                 "visibleHudLaunched": false,
-                "offscreenOwnedFixtures": 5,
+                "offscreenOwnedFixtures": 7,
+                "codexBackdropOrdering": true,
                 "otherMonitor": true,
                 "overlappingWindow": true,
                 "partialCover": true,

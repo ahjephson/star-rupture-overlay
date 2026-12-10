@@ -512,25 +512,27 @@ impl Panel {
         let Some(progress) = reading.progress else {
             return;
         };
-        if self.open && self.window.as_ref().is_some_and(|window| !window.visible()) {
-            self.close();
-        }
-        if let Some(window) = &mut self.window
-            && self.open
+        // SAFETY: Foreground is borrowed only to inspect the focus of this pair of windows.
+        let codex_focused = self.open && unsafe { GetForegroundWindow() } == self.window_handle();
+        if self.open
+            && let (Some(window), Some(backdrop)) = (&mut self.window, &mut self.backdrop)
         {
-            if let Some(backdrop) = &mut self.backdrop {
-                backdrop.resize(game);
-                if crate::compass::focused(game) {
-                    crate::stacking::follow_game(backdrop.hwnd, game);
+            backdrop.resize(game);
+            if focused {
+                if !crate::stacking::follow_game(backdrop.hwnd, game)
+                    || !window.focus(game, backdrop.hwnd)
+                {
+                    self.close();
+                    self.window_failed = true;
+                    return;
                 }
+            } else if !codex_focused {
+                crate::stacking::suspend_topmost_codex(window.hwnd, backdrop.hwnd);
             }
-            window.follow_focus(game);
             window.update(progress.clone());
             window.pins(tracker.as_ref(), pid);
         }
         let pin_request = self.requested_item.is_some() && codex_enabled;
-        // SAFETY: Foreground is borrowed only to validate this explicit click request.
-        let codex_focused = self.open && unsafe { GetForegroundWindow() } == self.window_handle();
         if self.requested.is_some() && !(in_game || (pin_request && (focused || codex_focused))) {
             self.close();
             return;
@@ -545,39 +547,43 @@ impl Panel {
                 window.open_item(item, true);
                 return;
             }
-            self.opened_from_pin = item.is_some();
-            self.backdrop = Backdrop::open(game, cursor.clone());
-            if self.backdrop.is_none() {
-                self.window_failed = true;
-                return;
-            }
+            let opened_from_pin = item.is_some();
             if self.window.as_ref().is_some_and(|window| !window.matches_game_scale(game)) {
                 self.window = None;
             }
-            if let Some(window) = &mut self.window {
-                window.update(progress);
-                if let Some(item) = &item {
-                    window.open_item(item, false);
-                }
-                window.pins(tracker.as_ref(), pid);
-                window.show(game);
-            } else {
-                match Window::open(game, reading.catalogue, progress, cursor, item) {
-                    Ok(mut window) => {
-                        window.pins(tracker.as_ref(), pid);
-                        self.window = Some(window);
+            let window = match &mut self.window {
+                Some(window) => {
+                    window.update(progress);
+                    if let Some(item) = &item {
+                        window.open_item(item, false);
                     }
-                    Err(error) => {
-                        eprintln!("Codex: {error:#}");
-                        self.window_failed = true;
-                        self.backdrop = None;
-                        return;
+                    window
+                }
+                slot => {
+                    match Window::new(game, reading.catalogue, progress, cursor.clone(), item) {
+                        Ok(window) => slot.insert(window),
+                        Err(error) => {
+                            eprintln!("Codex: {error:#}");
+                            self.window_failed = true;
+                            return;
+                        }
                     }
                 }
+            };
+            window.pins(tracker.as_ref(), pid);
+            let Some(backdrop) = Backdrop::open(game, cursor) else {
+                self.window_failed = true;
+                return;
+            };
+            if !window.show(game, backdrop.hwnd) {
+                drop(backdrop);
+                window.hide(game, pid);
+                self.window_failed = true;
+                return;
             }
-            if let (Some(backdrop), Some(window)) = (&self.backdrop, &self.window) {
-                backdrop.bind_codex(window.hwnd);
-            }
+            backdrop.bind_codex(window.hwnd);
+            self.backdrop = Some(backdrop);
+            self.opened_from_pin = opened_from_pin;
             self.window_failed = false;
             self.open = true;
             eprintln!("Codex opened in {} ms.", requested.elapsed().as_millis());
