@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.1
+
+Supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**, on Windows x64.
+
+- The Wave Timer now works when you join a multiplayer game as a guest. Countdown seconds align more closely with in-game warnings and stage changes.
+- The minimap now reads terrain in guest worlds once you unlock the in-game map. It also stays visible above the blur when you open the Codex.
+- Turn on **Remember pins in guest mode** in **Settings → Pinned requirements** to keep one shared pin list across worlds you join. This is off by default. Single-player and hosted worlds each keep their own list.
+- Codex search matches displayed names. To browse a machine's recipes, open its **Produced items** list in Buildings.
+- Fixed Codex opening and closing issues that could leave gameplay blurred or mouse input captured.
+
 ## 1.4.1-beta.1
 
 This Windows x64 beta supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**.
