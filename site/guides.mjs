@@ -146,4 +146,14 @@ export const pages = [
 <p>If the recipe pin is unavailable, check preparation progress in <strong>Settings &gt; Recipe tracker</strong>. If the overlay does not connect, check the supported game build in <strong>About</strong>. Try Borderless mode if the HUD is hidden.</p>
 <p><a href="downloads.html">Back to downloads</a></p>`,
   },
+  {
+    slug: 'privacy', nav: 'Privacy policy', title: 'Privacy policy', eyebrow: 'STARRUPTURE OVERLAY',
+    description: 'How StarRupture Overlay uses gameplay information, stores settings and checks for updates.',
+    body: `<p>Last updated <time datetime="2026-12-11">11 December 2026</time>.</p>
+<h2>Gameplay information</h2><p>StarRupture Overlay, published by Alex Jephson, reads information from the running Steam edition of StarRupture on your PC. It uses that information to display timers, the compass, minimap, Codex, pinned requirements and rail tooltips. The compass reads your in-game player name to find your personal map marker. Gameplay readings and player names stay on your PC.</p>
+<h2>Settings and app data</h2><p>The overlay saves your preferences, remembered pins and caches on your PC so they are available the next time you run it. These files remain until you clear the relevant app data or remove them. Exit the overlay before deleting any of its local files. Deleting them can reset settings, remove remembered pins and cause the overlay to rebuild its cache.</p>
+<h2>Update checks</h2><p>When the overlay checks for updates, it requests the latest public release information from GitHub. GitHub receives normal connection information such as your IP address. The request contains no gameplay data. You can turn off automatic checks or start a manual check under <strong>Settings &gt; Updates</strong>. GitHub explains how it handles requests in its <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">privacy statement</a>.</p>
+<h2>Diagnostics and support</h2><p><strong>Save diagnostics</strong> creates a report at the location you choose. It includes the overlay and game versions, whether you are playing solo, hosting or joining as a guest, and the status of enabled overlay panels. The report omits player and world names, local paths and raw logs. You choose whether to share it. GitHub handles information you post there under its own privacy statement.</p>
+<h2>Contact</h2><p>Use the <a href="help.html">overlay support page</a> for questions about this policy or information you have shared. Keep personal information out of public support reports.</p>`,
+  },
 ];

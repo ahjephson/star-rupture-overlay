@@ -169,6 +169,7 @@
 .downloads>h2{margin-bottom:24px}
 .download-current{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:24px}
 .download-current .release-note,.guide-prose .guide-download .release-note{margin:9px 0 0}
+.footer-links{display:flex;flex-wrap:wrap;align-content:flex-start;gap:8px 22px;color:var(--muted)}
 .download-actions{flex-shrink:0}
 .download-compatibility{display:flex;flex-wrap:wrap;gap:6px 26px;margin:12px 0 0;padding:10px 14px;border:1px solid var(--line);border-radius:5px;font-size:13px}
 .download-compatibility div{display:flex;flex-wrap:wrap;gap:0 8px}
