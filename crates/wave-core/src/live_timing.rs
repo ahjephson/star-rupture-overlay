@@ -37,6 +37,47 @@ pub fn live_wave_timing(w: &WaveObservation, clock: f64) -> WaveTiming {
     if w.specific_pause || w.actor_paused {
         return unknown(w, "wave_specific_pause_or_unknown");
     }
+    if let Some(replicated) = w.replicated {
+        let remaining = (replicated.deadline_seconds - clock).max(0.0);
+        if !replicated.deadline_seconds.is_finite()
+            || replicated.deadline_seconds < 0.0
+            || remaining > 86400.0
+            || !matches!(
+                replicated.phase,
+                Phase::Waiting | Phase::Moving | Phase::Fadeout | Phase::Growback
+            )
+        {
+            return unknown(w, "invalid_replicated_wave");
+        }
+        let fadeout_duration = replicated.fadeout_duration_seconds.filter(|duration| {
+            replicated.phase == Phase::Fadeout
+                && (7.0..=86400.0).contains(duration)
+                && remaining <= *duration + 1.0
+        });
+        // The first standard rupture has a 2400-second world deadline and a
+        // separate in-game warning. Later standard cycles have a two-minute Pre-wave.
+        let phase = if replicated.phase == Phase::Waiting
+            && replicated.deadline_seconds > 2401.0
+            && remaining <= HEAT_SETTINGS.pre_wave_duration
+        {
+            Phase::PreWave
+        } else {
+            replicated.phase
+        };
+        return WaveTiming {
+            phase,
+            rupture_remaining_seconds: matches!(phase, Phase::Waiting | Phase::PreWave)
+                .then_some(remaining),
+            next_phase_remaining_seconds: Some(
+                fadeout_duration.map_or(remaining, |duration| remaining.min(duration)),
+            ),
+            fadeout_duration_seconds: fadeout_duration,
+            rupture_verification: Verification::ConditionalEstimate,
+            stage_verification: Verification::ConditionalEstimate,
+            timing_reason: "replicated_wave_deadline",
+            ..WaveTiming::default()
+        };
+    }
     let configuration = w.configuration.filter(|c| {
         c.native_control_flow_verified
             && c.interval_includes_warning

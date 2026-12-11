@@ -1,5 +1,5 @@
 //! Update 3 map markers and connected zipline endpoints, sampled on the reader worker.
-use super::{Resident, strong_stamp};
+use super::{Resident, StrongStamp, strong_stamp};
 use crate::path;
 use anyhow::{Context, Result, ensure};
 use jmap_dumper::{
@@ -190,7 +190,7 @@ impl Resident {
         self.landmarks.refreshed = Some(now);
     }
 
-    pub(super) async fn map_buildings(&self) -> Result<[Vec<[f64; 2]>; 3]> {
+    pub(super) async fn map_replication_helper(&self) -> Result<(u64, StrongStamp)> {
         let ctx = &self.ctx;
         let slot = self.state
             + self.record.offset("Chimera.CrGameStateBase", "MapMenuDataReplicationHelper")?;
@@ -198,8 +198,16 @@ impl Resident {
         let allocation = strong_stamp(ctx, map).await?;
         ensure!(
             path(ctx, allocation.basic.class).await?
-                == "/Script/Chimera.CrMapMenuDataReplicationHelper"
+                == "/Script/Chimera.CrMapMenuDataReplicationHelper",
+            "Map replicator type"
         );
+        Ok((slot, allocation))
+    }
+
+    pub(super) async fn map_buildings(&self) -> Result<[Vec<[f64; 2]>; 3]> {
+        let ctx = &self.ctx;
+        let (slot, allocation) = self.map_replication_helper().await?;
+        let map = allocation.basic.address;
         let container = map
             + self
                 .record

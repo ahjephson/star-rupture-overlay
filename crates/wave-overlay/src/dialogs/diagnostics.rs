@@ -272,6 +272,7 @@ pub fn self_test(directory: &Path) -> Result<()> {
         unsafe { SendDlgItemMessageW(window, 157, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize,
         "Double-click pinning default changed"
     );
+    ensure!(!checked(window, REMEMBER_GUEST_PINS), "Guest pin persistence default changed");
     // Exercise the native control using only this diagnostic thread's keyboard state
     // and messages to our owned child HWND; no desktop input is injected.
     {
@@ -466,6 +467,7 @@ pub fn self_test(directory: &Path) -> Result<()> {
             },
         );
         SendDlgItemMessageW(window, 157, BM_SETCHECK, BST_UNCHECKED as usize, 0);
+        SendDlgItemMessageW(window, REMEMBER_GUEST_PINS, BM_SETCHECK, BST_CHECKED as usize, 0);
         SendDlgItemMessageW(window, 152, CB_SETCURSEL, 2, 0);
         SendDlgItemMessageW(window, 153, CB_SETCURSEL, 2, 0);
         text(window, 183, "50");
@@ -513,7 +515,8 @@ pub fn self_test(directory: &Path) -> Result<()> {
             && recipe.modifiers == 3
             && recipe.position == 2
             && recipe.scale == 125
-            && !recipe.double_click_pin,
+            && !recipe.double_click_pin
+            && recipe.remember_guest_pins,
         "Recipe preferences did not round trip through native controls"
     );
     let mut disabled = context.preferences.get();

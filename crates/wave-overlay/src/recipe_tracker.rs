@@ -520,6 +520,7 @@ impl Panel {
         Ok(())
     }
     pub fn shortcut(&mut self, owner: HWND, game: HWND, settings: RecipeSettings) {
+        self.control.set_remember_guest_pins(settings.remember_guest_pins && settings.enabled);
         self.setup_enabled.store(settings.enabled, std::sync::atomic::Ordering::Relaxed);
         self.refresh_setup();
         // Hotkeys are delivered to the main window, even though the panel is separate.

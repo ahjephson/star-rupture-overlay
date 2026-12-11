@@ -6,8 +6,8 @@ use anyhow::{Context, Result, ensure};
 use jmap_dumper::mem::Ctx;
 #[derive(Clone, Copy)]
 pub(super) struct BooleanField {
-    offset: u64,
-    mask: u8,
+    pub(super) offset: u64,
+    pub(super) mask: u8,
 }
 impl BooleanField {
     pub async fn read(self, ctx: &Ctx, address: u64) -> Result<bool> {

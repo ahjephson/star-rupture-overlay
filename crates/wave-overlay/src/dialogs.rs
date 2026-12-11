@@ -415,6 +415,7 @@ fn selected(state: &State) -> Preferences {
                 double_click_pin: SendDlgItemMessageW(state.window.get(), 157, BM_GETCHECK, 0, 0)
                     as u32
                     == BST_CHECKED,
+                remember_guest_pins: checked(state.window.get(), REMEMBER_GUEST_PINS),
                 key,
                 modifiers,
                 position: SendDlgItemMessageW(state.window.get(), 152, CB_GETCURSEL, 0, 0)
@@ -771,6 +772,13 @@ fn settings_init(state: &State) {
     unsafe {
         SendDlgItemMessageW(window, 150, BM_SETCHECK, usize::from(recipe.enabled), 0);
         SendDlgItemMessageW(window, 157, BM_SETCHECK, usize::from(recipe.double_click_pin), 0);
+        SendDlgItemMessageW(
+            window,
+            REMEMBER_GUEST_PINS,
+            BM_SETCHECK,
+            usize::from(recipe.remember_guest_pins),
+            0,
+        );
 
         for (id, labels) in [
             (152, vec!["Upper right", "Middle right", "Lower right", "Left"]),
@@ -881,7 +889,9 @@ fn settings_init(state: &State) {
     refresh_settings_page(state);
     dirty(state);
 }
-const RECIPE_FIELDS: [i32; 11] = [151, 152, 153, 154, 157, 166, 167, 168, 171, 172, 173];
+const REMEMBER_GUEST_PINS: i32 = 239;
+const RECIPE_FIELDS: [i32; 12] =
+    [151, 152, 153, 154, 157, 166, 167, 168, 171, 172, 173, REMEMBER_GUEST_PINS];
 fn recipe_enablement(state: &State) {
     let window = state.window.get();
     let enabled =
@@ -1610,6 +1620,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     | 153
                     | 156
                     | 157
+                    | REMEMBER_GUEST_PINS
                     | 174
                     | 180
                     | 181

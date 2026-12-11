@@ -157,9 +157,7 @@ async fn attach(
             return Err(error);
         }
     };
-    let role = crate::recipe_pins::session_role(&live.context(), live.world_address())
-        .await
-        .unwrap_or_default();
+    let role = live.session_role();
     status(running(SessionDetails {
         game_build,
         role,
@@ -878,7 +876,9 @@ fn run_feature(
                     recipe_generation = request.generation;
                     recipe_due = Instant::now();
                 }
+                let guest = s.live.session_role() == SessionRole::Guest;
                 if recipe_binding.is_some()
+                    && (!guest || t.control.remember_guest_pins())
                     && !hub.recipes(s.epoch, |r| r.bound()).unwrap_or(true)
                     && Instant::now() >= identity_due
                 {
@@ -886,6 +886,19 @@ fn run_feature(
                     budget.renew(60000);
                     let result: Result<_> = async {
                         s.live.menu(&s.process, &s.base).await?;
+                        if guest {
+                            ensure!(
+                                crate::recipe_pins::session_role(
+                                    &s.live.context(),
+                                    s.live.world_address()
+                                )
+                                .await?
+                                    == SessionRole::Guest,
+                                "Guest session role changed"
+                            );
+                            s.live.menu(&s.process, &s.base).await?;
+                            return Ok(None);
+                        }
                         if identity_binding.is_none() && identity_attempts < 3 {
                             identity_attempts += 1;
                             identity_binding = Some(
@@ -909,12 +922,15 @@ fn run_feature(
                             )
                             .await?;
                         s.live.menu(&s.process, &s.base).await?;
-                        Ok(world)
+                        Ok(Some(world))
                     }
                     .await;
                     match result {
                         Ok(world) => {
-                            if let Some(result) = hub.recipes(s.epoch, |r| r.begin(world)) {
+                            if let Some(result) = hub.recipes(s.epoch, |r| match world {
+                                Some(world) => r.begin(world),
+                                None => r.begin_guest(&t.control),
+                            }) {
                                 result?;
                             }
                             identity_error = None;

@@ -178,6 +178,7 @@ struct Presentation {
 pub(super) struct Panel {
     window: HWND,
     surface: Option<Surface>,
+    backdrop: HWND,
     worker: Option<Worker>,
     last: Option<(Frame, POINT)>,
     incomplete_since: Option<Instant>,
@@ -250,11 +251,22 @@ impl Panel {
         self.paused = paused;
     }
 
+    pub(super) fn set_backdrop(&mut self, game: HWND, backdrop: HWND) {
+        if self.backdrop != backdrop {
+            self.backdrop = backdrop;
+            self.follow(game);
+        }
+    }
+
+    pub(super) fn has_backdrop(&self) -> bool {
+        !self.backdrop.is_null()
+    }
+
     pub(super) fn follow(&self, game: HWND) {
         if !self.window.is_null() && self.last.is_some() {
             // SAFETY: Borrow only this panel's retained handle for a visibility query.
             if unsafe { IsWindowVisible(self.window) } != 0 {
-                crate::stacking::follow_game(self.window, game);
+                crate::stacking::follow_hud(self.window, game, self.backdrop);
             }
         }
     }
@@ -456,7 +468,7 @@ impl Panel {
             self.last = Some((frame, dest));
         }
         if focused(game) {
-            crate::stacking::follow_game(self.window, game);
+            crate::stacking::follow_hud(self.window, game, self.backdrop);
         } else {
             self.follow(game);
         }
@@ -502,7 +514,7 @@ impl Panel {
             self.hide();
             return false;
         }
-        focused(game) && crate::stacking::follow_game(self.window, game)
+        focused(game) && crate::stacking::follow_hud(self.window, game, self.backdrop)
     }
 
     fn draw(

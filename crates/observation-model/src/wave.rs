@@ -189,7 +189,7 @@ impl HudPresenter {
         }
         let observation = Some(v.window.completed_ms);
         if self.observation != observation || self.seconds.is_none() {
-            let seconds = remaining.floor() as u64;
+            let seconds = remaining.ceil() as u64;
             if self.seconds.is_some_and(|p| seconds == p + 1) && self.pending != Some(seconds) {
                 self.pending = Some(seconds);
             } else {
@@ -209,7 +209,7 @@ impl HudPresenter {
         let seconds = self
             .clock
             .as_ref()
-            .map_or(self.seconds, |clock| Some(clock.remaining_at(now_ms).floor() as u64));
+            .map_or(self.seconds, |clock| Some(clock.remaining_at(now_ms).ceil() as u64));
         frame.frame(seconds, format)
     }
 }
@@ -281,12 +281,13 @@ fn presentation(value: Option<&Observation>, now_ms: u64, stale_after_ms: u64) -
     } else {
         (w.next_phase_remaining_seconds, w.stage_verification)
     };
+    let guest_estimate = w.timing_reason == "replicated_wave_deadline";
     if w.phase == Phase::Fadeout && verification.supported() {
         if let Some((label, shade, remaining)) = fadeout_presentation(w) {
             stage = label;
             colour = shade;
             time = Some(remaining);
-        } else {
+        } else if !guest_estimate {
             time = None;
         }
     }
@@ -304,7 +305,7 @@ fn presentation(value: Option<&Observation>, now_ms: u64, stale_after_ms: u64) -
 }
 pub fn hud(v: &Observation, now_ms: u64, stale_after_ms: u64) -> HudFrame {
     let frame = presentation(Some(v), now_ms, stale_after_ms);
-    let seconds = frame.remaining.map(|remaining| remaining.floor() as u64);
+    let seconds = frame.remaining.map(|remaining| remaining.ceil() as u64);
     frame.frame(seconds, CountdownFormat::default())
 }
 pub fn display(v: &Observation, now_ms: u64, stale_after_ms: u64) -> DisplayFrame {
@@ -421,6 +422,27 @@ mod tests {
         assert_ne!(style("PreWave").1, style("Fadeout").1);
     }
     #[test]
+    fn replicated_wave_uses_the_standard_countdown_labels() {
+        let mut v = source();
+        v.wave.timing_reason = "replicated_wave_deadline";
+        v.wave.rupture_verification = Verification::ConditionalEstimate;
+        v.wave.stage_verification = Verification::ConditionalEstimate;
+        v.wave.rupture_remaining_seconds = Some(60.0);
+        v.wave.next_phase_remaining_seconds = Some(60.0);
+        for (phase, label) in [
+            (Phase::Waiting, "Rupture in"),
+            (Phase::Moving, "Next stage in"),
+            (Phase::Fadeout, "Next stage in"),
+            (Phase::Growback, "Next stage in"),
+        ] {
+            v.wave.phase = phase;
+            let frame = hud(&v, 1000, 5000);
+            assert_eq!(frame.next_label, label);
+            assert_eq!(frame.countdown, "01:00");
+        }
+    }
+
+    #[test]
     fn fadeout_labels_follow_native_simulation_boundary_and_pause() {
         let mut v = source();
         v.wave.phase = Phase::Fadeout;
@@ -430,9 +452,9 @@ mod tests {
         for (index, (remaining, stage, countdown)) in [
             (80.0, "INCINERATING", "00:07"),
             (74.0, "INCINERATING", "00:01"),
-            (73.001, "INCINERATING", "00:00"),
+            (73.001, "INCINERATING", "00:01"),
             (73.0, "COOLING", "01:13"),
-            (72.999, "COOLING", "01:12"),
+            (72.999, "COOLING", "01:13"),
             (0.0, "COOLING", "00:00"),
         ]
         .into_iter()
@@ -477,7 +499,7 @@ mod tests {
         v.wave.rupture_verification = Verification::Verified;
         v.wave.rupture_remaining_seconds = Some(60.);
         assert_eq!(p.update(Some(&v), 1000, 5000).countdown, "01:00");
-        v.wave.rupture_remaining_seconds = Some(61.1);
+        v.wave.rupture_remaining_seconds = Some(60.9);
         v.window.completed_ms = 1100;
         assert_eq!(p.update(Some(&v), 1100, 5000).countdown, "01:00");
         assert_eq!(p.update(Some(&v), 1200, 5000).countdown, "01:00");
@@ -501,18 +523,20 @@ mod tests {
         assert_eq!(a.paused, Some(true));
     }
     #[test]
-    fn hud_matches_fractional_timer_whole_seconds_without_wall_time_projection() {
+    fn hud_rounds_up_until_the_deadline_without_wall_time_projection() {
         let mut v = source();
         v.wave.phase = Phase::PreWave;
         v.wave.next_phase_remaining_seconds = Some(10.82);
         v.wave.stage_verification = Verification::ProgressEstimate;
-        assert_eq!(hud(&v, 1000, 5000).countdown, "00:10");
-        assert_eq!(hud(&v, 4000, 5000).countdown, "00:10");
-        v.wave.next_phase_remaining_seconds = Some(0.99);
+        assert_eq!(hud(&v, 1000, 5000).countdown, "00:11");
+        assert_eq!(hud(&v, 4000, 5000).countdown, "00:11");
+        v.wave.next_phase_remaining_seconds = Some(0.68);
+        assert_eq!(hud(&v, 1000, 5000).countdown, "00:01");
+        v.wave.next_phase_remaining_seconds = Some(0.0);
         assert_eq!(hud(&v, 1000, 5000).countdown, "00:00");
         v.wave.phase = Phase::Waiting;
         v.wave.rupture_remaining_seconds = Some(60.99);
-        assert_eq!(hud(&v, 1000, 5000).countdown, "01:00");
+        assert_eq!(hud(&v, 1000, 5000).countdown, "01:01");
     }
     fn running_countdown() -> Observation {
         let mut v = source();
@@ -548,29 +572,34 @@ mod tests {
                 previous = frame.countdown;
             }
         }
-        assert_eq!(&ticks[..3], &[0, 550, 1550]);
-        assert!(ticks[1..].windows(2).all(|time| time[1] - time[0] == 1000), "{ticks:?}");
+        assert_eq!(ticks.len(), 9, "{ticks:?}");
+        assert_eq!(ticks[0], 0);
+        // The 50 ms polling step can observe a boundary on the following poll.
+        for (index, elapsed) in ticks[1..].iter().enumerate() {
+            let expected = 500 + index as u64 * 1000;
+            assert!((expected..=expected + 50).contains(elapsed), "{ticks:?}");
+        }
     }
 
     #[test]
     fn countdown_freezes_on_paused_unknown_or_late_samples_and_resumes_from_game_time() {
         let mut v = running_countdown();
         let mut presenter = HudPresenter::default();
-        assert_eq!(presenter.update(Some(&v), 1000, 5000).countdown, "02:00");
-        assert_eq!(presenter.update(Some(&v), 1800, 5000).countdown, "02:00");
+        assert_eq!(presenter.update(Some(&v), 1000, 5000).countdown, "02:01");
+        assert_eq!(presenter.update(Some(&v), 1800, 5000).countdown, "02:01");
         v.window.completed_ms = 2000;
         v.clocks.simulation_seconds = 200.1;
         v.pause.paused = Some(true);
-        assert_eq!(presenter.update(Some(&v), 3900, 5000).countdown, "02:00");
+        assert_eq!(presenter.update(Some(&v), 3900, 5000).countdown, "02:01");
         v.window.completed_ms = 4000;
         v.pause.paused = None;
-        assert_eq!(presenter.update(Some(&v), 5900, 5000).countdown, "02:00");
+        assert_eq!(presenter.update(Some(&v), 5900, 5000).countdown, "02:01");
         v.window.completed_ms = 6000;
         v.pause.paused = Some(false);
-        assert_eq!(presenter.update(Some(&v), 6000, 5000).countdown, "02:00");
+        assert_eq!(presenter.update(Some(&v), 6000, 5000).countdown, "02:01");
         v.window.completed_ms = 6300;
         v.clocks.simulation_seconds = 200.4;
-        assert_eq!(presenter.update(Some(&v), 6550, 5000).countdown, "01:59");
+        assert_eq!(presenter.update(Some(&v), 6550, 5000).countdown, "02:00");
         assert_eq!(presenter.update(Some(&v), 12_000, 5000).countdown, "--:--");
     }
 
@@ -578,7 +607,7 @@ mod tests {
     fn running_countdown_accepts_stage_changes_and_verified_corrections() {
         let mut v = running_countdown();
         let mut presenter = HudPresenter::default();
-        assert_eq!(presenter.update(Some(&v), 1000, 5000).countdown, "02:00");
+        assert_eq!(presenter.update(Some(&v), 1000, 5000).countdown, "02:01");
         v.window.completed_ms = 1260;
         v.clocks.simulation_seconds = 200.26;
         v.wave.rupture_remaining_seconds = Some(115.0);
@@ -595,7 +624,7 @@ mod tests {
         v.clocks.simulation_seconds = 200.76;
         v.wave.next_phase_remaining_seconds = Some(72.8);
         let frame = presenter.update(Some(&v), 1760, 5000);
-        assert_eq!((frame.stage, frame.countdown.as_str()), ("COOLING", "01:12"));
+        assert_eq!((frame.stage, frame.countdown.as_str()), ("COOLING", "01:13"));
     }
 
     #[test]

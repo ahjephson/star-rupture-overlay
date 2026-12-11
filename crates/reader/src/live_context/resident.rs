@@ -13,6 +13,7 @@ use starrupture_observation_model::observation::LiveContext;
 use std::path::Path as FilePath;
 #[path = "fog.rs"]
 mod fog;
+mod guest_wave;
 #[path = "landmarks.rs"]
 mod landmarks;
 #[path = "raid.rs"]
@@ -166,6 +167,8 @@ pub(crate) struct Resident {
     ctx: Ctx,
     anchors: Vec<StrongStamp>,
     wave_anchors: Option<[StrongStamp; 2]>,
+    role: crate::overlay_stream::SessionRole,
+    guest_wave: Option<guest_wave::Timer>,
     level: u64,
     persistent: u64,
     settings: u64,
@@ -252,12 +255,18 @@ impl Resident {
         }
         let last_sim = finite(ctx.read::<f64>(world + b.clocks.simulation_seconds).await?)?;
         let loading_screen = LoadingScreen::bind(&ctx, &record, world).await?;
+        let role = crate::recipe_pins::session_role(&ctx, world).await.unwrap_or_default();
+        let guest_wave = (role == crate::overlay_stream::SessionRole::Guest)
+            .then(|| guest_wave::Timer::new(&record).ok())
+            .flatten();
         let mut resident = Self {
             bindings: b,
             record,
             ctx,
             anchors,
             wave_anchors: None,
+            role,
+            guest_wave,
             level,
             persistent,
             settings,
@@ -507,6 +516,35 @@ impl Resident {
     }
     async fn terrain_layer(&self) -> Result<starrupture_observation_model::compass::TerrainLayer> {
         use starrupture_observation_model::compass::TerrainLayer;
+        let level = if self.role == crate::overlay_stream::SessionRole::Guest {
+            self.replicated_terrain_level().await?
+        } else {
+            self.local_terrain_level().await?
+        };
+        match level {
+            0 => Ok(TerrainLayer::Initial),
+            1 => Ok(TerrainLayer::Expanded),
+            _ => anyhow::bail!("Unsupported radiation level"),
+        }
+    }
+
+    async fn replicated_terrain_level(&self) -> Result<i32> {
+        let offset = self
+            .record
+            .offset("Chimera.CrMapMenuDataReplicationHelper", "CurrentRadiationLevelReplicated")?;
+        let (slot, allocation) = self.map_replication_helper().await?;
+        let map = allocation.basic.address;
+        let level: i32 = self.ctx.read(map + offset).await?;
+        ensure!(
+            self.ctx.read::<i32>(map + offset).await? == level
+                && self.ctx.read::<u64>(slot).await? == map
+                && strong_stamp(&self.ctx, map).await? == allocation,
+            "Replicated terrain layer changed during sampling"
+        );
+        Ok(level)
+    }
+
+    async fn local_terrain_level(&self) -> Result<i32> {
         let offset =
             self.record.offset("Chimera.CrRadiationBordersSubsystem", "CurrentRadiationLevel")?;
         let target =
@@ -525,14 +563,18 @@ impl Resident {
                 && self.ctx.read::<i32>(address + offset).await? == level,
             "Radiation subsystem changed during sampling"
         );
-        match level {
-            0 => Ok(TerrainLayer::Initial),
-            1 => Ok(TerrainLayer::Expanded),
-            _ => anyhow::bail!("Unsupported radiation level"),
-        }
+        Ok(level)
     }
+    pub(crate) fn session_role(&self) -> crate::overlay_stream::SessionRole {
+        self.role
+    }
+
     pub(crate) fn has_wave_bindings(&self) -> bool {
-        self.bindings.wave.is_some()
+        if self.role == crate::overlay_stream::SessionRole::Guest {
+            self.guest_wave.is_some()
+        } else {
+            self.bindings.wave.is_some()
+        }
     }
 
     async fn guard_wave(&self, anchors: &[StrongStamp; 2]) -> Result<()> {
@@ -552,6 +594,9 @@ impl Resident {
         process: &platform::Process,
         base: &RuntimeCache,
     ) -> Result<LiveContext> {
+        if self.role == crate::overlay_stream::SessionRole::Guest {
+            return self.guest_snapshot(process, base).await;
+        }
         self.menu(process, base).await?;
         if self.wave_anchors.is_none() {
             let wave =

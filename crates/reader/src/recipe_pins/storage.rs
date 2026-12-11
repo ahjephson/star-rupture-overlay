@@ -15,10 +15,13 @@ struct Record {
     version: u8,
     recipes: Vec<String>,
 }
+const GUEST_KEY: &str = "guest";
+
 struct Active {
     key: String,
     ids: Vec<String>,
     pending: bool,
+    guest_restore_generation: Option<u64>,
     retry_at: std::time::Instant,
 }
 pub(crate) struct Remembered {
@@ -40,7 +43,18 @@ impl Remembered {
     }
     pub fn begin(&mut self, world: World) -> Result<()> {
         ensure!(key(&world.key), "Invalid world persistence key");
-        let path = self.root.join(format!("{}.json", world.key));
+        self.begin_key(world.key)
+    }
+
+    pub fn begin_guest(&mut self, control: &Control) -> Result<()> {
+        if control.remember_guest_pins() {
+            self.begin_key(GUEST_KEY.to_owned())?;
+        }
+        Ok(())
+    }
+
+    fn begin_key(&mut self, key: String) -> Result<()> {
+        let path = self.root.join(format!("{key}.json"));
         let ids = match super::storage::load(&path) {
             Ok(ids) => ids,
             Err(e) if !path.exists() => {
@@ -53,9 +67,10 @@ impl Remembered {
             }
         };
         self.active = Some(Active {
-            key: world.key,
+            key,
             ids,
             pending: true,
+            guest_restore_generation: None,
             retry_at: std::time::Instant::now(),
         });
         Ok(())
@@ -65,7 +80,10 @@ impl Remembered {
         control: &Control,
     ) -> Option<(starrupture_observation_model::recipe::Request, Vec<String>)> {
         let active = self.active.as_mut()?;
-        if !active.pending || std::time::Instant::now() < active.retry_at {
+        if (active.key == GUEST_KEY && !control.remember_guest_pins())
+            || !active.pending
+            || std::time::Instant::now() < active.retry_at
+        {
             return None;
         }
         let Some(request) = control.restoration_request() else {
@@ -98,9 +116,15 @@ impl Remembered {
         cards: Vec<(String, u32)>,
         research_cards: std::collections::BTreeSet<String>,
     ) {
-        if control.restore_catalogue(request, snapshots, cards, research_cards)
-            && let Some(active) = &mut self.active
+        if let Some(active) = &mut self.active
+            && (active.key != GUEST_KEY || control.remember_guest_pins())
+            && control.restore_catalogue(request, snapshots, cards, research_cards)
         {
+            if active.key == GUEST_KEY {
+                // This world can lack some pins from the shared list. A partial restore
+                // must not replace that list before the user's next change.
+                active.guest_restore_generation = Some(request.generation.wrapping_add(1));
+            }
             active.pending = false;
             active.retry_at = std::time::Instant::now();
         }
@@ -119,8 +143,14 @@ impl Remembered {
         let Some(active) = &mut self.active else {
             return Ok(());
         };
+        if active.key == GUEST_KEY && !control.remember_guest_pins() {
+            self.detach();
+            return Ok(());
+        }
+        let request = control.request();
         if active.pending
-            || control.request().cursor.is_some()
+            || active.guest_restore_generation == Some(request.generation)
+            || request.cursor.is_some()
             || std::time::Instant::now() < active.retry_at
         {
             return Ok(());
@@ -315,6 +345,51 @@ mod tests {
         assert!(save(&blocker.join("child.json"), &["/Game/A".into()]).is_err());
         assert_eq!(std::fs::read(path).unwrap(), before);
     }
+    #[test]
+    fn guest_choices_are_opt_in_and_keep_a_separate_shared_list() {
+        let root = Temp::new();
+        let control = Control::default();
+        let mut remembered = Remembered::new(&root.0);
+        let guest_file = remembered.root.join("guest.json");
+        let local_key = "a".repeat(64);
+        let local_file = remembered.root.join(format!("{local_key}.json"));
+        save(&local_file, &["/Game/Local".into()]).unwrap();
+
+        remembered.begin_guest(&control).unwrap();
+        assert!(!remembered.bound());
+        assert!(!guest_file.exists());
+
+        control.set_remember_guest_pins(true);
+        remembered.begin_guest(&control).unwrap();
+        let (request, ids) = remembered.desired(&control).unwrap();
+        assert!(ids.is_empty());
+        remembered.restored(&control, request, vec![snapshot("/Game/Guest", 25)]);
+        remembered.flush(&control).unwrap();
+        assert_eq!(load(&guest_file).unwrap(), ["/Game/Guest"]);
+
+        remembered.detach();
+        control.reset_session();
+        remembered.begin_guest(&control).unwrap();
+        let (request, ids) = remembered.desired(&control).unwrap();
+        assert_eq!(ids, ["/Game/Guest"]);
+        remembered.restored_catalogue(
+            &control,
+            request,
+            Vec::new(),
+            Vec::new(),
+            Default::default(),
+        );
+        remembered.flush(&control).unwrap();
+        assert_eq!(load(&guest_file).unwrap(), ["/Game/Guest"]);
+
+        control.set_remember_guest_pins(false);
+        control.clear();
+        remembered.flush(&control).unwrap();
+        assert!(!remembered.bound());
+        assert_eq!(load(&guest_file).unwrap(), ["/Game/Guest"]);
+        assert_eq!(load(&local_file).unwrap(), ["/Game/Local"]);
+    }
+
     #[test]
     fn choice_files_are_bounded_and_separate_worlds() {
         let root = Temp::new();

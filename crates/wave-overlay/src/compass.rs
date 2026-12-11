@@ -103,6 +103,12 @@ impl Panel {
             self.minimap = None;
         }
     }
+    pub(crate) fn set_minimap_backdrop(&mut self, game: HWND, backdrop: HWND) {
+        if let Some(map) = &mut self.minimap {
+            map.set_backdrop(game, backdrop);
+        }
+    }
+
     pub(crate) fn minimap_menu(
         &mut self,
         game: HWND,
@@ -145,6 +151,10 @@ impl Panel {
                     eprintln!("Minimap rendering unavailable: {e}");
                     return "The minimap could not be displayed.";
                 }
+                return map.status();
+            }
+            if map.has_backdrop() {
+                map.follow(game);
                 return map.status();
             }
             map.hide();

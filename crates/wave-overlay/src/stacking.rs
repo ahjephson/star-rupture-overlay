@@ -26,6 +26,15 @@ pub(super) fn follow_game_with_foreground(
     follow(overlay, game, game, foreground)
 }
 
+/// Keep persistent HUD above the visible Codex backdrop when there is one.
+pub(super) fn follow_hud(overlay: HWND, game: HWND, backdrop: HWND) -> bool {
+    if backdrop.is_null() {
+        follow_game(overlay, game)
+    } else {
+        follow_companion(overlay, backdrop, game)
+    }
+}
+
 /// Place a close target or another companion above its own panel.
 pub(super) fn follow_companion(overlay: HWND, anchor: HWND, game: HWND) -> bool {
     // SAFETY: A foreground query borrows the returned handle without taking ownership.
@@ -578,7 +587,18 @@ pub(super) fn self_test() -> Result<(), Box<dyn std::error::Error>> {
             follow_game(backdrop.0, game.0) && show_codex() && codex_is_above_backdrop(),
             "Codex opens above the normal game backdrop",
         )?;
+        require(
+            follow_hud(hud.0, game.0, backdrop.0)
+                && above(codex.0, hud.0)
+                && above(hud.0, backdrop.0),
+            "Retained minimap belongs between the Codex and its backdrop",
+        )?;
         ShowWindow(codex.0, SW_HIDE);
+        ShowWindow(backdrop.0, SW_HIDE);
+        require(
+            follow_hud(hud.0, game.0, null_mut()) && above(hud.0, game.0),
+            "Minimap returns to the game when the Codex closes",
+        )?;
         ShowWindow(backdrop.0, SW_HIDE);
         require(
             raise(game.0, HWND_TOPMOST)

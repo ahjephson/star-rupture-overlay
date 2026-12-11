@@ -21,8 +21,8 @@ mod rail_layout;
 mod runtime;
 pub(crate) mod wave_layout;
 use runtime::RuntimeBindings;
-// Refresh sessions cached before all 0.4.1 feature bindings were supported.
-const BINDINGS_VERSION: u32 = 13;
+// Refresh cached sessions to include the replicated guest terrain field.
+const BINDINGS_VERSION: u32 = 15;
 const LOADING_MANAGER_CLASS: &str = "/Script/CommonLoadingScreen.LoadingScreenManager";
 const LOADING_OWNER_FIELD: (&str, &str, usize) = ("Engine.World", "OwningGameInstance", 8);
 const FIELDS: &[(&str, &str, usize)] = &[
@@ -47,6 +47,7 @@ const MINIMAP_FIELDS: &[(&str, &str, usize)] = &[
     ("Chimera.CrCharacterPlayerBase", "PlayerMapMenuDataComponent", 8),
     ("Chimera.CrPlayerMapMenuDataComponent", "EncodedFogOfWar", 16),
     ("Chimera.CrGameStateBase", "MapMenuDataReplicationHelper", 8),
+    ("Chimera.CrMapMenuDataReplicationHelper", "CurrentRadiationLevelReplicated", 4),
     ("Chimera.CrMapMenuDataReplicationHelper", "BuildingsMarkerDataContainer", 288),
     ("Chimera.CrGameStateBase", "TeleportReplicator", 8),
     ("Chimera.CrTeleportReplicator", "TeleportersContainer", 288),
@@ -67,6 +68,10 @@ const WAVE_FIELDS: &[(&str, &str, usize)] = &[
     ("Chimera.CrWaveTimerActor", "NextTime", 4),
     ("Chimera.CrWaveTimerActor", "NextPhase", 4),
     ("Chimera.CrWaveTimerActor", "bPause", 1),
+];
+const GUEST_CLOCK_FIELDS: &[(&str, &str, usize)] = &[
+    ("Engine.GameStateBase", "ReplicatedWorldTimeSecondsDouble", 8),
+    ("Engine.GameStateBase", "ServerWorldTimeSecondsDelta", 4),
 ];
 const GETTERS: &[&str] = &[
     "GetTimeSeconds",
@@ -160,6 +165,7 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
         FIELDS
             .iter()
             .chain(WAVE_FIELDS)
+            .chain(GUEST_CLOCK_FIELDS)
             .chain(MINIMAP_FIELDS)
             .chain(std::iter::once(&LOADING_OWNER_FIELD))
             .chain(rail_layout::fields())
@@ -281,6 +287,39 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
                             !FIELDS.iter().any(|(class, field, _)| class == c && field == f),
                             "Unexpected live field layout"
                         );
+                        continue;
+                    }
+                    if *c == "Engine.GameStateBase" {
+                        use jmap::{EClassCastFlags, EPropertyFlags};
+                        let cast = prop.zfield().cast_flags().await?;
+                        let replicated =
+                            prop.property_flags().read().await?.contains(EPropertyFlags::CPF_Net);
+                        let valid = match *f {
+                            "ReplicatedWorldTimeSecondsDouble" => {
+                                replicated
+                                    && cast.contains(EClassCastFlags::CASTCLASS_FDoubleProperty)
+                            }
+                            "ServerWorldTimeSecondsDelta" => {
+                                cast.contains(EClassCastFlags::CASTCLASS_FFloatProperty)
+                            }
+                            _ => false,
+                        };
+                        if !valid {
+                            continue;
+                        }
+                    }
+                    if *f == "CurrentRadiationLevelReplicated"
+                        && (!prop
+                            .property_flags()
+                            .read()
+                            .await?
+                            .contains(jmap::EPropertyFlags::CPF_Net)
+                            || !prop
+                                .zfield()
+                                .cast_flags()
+                                .await?
+                                .contains(jmap::EClassCastFlags::CASTCLASS_FIntProperty))
+                    {
                         continue;
                     }
                     let k = property_key(c, f);
@@ -692,6 +731,7 @@ async fn read_context(
             phase: phase_evidence,
             configuration: timing_configuration,
             substages,
+            replicated: None,
         },
         window: ReadWindow {
             started_ms: observed_start as u64,

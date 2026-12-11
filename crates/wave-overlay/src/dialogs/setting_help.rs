@@ -120,6 +120,10 @@ pub(super) const DESCRIPTIONS: &[(&[i32], *const u16)] = &[
             "Double-click a recipe at the Recipe Station to pin it. Double-click it again to unpin it."
         ),
     ),
+    (
+        &[super::REMEMBER_GUEST_PINS],
+        w!("Restore the same pinned requirements whenever you join a game as a guest."),
+    ),
     (&[173], w!("Adjust where the pin panels appear and how large they are.")),
     (&[167, 152], w!("Place pins on the right, or choose Left to place them above the minimap.")),
     (

@@ -374,7 +374,7 @@ unsafe fn tick(window: HWND) {
             )
         };
     }
-    follow_wave(window, a.game, a.codex.backdrop());
+    crate::stacking::follow_hud(window, a.game, a.codex.backdrop());
     // Invalidate after showing the panel so a resize repaints even when the countdown is paused.
     if sections_changed || resized || !was_visible {
         // SAFETY: The UI/fixture owns the dialog and its resource-template child handles; only
@@ -383,14 +383,6 @@ unsafe fn tick(window: HWND) {
         unsafe { InvalidateRect(window, std::ptr::null(), 0) };
     }
 }
-fn follow_wave(window: HWND, game: HWND, backdrop: HWND) {
-    if backdrop.is_null() {
-        crate::stacking::follow_game(window, game);
-    } else {
-        crate::stacking::follow_companion(window, backdrop, game);
-    }
-}
-
 /// # Safety
 /// window must retain the boxed App on its owning UI thread; no other App borrow may be live
 /// when this function retrieves it.
@@ -777,7 +769,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     crate::stacking::restore_visible_hud(window, a.game);
                 }
                 if a.countdown_eligible || a.raid.is_some() {
-                    follow_wave(window, a.game, a.codex.backdrop());
+                    crate::stacking::follow_hud(window, a.game, a.codex.backdrop());
                 }
                 a.recipe.shortcut(
                     window,
@@ -785,6 +777,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     a.dialog_context.preferences.get().recipe_tracker,
                 );
                 a.recipe.follow(a.game, a.codex.backdrop(), a.codex.window_handle());
+                a.compass.set_minimap_backdrop(a.game, a.codex.backdrop());
                 a.compass.follow(a.game);
                 a.codex.follow_rail(a.game);
             }
@@ -1469,11 +1462,12 @@ unsafe fn compass_tick(window: HWND) {
         let backdrop = a.codex.backdrop();
         if previous_backdrop != backdrop {
             if a.countdown_eligible || a.raid.is_some() {
-                follow_wave(window, a.game, backdrop);
+                crate::stacking::follow_hud(window, a.game, backdrop);
             }
             a.recipe.follow(a.game, backdrop, a.codex.window_handle());
         }
     }
+    a.compass.set_minimap_backdrop(a.game, a.codex.backdrop());
     let configured =
         (settings.compass_enabled || settings.minimap.enabled) && !a.hidden && a.preview.is_none();
     let Ok(r) = a.shared.try_lock() else {

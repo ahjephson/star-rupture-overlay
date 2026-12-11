@@ -9,6 +9,34 @@ use starrupture_wave_core::{
     live::validate_observation,
     live_timing::{HEAT_SETTINGS, live_wave_timing},
 };
+#[test]
+fn guest_pre_wave_uses_the_last_two_minutes_of_recurring_stable() {
+    let first = WaveObservation {
+        replicated: Some(ReplicatedWave {
+            phase: Phase::Waiting,
+            deadline_seconds: 2400.0,
+            fadeout_duration_seconds: None,
+        }),
+        ..WaveObservation::default()
+    };
+    assert_eq!(live_wave_timing(&first, 2280.0).phase, Phase::Waiting);
+    assert_eq!(live_wave_timing(&first, 2385.0).phase, Phase::Waiting);
+
+    let recurring = WaveObservation {
+        replicated: first.replicated.map(|mut timer| {
+            timer.deadline_seconds = 5625.0;
+            timer
+        }),
+        ..first
+    };
+    assert_eq!(live_wave_timing(&recurring, 5504.9).phase, Phase::Waiting);
+    let pre_wave = live_wave_timing(&recurring, 5505.0);
+    assert_eq!(pre_wave.phase, Phase::PreWave);
+    assert_eq!(pre_wave.next_phase_remaining_seconds, Some(120.0));
+    assert_eq!(pre_wave.rupture_remaining_seconds, Some(120.0));
+    assert_eq!(live_wave_timing(&recurring, 5625.0).next_phase_remaining_seconds, Some(0.0));
+}
+
 fn wave(stage: usize, progress: f64) -> WaveObservation {
     let duration = [0.0, 120.0, 10.0, 80.0, 735.0][stage];
     WaveObservation {

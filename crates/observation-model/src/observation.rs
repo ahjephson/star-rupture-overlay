@@ -216,6 +216,7 @@ pub enum PhaseEvidence {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WaveObservation {
+    pub replicated: Option<ReplicatedWave>,
     pub waiting: bool,
     pub disabled: bool,
     pub specific_pause: bool,
@@ -230,6 +231,13 @@ pub struct WaveObservation {
     pub configuration: Option<TimerConfiguration>,
     /// CurrentPreWaveSubstage, CurrentFadeoutSubstage, CurrentGrowbackSubstage.
     pub substages: [u8; 3],
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReplicatedWave {
+    pub phase: Phase,
+    pub deadline_seconds: f64,
+    /// Known only after observing the transition into Fadeout.
+    pub fadeout_duration_seconds: Option<f64>,
 }
 #[derive(Clone, Debug)]
 pub struct LiveContext {

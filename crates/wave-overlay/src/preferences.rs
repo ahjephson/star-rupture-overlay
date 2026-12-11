@@ -234,6 +234,7 @@ impl CompassSettings {
 pub struct RecipeSettings {
     pub enabled: bool,
     pub double_click_pin: bool,
+    pub remember_guest_pins: bool,
     pub key: u16,
     pub modifiers: u16,
     pub position: u8,
@@ -308,6 +309,7 @@ impl Default for RecipeSettings {
         Self {
             enabled: true,
             double_click_pin: true,
+            remember_guest_pins: false,
             key: 0x58,
             modifiers: 1,
             position: Self::LEFT_POSITION,
@@ -493,7 +495,8 @@ mod tests {
                 scale: 125,
                 position: RecipeSettings::LEFT_POSITION,
                 enabled: true,
-                double_click_pin: true
+                double_click_pin: true,
+                remember_guest_pins: false,
             }
             .validate()
             .is_ok()

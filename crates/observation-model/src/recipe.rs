@@ -2,7 +2,10 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -160,6 +163,7 @@ struct State {
 #[derive(Default)]
 pub struct Control {
     state: Mutex<State>,
+    remember_guest_pins: AtomicBool,
 }
 impl State {
     fn advance(&mut self) {
@@ -180,6 +184,14 @@ impl State {
     }
 }
 impl Control {
+    pub fn set_remember_guest_pins(&self, enabled: bool) {
+        self.remember_guest_pins.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn remember_guest_pins(&self) -> bool {
+        self.remember_guest_pins.load(Ordering::Relaxed)
+    }
+
     pub fn has_pins(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         !state.pins.is_empty() || !state.cards.is_empty()
