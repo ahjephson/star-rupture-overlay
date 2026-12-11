@@ -82,8 +82,8 @@ for (const guide of ['install', 'features', 'settings', 'help']) {
 const settings = await readFile(new URL('guides/settings.html', root), 'utf8');
 const settingHeadings = [...settings.matchAll(/<h3\b[^>]*>(.*?)<\/h3>/gs)];
 assert.ok(settingHeadings.length > 0, 'Settings guide has option headings');
-for (const [, heading] of settingHeadings) {
-  assert.equal([...heading.matchAll(/class="inline-badge"/g)].length, 1, heading.replace(/<[^>]+>/g, ''));
+for (const [index, [, heading]] of settingHeadings.entries()) {
+  assert.equal([...heading.matchAll(/class="inline-badge"/g)].length, 1, 'Settings option heading ' + (index + 1) + ' must have one version badge');
 }
 const legacy = await readFile(new URL('guides/update-two.html', root), 'utf8');
 assert.ok(downloads.includes('href="update-two.html">Update 2 instructions'));

@@ -26,8 +26,7 @@ jobs:
       - name: Build and check the publish package
         run: |
           node site/build.mjs
-          node site/check.mjs
-          node --test site/package.test.mjs
+          node --test site/website.test.mjs site/package.test.mjs
           node site/package.mjs --production
       - name: Upload checked Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
