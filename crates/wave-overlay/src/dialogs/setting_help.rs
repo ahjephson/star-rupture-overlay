@@ -51,7 +51,7 @@ pub(super) const DESCRIPTIONS: &[(&[i32], *const u16)] = &[
             "Check every 24 hours while the overlay is running and show a tray notification if a newer stable version is available."
         ),
     ),
-    (&[232], w!("Compare this build with the latest stable release on GitHub.")),
+    (&[232], w!("Check Microsoft Store for the Store version, or GitHub for the portable build.")),
     (&[233], w!("Open the newer version’s release notes in your browser.")),
     (
         &[180],

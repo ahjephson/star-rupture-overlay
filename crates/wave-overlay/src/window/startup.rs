@@ -2,10 +2,9 @@
 use super::*;
 use crate::{
     desktop::panel,
-    dialogs::updates::{self, UpdateCheck},
+    dialogs::updates::{UpdateCheck, UpdateNotice},
 };
-use semver::Version;
-use std::{cmp::Ordering, fs, path::PathBuf, time::SystemTime};
+use std::{fs, path::PathBuf, time::SystemTime};
 
 const MIN_SPLASH_TIME: Duration = Duration::from_millis(800);
 const STARTUP_LIMIT: Duration = Duration::from_secs(3);
@@ -19,14 +18,14 @@ pub(super) struct Startup {
     update_check: Option<(UpdateCheck, bool)>,
     update_stamp: Option<PathBuf>,
     next_daily_check: Option<Instant>,
-    last_notified: Option<Version>,
+    last_notified: Option<UpdateNotice>,
     pending_ready: bool,
     notification_action: Option<NotificationAction>,
 }
 
 pub(super) enum NotificationAction {
     LaunchGame,
-    ViewRelease(Version),
+    ViewUpdate(UpdateNotice),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -110,19 +109,25 @@ impl Readiness {
 }
 
 impl Startup {
-    pub fn start(&mut self, show_splash: bool, check_updates: bool, update_stamp: PathBuf) {
+    pub fn start(
+        &mut self,
+        owner: HWND,
+        show_splash: bool,
+        check_updates: bool,
+        update_stamp: PathBuf,
+    ) {
         self.update_stamp = Some(update_stamp);
         if show_splash {
             self.splash = Splash::open(true);
             self.began = Some(Instant::now());
         }
         if check_updates {
-            self.begin_update_check(true, Instant::now());
+            self.begin_update_check(owner, true, Instant::now());
         }
     }
 
-    fn begin_update_check(&mut self, at_startup: bool, now: Instant) {
-        let delay = match UpdateCheck::start() {
+    fn begin_update_check(&mut self, owner: HWND, at_startup: bool, now: Instant) {
+        let delay = match UpdateCheck::start(owner) {
             Ok(Some(check)) => {
                 self.update_check = Some((check, at_startup));
                 if let Some(stamp) = &self.update_stamp
@@ -177,7 +182,7 @@ impl Startup {
                 now + until_daily_check(last, SystemTime::now())
             });
             if now >= due {
-                self.begin_update_check(false, now);
+                self.begin_update_check(owner, false, now);
             }
         }
         if let Some((check, at_startup)) = &self.update_check {
@@ -187,24 +192,19 @@ impl Startup {
                 let Some(result) = check.poll() else {
                     return;
                 };
-                let newer = result.and_then(|version| {
-                    Ok((updates::compare_installed(&version)? == Ordering::Less).then_some(version))
-                });
-                match newer {
-                    Ok(Some(version))
-                        if self.last_notified.as_ref() != Some(&version)
+                match result.map(|update| update.notice()) {
+                    Ok(Some(update))
+                        if self.last_notified.as_ref() != Some(&update)
                             && notify(
                                 owner,
                                 "StarRupture Overlay update available",
-                                &format!(
-                                    "Version {version} is available. Click to view the release notes."
-                                ),
+                                &update.message(),
                                 NIIF_USER,
                             ) =>
                     {
                         self.pending_ready = false;
-                        self.last_notified = Some(version.clone());
-                        self.notification_action = Some(NotificationAction::ViewRelease(version));
+                        self.last_notified = Some(update.clone());
+                        self.notification_action = Some(NotificationAction::ViewUpdate(update));
                     }
                     Err(error) => eprintln!("Could not check for updates automatically: {error:#}"),
                     _ => {}

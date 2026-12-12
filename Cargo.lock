@@ -2428,6 +2428,8 @@ dependencies = [
  "starrupture-overlay-reader",
  "starrupture-wave-core",
  "windows",
+ "windows-collections",
+ "windows-future",
  "windows-sys",
 ]
 

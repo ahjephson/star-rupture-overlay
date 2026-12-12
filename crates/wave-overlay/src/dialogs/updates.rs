@@ -1,4 +1,8 @@
-//! Checks of the project's public stable release metadata.
+//! Update checks for the portable and Microsoft Store builds.
+mod store;
+#[cfg(test)]
+mod store_tests;
+
 use super::{State, text};
 use crate::desktop;
 use anyhow::{Context, Result, bail, ensure};
@@ -38,85 +42,184 @@ const CHECK_LIMIT: Duration = Duration::from_secs(15);
 const OFFLINE: &str = "Couldn’t check for updates. Check your connection and try again.";
 static CHECK_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
-pub(crate) struct UpdateCheck {
-    receiver: Receiver<Result<Version>>,
-    deadline: Instant,
+pub(crate) struct UpdateCheck(CheckSource);
+
+enum CheckSource {
+    Portable {
+        receiver: Receiver<Result<Version>>,
+        deadline: Instant,
+    },
+    Store(store::Check),
+}
+
+pub(crate) enum UpdateResult {
+    Current,
+    Cancelled,
+    Ahead(Version),
+    Portable(Version),
+    Store(store::Available),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum UpdateNotice {
+    Portable(Version),
+    Store,
+}
+
+impl UpdateResult {
+    pub(crate) fn notice(&self) -> Option<UpdateNotice> {
+        match self {
+            Self::Portable(version) => Some(UpdateNotice::Portable(version.clone())),
+            Self::Store(_) => Some(UpdateNotice::Store),
+            _ => None,
+        }
+    }
+}
+
+impl UpdateNotice {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::Portable(version) => {
+                format!("Version {version} is available. Click to view the release notes.")
+            }
+            Self::Store => {
+                "A Microsoft Store update is available. Click to open Microsoft Store.".into()
+            }
+        }
+    }
+
+    pub(crate) fn open(&self, window: HWND) -> Result<()> {
+        match self {
+            Self::Portable(version) => open_release(window, version),
+            Self::Store => store::open_listing(window),
+        }
+    }
+}
+
+enum UpdateAction {
+    Portable(Version),
+    Install(store::Available),
+    OpenStore,
+}
+
+enum Pending {
+    Check(UpdateCheck),
+    Install(store::Installation),
 }
 
 #[derive(Default)]
 pub(super) struct Updates {
-    pending: RefCell<Option<UpdateCheck>>,
-    available: RefCell<Option<Version>>,
+    pending: RefCell<Option<Pending>>,
+    available: RefCell<Option<UpdateAction>>,
 }
 
 impl Updates {
+    pub(super) fn initialize(&self, window: HWND) {
+        if store::is_store_install() {
+            text(window, STATUS, "Updates are provided by Microsoft Store.");
+        }
+    }
+
     pub(super) fn start(&self, state: &State) {
         let window = state.window.get();
-        if self.pending.borrow().is_some() {
+        if self.pending.borrow().is_some() || !start_timer(window) {
             return;
         }
-        // SAFETY: The scalar timer is scoped to the Settings HWND and is destroyed with it.
-        if unsafe { SetTimer(window, TIMER, 100, None) } == 0 {
-            text(window, STATUS, OFFLINE);
-            return;
-        }
-        match UpdateCheck::start() {
-            Ok(Some(check)) => *self.pending.borrow_mut() = Some(check),
-            outcome => {
-                // SAFETY: The owned Settings timer is no longer needed for this click.
-                unsafe { KillTimer(window, TIMER) };
-                if let Err(error) = outcome {
-                    eprintln!("Could not start update check: {error}");
-                    text(window, STATUS, OFFLINE);
-                } else {
-                    text(window, STATUS, "An update check is already in progress.");
-                }
-                return;
+        match UpdateCheck::start(window) {
+            Ok(Some(check)) => self.begin(state, Pending::Check(check), "Checking for updates…"),
+            Ok(None) => {
+                stop_timer(window);
+                text(window, STATUS, "An update check is already in progress.");
+            }
+            Err(error) => {
+                stop_timer(window);
+                self.check_failed(state, error);
             }
         }
+    }
+
+    fn begin(&self, state: &State, pending: Pending, message: &str) {
+        let window = state.window.get();
+        *self.pending.borrow_mut() = Some(pending);
         self.available.borrow_mut().take();
         self.refresh_visibility(state);
-        text(window, STATUS, "Checking for updates…");
-        // SAFETY: The owned button stays disabled until the UI receives the result.
+        text(window, STATUS, message);
+        // SAFETY: The Settings dialog owns the button and this runs on its window thread.
         unsafe { EnableWindow(GetDlgItem(window, CHECK), 0) };
     }
 
     pub(super) fn poll(&self, state: &State) {
-        let result = self.pending.borrow().as_ref().and_then(UpdateCheck::poll);
-        let Some(result) = result else {
-            return;
-        };
-        self.pending.borrow_mut().take();
         let window = state.window.get();
-        // SAFETY: The dialog owns the timer and button. This runs on its message thread.
-        unsafe {
-            KillTimer(window, TIMER);
-            EnableWindow(GetDlgItem(window, CHECK), 1);
-        }
-        let result = result.and_then(|latest| Ok((compare_installed(&latest)?, latest)));
-        match result {
-            Ok((Ordering::Less, latest)) => {
-                text(window, STATUS, &format!("Version {latest} is available."));
-                *self.available.borrow_mut() = Some(latest);
+        {
+            let pending = self.pending.borrow();
+            match pending.as_ref() {
+                Some(Pending::Check(check)) => {
+                    let Some(result) = check.poll() else {
+                        return;
+                    };
+                    match result {
+                        Ok(UpdateResult::Current) => text(window, STATUS, "You’re up to date."),
+                        Ok(UpdateResult::Cancelled) => text(
+                            window,
+                            STATUS,
+                            "The update check was cancelled. Check again to retry.",
+                        ),
+                        Ok(UpdateResult::Ahead(latest)) => text(
+                            window,
+                            STATUS,
+                            &format!(
+                                "This build is newer than the latest stable release ({latest})."
+                            ),
+                        ),
+                        Ok(UpdateResult::Portable(latest)) => {
+                            text(window, STATUS, &format!("Version {latest} is available."));
+                            *self.available.borrow_mut() = Some(UpdateAction::Portable(latest));
+                        }
+                        Ok(UpdateResult::Store(available)) => {
+                            text(window, STATUS, "A Microsoft Store update is available.");
+                            *self.available.borrow_mut() = Some(UpdateAction::Install(available));
+                        }
+                        Err(error) => self.check_failed(state, error),
+                    }
+                }
+                Some(Pending::Install(installation)) => {
+                    let Some(result) = installation.poll() else {
+                        return;
+                    };
+                    match result {
+                        Ok(true) => text(window, STATUS, "Microsoft Store installed the update."),
+                        Ok(false) => {
+                            text(window, STATUS, "The update was cancelled. Check again to retry.")
+                        }
+                        Err(error) => self.install_failed(state, error),
+                    }
+                }
+                None => return,
             }
-            Ok((Ordering::Equal, _)) => text(window, STATUS, "You’re up to date."),
-            Ok((Ordering::Greater, latest)) => text(
-                window,
-                STATUS,
-                &format!("This build is newer than the latest stable release ({latest})."),
-            ),
-            Err(error) => {
-                eprintln!("Could not check for updates: {error:#}");
-                text(window, STATUS, OFFLINE);
-            }
         }
+        self.pending.borrow_mut().take();
+        stop_timer(window);
+        // SAFETY: The Settings dialog owns the button and this runs on its window thread.
+        unsafe { EnableWindow(GetDlgItem(window, CHECK), 1) };
         self.refresh_visibility(state);
     }
 
     pub(super) fn refresh_visibility(&self, state: &State) {
         let window = state.window.get();
-        let visible = state.settings_page.get() == PAGE && self.available.borrow().is_some();
-        // SAFETY: The release-notes button belongs to this dialog and only its visibility changes.
+        let available = self.available.borrow();
+        if let Some(action) = available.as_ref() {
+            text(
+                window,
+                RELEASE,
+                match action {
+                    UpdateAction::Portable(_) => "View release notes",
+                    UpdateAction::Install(_) => "Install update",
+                    UpdateAction::OpenStore => "Open Microsoft Store",
+                },
+            );
+        }
+        let visible = state.settings_page.get() == PAGE && available.is_some();
+        // SAFETY: The action button belongs to the Settings dialog.
         unsafe {
             ShowWindow(
                 GetDlgItem(window, RELEASE),
@@ -129,18 +232,90 @@ impl Updates {
         };
     }
 
-    pub(super) fn open_release(&self, window: HWND) {
-        if let Some(version) = self.available.borrow().as_ref()
-            && let Err(error) = open_release(window, version)
-        {
-            eprintln!("Could not open release notes: {error}");
-            text(window, STATUS, "Couldn’t open the release notes in your browser.");
+    fn check_failed(&self, state: &State, error: anyhow::Error) {
+        eprintln!("Could not check for updates: {error:#}");
+        let window = state.window.get();
+        if store::is_store_install() {
+            text(window, STATUS, "Couldn’t check Microsoft Store for updates.");
+            *self.available.borrow_mut() = Some(UpdateAction::OpenStore);
+        } else {
+            text(window, STATUS, OFFLINE);
+        }
+        self.refresh_visibility(state);
+    }
+
+    fn install_failed(&self, state: &State, error: anyhow::Error) {
+        eprintln!("Could not install Microsoft Store update: {error:#}");
+        text(state.window.get(), STATUS, "Couldn’t install the update here. Try Microsoft Store.");
+        *self.available.borrow_mut() = Some(UpdateAction::OpenStore);
+        self.refresh_visibility(state);
+    }
+
+    pub(super) fn act(&self, state: &State) {
+        let window = state.window.get();
+        let Some(action) = self.available.borrow_mut().take() else {
+            return;
+        };
+        let result = match action {
+            UpdateAction::Install(update) => {
+                if !start_timer(window) {
+                    *self.available.borrow_mut() = Some(UpdateAction::Install(update));
+                    return;
+                }
+                self.refresh_visibility(state);
+                // SAFETY: This disables an owned button on its window thread before requesting
+                // Store UI. The store call does not run under a RefCell borrow.
+                unsafe { EnableWindow(GetDlgItem(window, CHECK), 0) };
+                match update.install() {
+                    Ok(installation) => self.begin(
+                        state,
+                        Pending::Install(installation),
+                        "Microsoft Store is downloading and installing the update…",
+                    ),
+                    Err(error) => {
+                        stop_timer(window);
+                        // SAFETY: The dialog still owns this button on the same thread.
+                        unsafe { EnableWindow(GetDlgItem(window, CHECK), 1) };
+                        self.install_failed(state, error);
+                    }
+                }
+                return;
+            }
+            UpdateAction::Portable(ref version) => {
+                (open_release(window, version), "Couldn’t open the release notes in your browser.")
+            }
+            UpdateAction::OpenStore => {
+                (store::open_listing(window), "Couldn’t open Microsoft Store.")
+            }
+        };
+        *self.available.borrow_mut() = Some(action);
+        if let (Err(error), message) = result {
+            eprintln!("{message} {error}");
+            text(window, STATUS, message);
         }
     }
 }
 
+fn start_timer(window: HWND) -> bool {
+    // SAFETY: The scalar timer is confined to the live Settings window.
+    if unsafe { SetTimer(window, TIMER, 100, None) } != 0 {
+        true
+    } else {
+        text(window, STATUS, OFFLINE);
+        false
+    }
+}
+
+fn stop_timer(window: HWND) {
+    // SAFETY: This stops only the Settings dialog’s update timer.
+    unsafe { KillTimer(window, TIMER) };
+}
+
 impl UpdateCheck {
-    pub(crate) fn start() -> std::io::Result<Option<Self>> {
+    pub(crate) fn start(window: HWND) -> Result<Option<Self>> {
+        if store::is_store_install() {
+            return Ok(store::Check::start(window)?.map(|check| Self(CheckSource::Store(check))));
+        }
         if CHECK_IN_PROGRESS.swap(true, Relaxed) {
             return Ok(None);
         }
@@ -153,28 +328,43 @@ impl UpdateCheck {
             })
         {
             CHECK_IN_PROGRESS.store(false, Relaxed);
-            return Err(error);
+            return Err(error.into());
         }
-        Ok(Some(Self {
+        Ok(Some(Self(CheckSource::Portable {
             receiver,
             deadline: Instant::now() + CHECK_LIMIT,
-        }))
+        })))
     }
 
-    pub(crate) fn poll(&self) -> Option<Result<Version>> {
-        match self.receiver.try_recv() {
-            Ok(result) => Some(result),
-            Err(TryRecvError::Empty) if Instant::now() < self.deadline => None,
-            Err(_) => Some(Err(anyhow::anyhow!("Update check did not finish in time"))),
+    pub(crate) fn poll(&self) -> Option<Result<UpdateResult>> {
+        match &self.0 {
+            CheckSource::Store(check) => check.poll().map(|result| {
+                result.map(|outcome| match outcome {
+                    store::CheckOutcome::Current => UpdateResult::Current,
+                    store::CheckOutcome::Cancelled => UpdateResult::Cancelled,
+                    store::CheckOutcome::Available(update) => UpdateResult::Store(update),
+                })
+            }),
+            CheckSource::Portable {
+                receiver,
+                deadline,
+            } => match receiver.try_recv() {
+                Ok(result) => Some(result.and_then(|latest| {
+                    let installed = Version::parse(env!("OVERLAY_APP_VERSION"))?;
+                    Ok(match installed.cmp_precedence(&latest) {
+                        Ordering::Less => UpdateResult::Portable(latest),
+                        Ordering::Equal => UpdateResult::Current,
+                        Ordering::Greater => UpdateResult::Ahead(latest),
+                    })
+                })),
+                Err(TryRecvError::Empty) if Instant::now() < *deadline => None,
+                Err(_) => Some(Err(anyhow::anyhow!("Update check did not finish in time"))),
+            },
         }
     }
 }
 
-pub(crate) fn compare_installed(latest: &Version) -> Result<Ordering> {
-    Ok(Version::parse(env!("OVERLAY_APP_VERSION"))?.cmp_precedence(latest))
-}
-
-pub(crate) fn open_release(window: HWND, version: &Version) -> Result<()> {
+fn open_release(window: HWND, version: &Version) -> Result<()> {
     desktop::open(window, format!("{}/releases/tag/v{version}", env!("CARGO_PKG_REPOSITORY")))
 }
 

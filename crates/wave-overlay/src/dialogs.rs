@@ -589,6 +589,7 @@ fn settings_init(state: &State) {
     unsafe { SetWindowTextW(window, desktop::wide("StarRupture Overlay Settings").as_ptr()) };
     init_settings_navigation(window);
     text(window, updates::INSTALLED, env!("OVERLAY_APP_VERSION"));
+    state.updates.initialize(window);
     if let Some(style) = &state.settings_style {
         style.install(window);
     }
@@ -1661,7 +1662,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     state.updates.start(state);
                 }
                 (SETTINGS, updates::RELEASE) if !state.context.diagnostic => {
-                    state.updates.open_release(window);
+                    state.updates.act(state);
                 }
                 (SETTINGS | ABOUT, SETTINGS_CLOSE) => {
                     // SAFETY: The native Close button uses the dialog's usual cancellation path.

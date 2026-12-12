@@ -873,9 +873,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                         // SAFETY: The window is live and the queued message carries only scalar IDs.
                         unsafe { PostMessageW(window, LAUNCH_GAME, 0, 0) };
                     }
-                    Some(startup::NotificationAction::ViewRelease(version)) => {
-                        if let Err(error) = dialogs::updates::open_release(window, &version) {
-                            eprintln!("Could not open update release notes: {error}");
+                    Some(startup::NotificationAction::ViewUpdate(update)) => {
+                        if let Err(error) = update.open(window) {
+                            eprintln!("Could not open update details: {error}");
                         }
                     }
                     None => {
@@ -1378,6 +1378,7 @@ pub fn run() -> Result<()> {
             crate::desktop::refresh_launch_targets();
         }
         app.startup.start(
+            window,
             !windows_startup,
             app.dialog_context.preferences.get().check_updates_on_startup,
             app.dialog_context.preferences_path.with_file_name("last-automatic-update-check"),
