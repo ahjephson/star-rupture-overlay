@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0
+
+Supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**, on Windows x64.
+
+- If you installed the overlay from Microsoft Store, open **Settings → Updates** to check the Store for a new version. When one is available, choose **Install update** to let Microsoft Store download and install it from the overlay.
+- The portable GitHub version still checks GitHub for updates.
+
 ## 1.4.1
 
 Supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**, on Windows x64.
