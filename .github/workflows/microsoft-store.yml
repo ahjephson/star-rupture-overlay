@@ -1,0 +1,161 @@
+name: Microsoft Store update
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable tag on main to validate and package
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: microsoft-store-update
+  cancel-in-progress: false
+
+env:
+  STORE_PRODUCT_ID: '9NH3C15FBCF4'
+
+jobs:
+  package:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'release' && vars.MS_STORE_PUBLISH_ENABLED == 'true' &&
+      !github.event.release.prerelease && !github.event.release.draft &&
+      !contains(github.event.release.tag_name, '-'))
+    runs-on: windows-2022
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the stable tag on main
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          . ./scripts/Release-Policy.ps1
+          $policy = Confirm-ReleaseTag -Tag $env:RELEASE_TAG -Branch main
+          if ($policy.Prerelease) { throw 'The Store workflow requires a stable release tag.' }
+          if ($env:GITHUB_EVENT_NAME -eq 'release' -and $policy.Commit -cne $env:GITHUB_SHA) {
+              throw 'Release event and tag commits differ.'
+          }
+          git checkout --detach $policy.Commit
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check out release tag.' }
+      - name: Install pinned build tools
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component clippy --component rustfmt
+          if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed.' }
+          ./scripts/Install-QualityTools.ps1
+      - name: Build and verify the Store package
+        id: package
+        env:
+          OVERLAY_RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          GIT_COMMITTER_NAME: Release policy fixture
+          GIT_COMMITTER_EMAIL: release-fixture@example.invalid
+        run: |
+          ./scripts/Test-PublicContent.ps1
+          ./scripts/Test-Dependencies.ps1
+          ./scripts/Build.ps1 -OutputDirectory local/store-build
+          $build = Get-Content local/store-build/manifest.json -Raw | ConvertFrom-Json
+          if ("v$($build.version)" -cne $env:OVERLAY_RELEASE_TAG) { throw 'Tag and app version differ.' }
+          $package = ./scripts/Package-Msix.ps1 -BuildDirectory local/store-build -OutputDirectory local/store-package -StoreIdentityPath ./packaging/msix/store-identity.json
+          $version = "$($build.version).0"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "sha256=$((Get-FileHash -LiteralPath $package).Hash)" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: microsoft-store-msix
+          path: |
+            local/store-package/*.msix
+            local/store-package/*.msix.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  submit:
+    if: github.event_name == 'release' && vars.MS_STORE_PUBLISH_ENABLED == 'true'
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 20
+    environment: microsoft-store
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: microsoft-store-msix
+          path: store-files
+      - uses: microsoft/microsoft-store-apppublisher@15abd1c50fcc164b19cb240fb04ef3c49bf715a2 # v1.1
+        with:
+          version: v0.4.4
+      - name: Submit the verified MSIX
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.package.outputs.version }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.sha256 }}
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+        run: |
+          $version = [version]$env:PACKAGE_VERSION
+          $package = Get-Item -LiteralPath "store-files/starrupture-overlay-$version-store-x64.msix"
+          if ((Get-FileHash -LiteralPath $package.FullName).Hash -cne $env:PACKAGE_SHA256) {
+              throw 'Downloaded MSIX checksum differs from the build output.'
+          }
+          foreach ($name in 'AZURE_AD_TENANT_ID', 'AZURE_AD_APPLICATION_CLIENT_ID', 'AZURE_AD_APPLICATION_SECRET', 'SELLER_ID') {
+              if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+                  throw "Missing $name in the microsoft-store environment."
+              }
+          }
+          $tenantId = [guid]$env:AZURE_AD_TENANT_ID
+          $clientId = [guid]$env:AZURE_AD_APPLICATION_CLIENT_ID
+          $token = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$tenantId/oauth2/token" -Body @{
+              grant_type = 'client_credentials'
+              client_id = $clientId.ToString()
+              client_secret = $env:AZURE_AD_APPLICATION_SECRET
+              resource = 'https://manage.devcenter.microsoft.com'
+          }
+          $headers = @{ Authorization = "Bearer $($token.access_token)" }
+          $appUrl = "https://manage.devcenter.microsoft.com/v1.0/my/applications/$env:STORE_PRODUCT_ID"
+          $app = Invoke-RestMethod -Uri $appUrl -Headers $headers
+          $archive = [IO.Compression.ZipFile]::OpenRead($package.FullName)
+          try {
+              $reader = [IO.StreamReader]::new($archive.GetEntry('AppxManifest.xml').Open())
+              try { $manifest = [xml]$reader.ReadToEnd() } finally { $reader.Dispose() }
+          } finally {
+              $archive.Dispose()
+          }
+          $identity = $manifest.Package.Identity
+          if ($app.packageIdentityName -cne $identity.Name -or $app.publisherName -cne $identity.Publisher) {
+              throw 'Partner Center identity does not match the configured Store package.'
+          }
+          if (!$app.lastPublishedApplicationSubmission.id) {
+              throw 'Complete the first publication in Partner Center before using this workflow.'
+          }
+          if ($app.pendingApplicationSubmission.id) {
+              throw 'Partner Center already has a pending submission. Check its status before rerunning.'
+          }
+          $live = Invoke-RestMethod -Uri "$appUrl/submissions/$($app.lastPublishedApplicationSubmission.id)" -Headers $headers
+          $versions = @($live.applicationPackages | ForEach-Object { [version]$_.version })
+          if (!$versions.Count) { throw 'Could not verify the current published package version.' }
+          $latest = $versions | Sort-Object -Descending | Select-Object -First 1
+          if ($version -eq $latest) {
+              Write-Output "Store version $version is already published."
+              exit 0
+          }
+          if ($version -lt $latest) { throw "Store version $latest is newer than $version." }
+          msstore reconfigure --tenantId $tenantId --sellerId $env:SELLER_ID --clientId $clientId --clientSecret $env:AZURE_AD_APPLICATION_SECRET
+          if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store CLI authentication failed.' }
+          msstore publish $package.FullName --appId $env:STORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Store submission failed. Check Partner Center before rerunning.' }
+          "Submitted $version to Microsoft Store certification." >> $env:GITHUB_STEP_SUMMARY

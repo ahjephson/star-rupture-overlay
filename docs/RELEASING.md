@@ -48,3 +48,26 @@ Review the downloaded archive, checksums, release notes and supported public gam
 GitHub recommends full commit pins for third-party actions; the checkout/upload/download steps use reviewed official action SHAs. See [GitHub secure-use guidance](https://docs.github.com/en/actions/reference/security/secure-use). Inputs are passed through environment variables and version-validated before shell use. PR checks use read-only repository permissions.
 
 GitHub's draft flag is an explicit unpublished state; see the [release API](https://docs.github.com/en/rest/releases/releases#create-a-release). Candidate executables are unsigned.
+
+## Microsoft Store updates
+
+For a stable tag that includes Store packaging, **Prepare draft release** produces both outputs from one build. The GitHub draft gets the portable ZIP and its checksum. In the same Actions run, download **microsoft-store-msix** for the unsigned x64 MSIX and its checksum. Upload the MSIX to the existing [StarRupture Overlay](https://apps.microsoft.com/detail/9NH3C15FBCF4) listing in Partner Center. Draft preparation requires no Store credentials. Beta and Update 3 previews produce the GitHub ZIP only.
+
+To rebuild just the Store package, run **Microsoft Store update** manually from `main` with a stable tag that includes Store packaging. This run produces the MSIX artifact for manual upload. To submit automatically when a stable GitHub release is published, configure the optional authorisation below.
+
+### Optional automatic submission
+
+1. Sign in to Partner Center with the account that owns the listing. In **Account settings → Tenants**, choose **Create Microsoft Entra ID** or associate an existing tenant. If your Individual account does not show the tenant or application-management controls, or the tenant flow redirects to a business sign-up page, ask [Microsoft Store developer support](https://learn.microsoft.com/en-us/windows/apps/publish/partner-center/support) about connecting a tenant to the existing account. Use the MSIX from draft preparation and upload it through Partner Center while API access is unavailable. [Microsoft tenant creation instructions](https://learn.microsoft.com/en-us/windows/apps/publish/partner-center/create-new-azure-ad-tenant)
+2. In the Entra admin center, open **App registrations → New registration** and create an application dedicated to Store updates. Use the single-tenant option. Copy the Directory (tenant) ID and Application (client) ID. Under **Certificates & secrets**, create a client secret and copy its **Value**. In Partner Center, go to **Account settings → User management → Microsoft Entra applications**, add this application, and assign **Manager**. Copy the Seller ID from **Account settings → Identifiers** or **Developer settings**. [Microsoft authentication instructions](https://learn.microsoft.com/en-us/windows/apps/publish/msstore-dev-cli/github-actions#prerequisite)
+3. In GitHub, open **Settings → Environments** and create `microsoft-store`. Add these environment secrets. Keep the client secret value in GitHub and rotate it before expiry.
+
+   | Environment secret | Value |
+   | --- | --- |
+   | `AZURE_AD_TENANT_ID` | Entra Directory (tenant) ID |
+   | `AZURE_AD_APPLICATION_CLIENT_ID` | Entra Application (client) ID |
+   | `AZURE_AD_APPLICATION_SECRET` | Client secret **Value** |
+   | `SELLER_ID` | Partner Center Seller ID |
+
+4. Once the first Store version is live, set the repository Actions variable `MS_STORE_PUBLISH_ENABLED` to `true`. Publishing the next stable GitHub release triggers the Store workflow. Drafts and prereleases skip submission. Use Partner Center to follow certification and publication.
+
+The submission job checks the live Store identity and version and stops if there is already a pending submission. Microsoft’s CLI can replace a pending draft when publishing, so finish or resolve any manual draft before releasing through GitHub. If a submit step fails after reaching Microsoft, inspect Partner Center before rerunning the failed job. [Microsoft CLI behaviour](https://learn.microsoft.com/en-us/windows/apps/publish/msstore-dev-cli/commands#publish-command)
