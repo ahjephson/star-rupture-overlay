@@ -15,7 +15,7 @@ hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 semver = "1"
-windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem", "System", "UI_Composition_Desktop", "Win32_System_WinRT_Composition", "Services_Store"] }
+windows = { version = "0.101", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem", "System", "UI_Composition_Desktop", "Win32_System_WinRT_Composition", "Services_Store"] }
 windows-collections = "0.3"
 windows-future = "0.3"
 starrupture-observation-model = { path = "../observation-model" }
