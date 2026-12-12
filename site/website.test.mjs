@@ -66,11 +66,16 @@ assert.ok(home.includes('href="guides/downloads.html#update-2"'));
 assert.doesNotMatch(home, /starrupture-overlay-v1\.0\.0-windows-x64\.zip/);
 assert.ok(downloads.includes('href="' + publicSite + 'downloads/starrupture-overlay-v1.0.0-windows-x64.zip">Download for Update 2'));
 assert.ok(downloads.includes('href="https://github.com/ahjephson/star-rupture-overlay/releases/tag/v1.0.0">See what’s changed in 1.0.0'));
-assert.ok(downloads.includes('href="' + publicSite + 'downloads/latest.zip">Download for Update 3'));
+assert.ok(downloads.includes('href="' + publicSite + 'downloads/latest.zip">Download portable ZIP'));
 assert.ok(downloads.includes('href="https://github.com/ahjephson/star-rupture-overlay/releases">Browse the full release history'));
-assert.ok(home.includes('href="' + publicSite + 'downloads/latest.zip">Download for Update 3'));
+assert.ok(home.includes('href="' + publicSite + 'downloads/latest.zip">Download portable ZIP'));
 assert.ok(home.includes('href="' + latestNotes + '">See what’s changed ↗'));
 const install = await readFile(new URL('guides/install.html', root), 'utf8');
+const primaryStoreLink = '<a class="button primary" data-store-app href="https://apps.microsoft.com/detail/9NH3C15FBCF4">Get it from Microsoft Store';
+for (const page of [home, downloads, install]) {
+  assert.ok(page.includes(primaryStoreLink), 'Microsoft Store is the primary install option');
+  assert.ok(page.includes('data-store-web hidden>View Store listing in browser'), 'The Store has a browser fallback');
+}
 assert.ok(install.includes('href="' + latestNotes + '">latest overlay release'));
 for (const guide of ['install', 'features', 'settings', 'help']) {
   const html = await readFile(new URL(`guides/${guide}.html`, root), 'utf8');

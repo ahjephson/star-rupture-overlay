@@ -1,3 +1,13 @@
+// A browser can identify Windows, but cannot reliably tell whether Store is installed.
+if (/^Win/i.test(navigator.userAgentData?.platform || navigator.platform)) {
+  for (const link of document.querySelectorAll('[data-store-app]')) {
+    link.href = 'ms-windows-store://pdp/?ProductId=' + new URL(link.href).pathname.split('/').at(-1);
+  }
+  for (const link of document.querySelectorAll('[data-store-web]')) {
+    link.hidden = false;
+  }
+}
+
 const root = document.documentElement;
 const header = document.querySelector('.site-header');
 const sectionLinks = new Map(
