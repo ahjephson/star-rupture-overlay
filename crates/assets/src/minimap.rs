@@ -13,7 +13,9 @@ mod archive_recovery;
 
 pub const TILE_SIZE: usize = 512;
 pub const ICON_SIZE: usize = 128;
-pub const ICON_COUNT: usize = 6;
+const LANDMARK_ICON_COUNT: usize = 6;
+pub const QUARTZ_CAVE_ICON: usize = LANDMARK_ICON_COUNT;
+pub const ICON_COUNT: usize = LANDMARK_ICON_COUNT + 1;
 pub type Tile = (usize, usize);
 
 // Physical offsets of the two contiguous, uncompressed blocks for each 512 px BC1 mip.
@@ -40,7 +42,7 @@ const MAX_TOC_BYTES: u64 = 32 * 1024 * 1024;
 struct Archive {
     bytes: u64,
     // Player, Personal Marker, Habitat, Base Core, Zipline, Teleporter.
-    icons: [u64; ICON_COUNT],
+    icons: [u64; LANDMARK_ICON_COUNT],
 }
 
 const ORIGINAL: Archive = Archive {
@@ -58,6 +60,7 @@ const ORIGINAL: Archive = Archive {
 pub struct Terrain {
     file: File,
     recovered: Option<Vec<archive_recovery::Payload>>,
+    cave_icon: Option<archive_recovery::Payload>,
 }
 
 impl Terrain {
@@ -66,27 +69,23 @@ impl Terrain {
     }
 
     pub fn open_cancellable(paks: &Path, cancelled: impl Fn() -> bool) -> Result<Self> {
-        let mut toc = File::open(paks.join("pakchunk0-Windows.utoc"))?;
-        let size = toc.metadata()?.len();
-        ensure!((144..=MAX_TOC_BYTES).contains(&size), "Minimap archive TOC size bound");
-        let mut bytes = vec![0; size as usize];
-        for page in bytes.chunks_mut(1024 * 1024) {
-            ensure!(!cancelled(), "Minimap asset validation cancelled");
-            toc.read_exact(page)?;
-        }
-        ensure!(toc.metadata()?.len() == size, "Minimap archive TOC size changed");
-        let mut file = File::open(paks.join("pakchunk0-Windows.ucas"))?;
-        let recovered = if hex::encode(Sha256::digest(&bytes))
-            == "fc160f09d567cc09308c02aab8b42b3a5efe29fc25d703b5feba4583b2c77f87"
-        {
+        let (bytes, mut file) = open_archive(paks, &cancelled)?;
+        let original = hex::encode(Sha256::digest(&bytes))
+            == "fc160f09d567cc09308c02aab8b42b3a5efe29fc25d703b5feba4583b2c77f87";
+        if original {
             ensure!(file.metadata()?.len() == ORIGINAL.bytes, "Minimap archive size changed");
-            None
+        }
+        let resolved = archive_recovery::resolve(&bytes, &mut file, cancelled, !original);
+        let (recovered, cave_icon) = if original {
+            // The original terrain has already passed its full TOC hash and size check.
+            resolved.unwrap_or_default()
         } else {
-            Some(archive_recovery::resolve(&bytes, &mut file, cancelled)?)
+            resolved?
         };
         Ok(Self {
             file,
-            recovered,
+            recovered: (!original).then_some(recovered),
+            cave_icon,
         })
     }
 
@@ -118,6 +117,7 @@ impl Terrain {
             self.decode(75, core, ICON_SIZE, true)?,
             zipline,
             self.decode(77, teleporter, ICON_SIZE, true)?,
+            self.decode(78, 0, ICON_SIZE, true).unwrap_or_default(),
         ])
     }
 
@@ -128,40 +128,71 @@ impl Terrain {
             8
         };
         let mut payload = vec![0; side * side / 16 * block_size];
-        if let Some(sources) = &self.recovered {
+        if index == 72 + QUARTZ_CAVE_ICON {
+            self.cave_icon
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Quartz cave icon unavailable"))?
+                .read(&mut self.file, &mut payload)?;
+        } else if let Some(sources) = &self.recovered {
             sources[index].read(&mut self.file, &mut payload)?;
         } else {
             self.file.seek(SeekFrom::Start(offset))?;
             self.file.read_exact(&mut payload)?;
         }
-        let mut pixels = vec![0; side * side * 4];
-        for (index, input) in payload.chunks_exact(block_size).enumerate() {
-            let mut block = [0; 64];
-            if alpha {
-                bcdec_rs::bc3(input, &mut block, 16);
-            } else {
-                bcdec_rs::bc1(input, &mut block, 16);
-            }
-            let left = index % (side / 4) * 4;
-            let top = index / (side / 4) * 4;
-            for (y, row) in block.as_chunks::<16>().0.iter().enumerate() {
-                for (x, rgba) in row.as_chunks::<4>().0.iter().enumerate() {
-                    let at = ((top + y) * side + left + x) * 4;
-                    pixels[at..at + 4].copy_from_slice(&[
-                        rgba[2],
-                        rgba[1],
-                        rgba[0],
-                        if alpha {
-                            rgba[3]
-                        } else {
-                            255
-                        },
-                    ]);
-                }
+        Ok(decode_pixels(&payload, side, alpha, block_size))
+    }
+}
+
+fn open_archive(paks: &Path, cancelled: &impl Fn() -> bool) -> Result<(Vec<u8>, File)> {
+    let mut toc = File::open(paks.join("pakchunk0-Windows.utoc"))?;
+    let size = toc.metadata()?.len();
+    ensure!((144..=MAX_TOC_BYTES).contains(&size), "Minimap archive TOC size bound");
+    let mut bytes = vec![0; size as usize];
+    for page in bytes.chunks_mut(1024 * 1024) {
+        ensure!(!cancelled(), "Minimap asset validation cancelled");
+        toc.read_exact(page)?;
+    }
+    ensure!(toc.metadata()?.len() == size, "Minimap archive TOC size changed");
+    Ok((bytes, File::open(paks.join("pakchunk0-Windows.ucas"))?))
+}
+
+pub fn cave_icon_cancellable(paks: &Path, cancelled: impl Fn() -> bool) -> Result<Vec<u8>> {
+    let (bytes, mut file) = open_archive(paks, &cancelled)?;
+    let (_, icon) = archive_recovery::resolve(&bytes, &mut file, cancelled, false)?;
+    let mut payload = vec![0; ICON_SIZE * ICON_SIZE];
+    icon.ok_or_else(|| anyhow::anyhow!("Quartz cave icon unavailable"))?
+        .read(&mut file, &mut payload)?;
+    Ok(decode_pixels(&payload, ICON_SIZE, true, 16))
+}
+
+fn decode_pixels(payload: &[u8], side: usize, alpha: bool, block_size: usize) -> Vec<u8> {
+    let mut pixels = vec![0; side * side * 4];
+    for (index, input) in payload.chunks_exact(block_size).enumerate() {
+        let mut block = [0; 64];
+        if alpha {
+            bcdec_rs::bc3(input, &mut block, 16);
+        } else {
+            bcdec_rs::bc1(input, &mut block, 16);
+        }
+        let left = index % (side / 4) * 4;
+        let top = index / (side / 4) * 4;
+        for (y, row) in block.as_chunks::<16>().0.iter().enumerate() {
+            for (x, rgba) in row.as_chunks::<4>().0.iter().enumerate() {
+                let at = ((top + y) * side + left + x) * 4;
+                pixels[at..at + 4].copy_from_slice(&[
+                    rgba[2],
+                    rgba[1],
+                    rgba[0],
+                    if alpha {
+                        rgba[3]
+                    } else {
+                        255
+                    },
+                ]);
             }
         }
-        Ok(pixels)
     }
+    pixels
 }
 
 pub fn game_paks(executable: &Path) -> Option<std::path::PathBuf> {
@@ -172,13 +203,23 @@ pub fn game_paks(executable: &Path) -> Option<std::path::PathBuf> {
 pub fn self_test(paks: &Path, directory: &Path) -> Result<()> {
     fs::create_dir_all(directory)?;
     let mut terrain = Terrain::open(paks)?;
-    let names = ["player", "marker", "habitat", "base-core", "zipline", "teleporter"];
+    let names =
+        ["player", "marker", "habitat", "base-core", "zipline", "teleporter", "quartz-cave"];
     for (name, icon) in names.into_iter().zip(terrain.icons()?) {
+        if name == "quartz-cave" && icon.is_empty() {
+            continue;
+        }
         ensure!(
             icon.as_chunks::<4>().0.iter().any(|p| p[3] == 0)
                 && icon.as_chunks::<4>().0.iter().any(|p| p[3] == 255),
             "Expected transparent native icon"
         );
+        if name == "quartz-cave" {
+            ensure!(
+                icon == cave_icon_cancellable(paks, || false)?,
+                "Cave preview differs from minimap icon"
+            );
+        }
         fs::write(directory.join(format!("{name}.bgra")), icon)?;
     }
     for layer in [TerrainLayer::Initial, TerrainLayer::Expanded] {

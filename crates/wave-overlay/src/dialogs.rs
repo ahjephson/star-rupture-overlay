@@ -5,6 +5,7 @@ use crate::{
     preferences::{self, GameExit, Preferences},
 };
 use anyhow::{Result, ensure};
+mod cave_preview;
 mod diagnostics;
 mod setting_help;
 mod settings_style;
@@ -43,7 +44,8 @@ const SETTINGS_HEIGHT: i32 = 309;
 const SETTINGS_FOOTER: i32 = 282;
 const ABOUT_FOOTER: i32 = 272;
 const ABOUT_PATH: i32 = 124;
-const SETTINGS_SECTION_HEADINGS: [i32; 7] = [160, 164, 175, 172, 173, 208, 194];
+const SETTINGS_SECTION_HEADINGS: [i32; 8] = [160, 164, 175, 172, 173, 208, 194, 247];
+const CAVE_TOGGLE: i32 = 249;
 const SETTINGS_GROUPS: [&str; 4] = ["App", "Timers", "Gameplay info", "Navigation"];
 // The first value indexes the existing page controls. The second indexes the sidebar group.
 const BASE_ATTACK_PAGE: usize = 8;
@@ -109,6 +111,7 @@ struct State {
     layout_history: RefCell<Vec<layout_preview::Edit>>,
     layout_surface: RefCell<Option<crate::window::RenderSurface>>,
     updates: updates::Updates,
+    cave_preview: cave_preview::Preview,
     settings_style: Option<settings_style::Style>,
     window: Cell<HWND>,
     owner: HWND,
@@ -186,6 +189,7 @@ impl Dialogs {
             layout_history: RefCell::new(Vec::new()),
             layout_surface: RefCell::new(None),
             updates: updates::Updates::default(),
+            cave_preview: cave_preview::Preview::default(),
             settings_style: matches!(kind, SETTINGS | ABOUT)
                 .then(|| settings_style::Style::new(kind)),
             window: Cell::new(std::ptr::null_mut()),
@@ -409,6 +413,7 @@ fn selected(state: &State) -> Preferences {
             transparency: number_value(state.window.get(), 215).unwrap_or(u16::MAX),
             hide_fog_of_war: checked(state.window.get(), 223),
             landmarks: [209, 210, 211, 212].map(|id| checked(state.window.get(), id)),
+            underground_caves: checked(state.window.get(), CAVE_TOGGLE),
         },
         rail_tooltip: preferences::RailTooltipSettings {
             enabled: checked(state.window.get(), 216),
@@ -749,6 +754,13 @@ fn settings_init(state: &State) {
             },
             0,
         );
+        SendDlgItemMessageW(
+            window,
+            CAVE_TOGGLE,
+            BM_SETCHECK,
+            usize::from(values.minimap.underground_caves),
+            0,
+        );
         SendDlgItemMessageW(window, 205, BM_SETCHECK, usize::from(values.minimap.enabled), 0);
         SendDlgItemMessageW(window, 215, EM_SETLIMITTEXT, 3, 0);
         let rail = values.rail_tooltip;
@@ -1036,7 +1048,7 @@ fn refresh_settings_page(state: &State) {
         vec![174, 192, 193, 175, 181, 182, 183, 184, 185, 186],
         std::iter::once(150).chain(RECIPE_FIELDS).collect(),
         vec![187, 188, 189, 190],
-        vec![203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 223],
+        (203..=215).chain([223, 247]).chain(CAVE_TOGGLE..=253).collect(),
         (216..=222).chain([224]).collect(),
         updates::FIELDS.to_vec(),
         vec![225, 226],
@@ -1079,6 +1091,9 @@ fn refresh_settings_page(state: &State) {
                 }
             }
         }
+    }
+    if page == 5 {
+        state.cave_preview.request(state);
     }
     state.updates.refresh_visibility(state);
     refresh_panel_layout(state);
@@ -1571,6 +1586,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             }
             0
         }
+        WM_TIMER if state.kind == SETTINGS && w == cave_preview::TIMER => {
+            state.cave_preview.poll(window);
+            1
+        }
         WM_TIMER if state.kind == SETTINGS && w == updates::TIMER => {
             state.updates.poll(state);
             1
@@ -1647,6 +1666,15 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 return 1;
             }
             0
+        }
+        WM_DRAWITEM
+            if state.kind == SETTINGS
+                && matches!(w as i32, cave_preview::NORMAL | cave_preview::DEPLETED)
+                && l != 0 =>
+        {
+            // SAFETY: The dedicated owner-draw control supplies a live DRAWITEMSTRUCT.
+            state.cave_preview.draw(unsafe { &*(l as *const DRAWITEMSTRUCT) });
+            1
         }
         WM_DRAWITEM if state.kind == SETTINGS && w == LAYOUT_PREVIEW as usize && l != 0 => {
             // SAFETY: The dedicated owner-draw control supplies a live DRAWITEMSTRUCT.
@@ -1759,6 +1787,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     | 215
                     | 216
                     | 223
+                    | CAVE_TOGGLE
                     | 218
                     | 220
                     | 221

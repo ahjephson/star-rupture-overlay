@@ -16,6 +16,7 @@ mod fog;
 mod guest_wave;
 #[path = "landmarks.rs"]
 mod landmarks;
+mod quartz;
 #[path = "raid.rs"]
 mod raid;
 #[path = "zipline_path.rs"]
@@ -157,6 +158,8 @@ fn first_person_frame(
 #[derive(Clone)]
 pub(crate) struct LandmarkSnapshot {
     positions: landmarks::Cache,
+    pub(crate) quartz_catching_up: bool,
+    quartz_caves: std::sync::Arc<[starrupture_observation_model::compass::QuartzCave]>,
     unlocked: [bool; 4],
     unlocks_known: bool,
 }
@@ -179,6 +182,7 @@ pub(crate) struct Resident {
     gameplay: GameplayReadiness,
     loading_screen: Option<LoadingScreen>,
     landmarks: landmarks::Cache,
+    quartz: quartz::Reader,
     locked_zipline: Option<[f64; 2]>,
     zipline_path: zipline_path::Cache,
     habitat_candidates: Option<landmarks::HabitatCandidates>,
@@ -277,6 +281,7 @@ impl Resident {
             gameplay: GameplayReadiness::default(),
             loading_screen,
             landmarks: landmarks::Cache::default(),
+            quartz: quartz::Reader::default(),
             locked_zipline: None,
             zipline_path: Default::default(),
             habitat_candidates: None,
@@ -468,6 +473,7 @@ impl Resident {
                     );
                     sample.landmark_unlocked = landmarks.unlocked;
                     sample.landmarks_known = landmarks.unlocks_known;
+                    sample.quartz_caves = landmarks.quartz_caves.clone();
                 } else {
                     self.locked_zipline = None;
                 }
@@ -480,12 +486,48 @@ impl Resident {
         &mut self,
         process: &platform::Process,
         base: &RuntimeCache,
+        budget: &platform::ReadBudget,
+        quartz_targets: Option<&[[f64; 2]]>,
     ) -> Result<LandmarkSnapshot> {
         self.guard(process, base).await?;
         self.refresh_landmarks().await;
         self.guard(process, base).await?;
+        budget.renew(120);
+        let world = self.bindings.world.address;
+        let origin_at = world + self.bindings.clocks.world_origin;
+        let (quartz_caves, quartz_catching_up) = if let Some(quartz_targets) = quartz_targets
+            && crate::compass::origin(&self.ctx, origin_at)
+                .await
+                .is_ok_and(|origin| origin == [0; 3])
+        {
+            let quartz = self
+                .quartz
+                .sample(
+                    &self.ctx,
+                    [world, self.persistent, self.settings],
+                    self.bindings.fields.owning_world,
+                    quartz_targets,
+                )
+                .await;
+            if crate::compass::origin(&self.ctx, origin_at)
+                .await
+                .is_ok_and(|origin| origin == [0; 3])
+            {
+                quartz.map_or_else(|_| Default::default(), |caves| (caves, self.quartz.catching_up))
+            } else {
+                self.quartz = quartz::Reader::default();
+                Default::default()
+            }
+        } else {
+            self.quartz = quartz::Reader::default();
+            Default::default()
+        };
+        budget.renew(50);
+        self.guard(process, base).await?;
         Ok(LandmarkSnapshot {
             positions: self.landmarks.clone(),
+            quartz_catching_up,
+            quartz_caves,
             unlocked: self.landmark_unlocked.0,
             unlocks_known: self.landmark_unlocked.1.is_some(),
         })

@@ -2,8 +2,8 @@
 use super::{Result, Sample, Surface, focused, wide};
 use starrupture_assets::minimap::{ICON_COUNT, ICON_SIZE, TILE_SIZE, Terrain, Tile, game_paks};
 use starrupture_observation_model::compass::{
-    FOG_MAP_TILES, FOG_TILE_SIDE, FogMask, MAP_PIVOT, MAP_TILE_WORLD_UNITS, TerrainLayer,
-    ZiplineRoute,
+    FOG_MAP_TILES, FOG_TILE_SIDE, FogMask, MAP_PIVOT, MAP_TILE_WORLD_UNITS, QuartzCave,
+    QuartzStatus, TerrainLayer, ZiplineRoute,
 };
 use std::{
     path::{Path, PathBuf},
@@ -159,6 +159,7 @@ struct Frame {
     pin: Option<[i32; 2]>,
     revision: u64,
     markers: [Option<Marker>; 4],
+    quartz_caves: Arc<[QuartzCave]>,
     landmark_unlocked: [bool; 4],
     map_height: i32,
     zipline_visible: bool,
@@ -182,6 +183,7 @@ pub(super) struct Panel {
     backdrop: HWND,
     worker: Option<Worker>,
     last: Option<(Frame, POINT)>,
+    confirmed_quartz: Vec<QuartzCave>,
     incomplete_since: Option<Instant>,
     presentation: Option<Presentation>,
     paused: bool,
@@ -238,6 +240,10 @@ impl Panel {
             placement,
         });
         if self.presentation != presentation {
+            let world = |presentation: Presentation| (presentation.game, presentation.session);
+            if self.presentation.map(world) != presentation.map(world) {
+                self.confirmed_quartz.clear();
+            }
             self.hide();
             self.last = None;
             self.resumed_at = None;
@@ -289,6 +295,7 @@ impl Panel {
         executable: &Path,
         settings: crate::preferences::MinimapSettings,
         pins: crate::preferences::RecipeSettings,
+        navigation: &starrupture_observation_model::compass::Control,
     ) -> Result<()> {
         if !focused(game) {
             self.follow(game);
@@ -300,6 +307,9 @@ impl Panel {
             self.resumed_at = None;
             self.last = None;
             self.hide();
+        }
+        if sample.as_ref().is_some_and(|s| s.map_unlocked == Some(false)) {
+            self.confirmed_quartz.clear();
         }
         let restored = self.try_restore(game, sample.as_ref(), settings, pins);
 
@@ -320,6 +330,7 @@ impl Panel {
             _ => "",
         };
         let Some(sample) = sample.filter(|s| !s.menu_open && s.map_unlocked == Some(true)) else {
+            navigation.set_quartz_targets(&[]);
             if !restored {
                 self.hide();
             }
@@ -376,6 +387,7 @@ impl Panel {
         if self.worker.as_ref().is_none_or(|w| w.paks != paks) {
             self.worker = Some(Worker::new(paks)?);
             self.last = None;
+            self.confirmed_quartz.clear();
         }
         let Some(worker) = &self.worker else {
             return Ok(());
@@ -414,7 +426,7 @@ impl Panel {
             crate::preferences::MinimapView::NorthUp => 0,
             crate::preferences::MinimapView::HeadingUp => heading.unwrap_or_default(),
         };
-        let frame = Frame {
+        let mut frame = Frame {
             layer,
             side,
             alpha: settings.alpha(),
@@ -431,7 +443,18 @@ impl Panel {
             pin: sample.pin.and_then(|p| project(p.position)),
             revision: state.revision,
             markers: landmarks::place([side, map_height], player, points, rotation),
+            quartz_caves: if settings.underground_caves {
+                sample.quartz_caves.clone()
+            } else {
+                Arc::default()
+            },
         };
+        if settings.underground_caves {
+            retain_confirmed_quartz(&mut frame, &mut self.confirmed_quartz);
+        } else {
+            self.confirmed_quartz.clear();
+        }
+        navigation.set_quartz_targets(&visible_quartz_targets(&frame, player));
         if !viewport_ready(&frame, &state.tiles) {
             drop(state);
             self.wait_for_complete_frame(game);
@@ -726,6 +749,28 @@ fn compose(out: &mut [u8], frame: &Frame, tiles: &[Image], icons: &[Pixels; ICON
         let position = std::array::from_fn(|axis| player[axis] + offset[axis].round() as i32);
         icon(out, frame.side, &icons[1], position, 0, [0, 243, 193]);
     }
+    if let Some(texture) = icons
+        .get(starrupture_assets::minimap::QUARTZ_CAVE_ICON)
+        .filter(|pixels| pixels.len() == ICON_SIZE * ICON_SIZE * 4)
+    {
+        for cave in frame.quartz_caves.iter() {
+            // The entrance determines visibility for the entire symbol.
+            let Some(pixel) = map_pixel(cave.entrance).filter(|&pixel| revealed(frame, pixel))
+            else {
+                continue;
+            };
+            if let Some(position) = cave_position(frame, pixel) {
+                paint_quartz_cave(
+                    out,
+                    frame.side,
+                    position,
+                    texture,
+                    icon_size(frame.side),
+                    cave.status == QuartzStatus::Depleted,
+                );
+            }
+        }
+    }
     for (index, marker) in frame.markers.iter().enumerate() {
         if let Some(marker) = marker
             && (index != 2 || frame.zipline_visible)
@@ -748,6 +793,63 @@ fn compose(out: &mut [u8], frame: &Frame, tiles: &[Image], icons: &[Pixels; ICON
         }
     }
     landmarks::paint_footer(footer, frame, icons, border);
+}
+
+fn retain_confirmed_quartz(frame: &mut Frame, confirmed: &mut Vec<QuartzCave>) {
+    if frame.quartz_caves.is_empty() && confirmed.is_empty() {
+        return;
+    }
+    let in_view = |cave: &QuartzCave| {
+        map_pixel(cave.entrance).and_then(|pixel| cave_position(frame, pixel)).is_some()
+    };
+    confirmed.retain(in_view);
+    let mut visible = Vec::new();
+    for cave in frame.quartz_caves.iter().filter(|cave| in_view(cave)) {
+        let remembered = confirmed.iter_mut().find(|old| old.entrance == cave.entrance);
+        if let Some(remembered) = remembered {
+            if cave.status != QuartzStatus::Unknown {
+                *remembered = *cave;
+            }
+            visible.push(*remembered);
+        } else {
+            if cave.status != QuartzStatus::Unknown {
+                confirmed.push(*cave);
+            }
+            visible.push(*cave);
+        }
+    }
+    for cave in confirmed.iter() {
+        if !visible.iter().any(|other| other.entrance == cave.entrance) {
+            visible.push(*cave);
+        }
+    }
+    frame.quartz_caves = visible.into();
+}
+
+fn visible_quartz_targets(frame: &Frame, player: [f64; 2]) -> Vec<[f64; 2]> {
+    let mut entrances: Vec<_> = frame
+        .quartz_caves
+        .iter()
+        .filter(|cave| {
+            cave.status == QuartzStatus::Unknown
+                && map_pixel(cave.entrance).is_some_and(|pixel| {
+                    revealed(frame, pixel) && cave_position(frame, pixel).is_some()
+                })
+        })
+        .map(|cave| cave.entrance)
+        .collect();
+    let distance = |point: [f64; 2]| (point[0] - player[0]).hypot(point[1] - player[1]);
+    entrances.sort_by(|&a, &b| distance(a).total_cmp(&distance(b)));
+    entrances
+}
+
+fn cave_position(frame: &Frame, pixel: [i32; 2]) -> Option<[i32; 2]> {
+    let delta = std::array::from_fn(|axis| f64::from(pixel[axis] - frame.center[axis]));
+    let [x, y] = rotate_offset(delta, -frame.rotation);
+    let x = f64::from(frame.side / 2) + x;
+    let y = f64::from(frame.map_height / 2) + y;
+    (x >= 0. && x < f64::from(frame.side) && y >= 0. && y < f64::from(frame.map_height))
+        .then(|| [x.round() as i32, y.round() as i32])
 }
 
 const MISSING_TERRAIN: [u8; 4] = [31, 26, 21, 255];
@@ -854,6 +956,32 @@ fn icon_size(side: i32) -> i32 {
     (side * 9 / 100).clamp(20, 34)
 }
 
+pub(crate) fn paint_quartz_cave(
+    out: &mut [u8],
+    width: i32,
+    position: [i32; 2],
+    texture: &[u8],
+    size: i32,
+    depleted: bool,
+) {
+    paint_icon(
+        out,
+        width,
+        position,
+        texture,
+        0,
+        [255; 3],
+        (
+            size,
+            if depleted {
+                105
+            } else {
+                255
+            },
+        ),
+    );
+}
+
 fn paint_icon(
     out: &mut [u8],
     stride: i32,
@@ -911,6 +1039,7 @@ mod tests {
             pin: None,
             revision: 0,
             markers: [None; 4],
+            quartz_caves: Default::default(),
             landmark_unlocked: [false; 4],
             map_height: 224,
             zipline_visible: false,
@@ -1115,6 +1244,7 @@ mod tests {
                 pin: None,
                 revision: 0,
                 markers,
+                quartz_caves: Default::default(),
                 landmark_unlocked: unlocked,
                 map_height,
                 zipline_visible: false,
@@ -1135,6 +1265,180 @@ mod tests {
             assert_eq!(pixel(side / 2, side - 1), &border);
             let [icon_x, icon_y] = landmarks::legend_icon_center(side);
             assert_eq!(pixel(icon_x, map_height + icon_y), &[104, 205, 255, 255]);
+        }
+    }
+
+    #[test]
+    fn quartz_caves_are_clipped_rotated_and_faded_inside_the_terrain() {
+        let side = 224;
+        let map_height = 180;
+        let entrance = [0., 0.];
+        let center = map_pixel(entrance).unwrap();
+        let icons: [Pixels; ICON_COUNT] = std::array::from_fn(|index| {
+            if index == starrupture_assets::minimap::QUARTZ_CAVE_ICON {
+                Arc::from(vec![255; ICON_SIZE * ICON_SIZE * 4])
+            } else {
+                Arc::from([])
+            }
+        });
+        let mut frame = Frame {
+            layer: TerrainLayer::Initial,
+            side,
+            alpha: 255,
+            center,
+            heading: None,
+            rotation: 0,
+            pin: None,
+            revision: 0,
+            markers: [None; 4],
+            quartz_caves: Arc::from([QuartzCave {
+                entrance,
+                status: QuartzStatus::Remaining,
+            }]),
+            landmark_unlocked: [false; 4],
+            map_height,
+            zipline_visible: false,
+            riding_zipline: false,
+            zipline_route: None,
+            fog_enabled: false,
+            fog: None,
+        };
+        let mut out = vec![0; (side * side * 4) as usize];
+        let center_byte = ((map_height / 2 * side + side / 2) * 4) as usize;
+        compose(&mut out, &frame, &[], &icons);
+        assert_eq!(&out[center_byte..][..4], &[255; 4]);
+        frame.quartz_caves = Arc::from([QuartzCave {
+            entrance,
+            status: QuartzStatus::Depleted,
+        }]);
+        compose(&mut out, &frame, &[], &icons);
+        assert!(out[center_byte] > MISSING_TERRAIN[0] && out[center_byte] < 255);
+        frame.quartz_caves = Arc::from([QuartzCave {
+            entrance,
+            status: QuartzStatus::Unknown,
+        }]);
+        compose(&mut out, &frame, &[], &icons);
+        assert_eq!(&out[center_byte..][..4], &[255; 4]);
+        frame.fog_enabled = true;
+        compose(&mut out, &frame, &[], &icons);
+        assert_eq!(&out[center_byte..][..4], &FOGGED_TERRAIN);
+        assert_eq!(cave_position(&frame, [center[0] + 100, center[1]]), Some([212, 90]));
+        frame.rotation = 90;
+        assert_eq!(cave_position(&frame, [center[0] + 100, center[1]]), None);
+        assert_eq!(cave_position(&frame, [center[0] - 90, center[1]]), None);
+        assert_eq!(cave_position(&frame, [center[0] + 80, center[1]]), Some([112, 10]));
+
+        let mut confirmed = Vec::new();
+        let report = |status| {
+            Arc::from([QuartzCave {
+                entrance,
+                status,
+            }])
+        };
+        frame.quartz_caves = report(QuartzStatus::Remaining);
+        retain_confirmed_quartz(&mut frame, &mut confirmed);
+        frame.quartz_caves = report(QuartzStatus::Unknown);
+        retain_confirmed_quartz(&mut frame, &mut confirmed);
+        assert_eq!(frame.quartz_caves[0].status, QuartzStatus::Remaining);
+        frame.quartz_caves = report(QuartzStatus::Depleted);
+        retain_confirmed_quartz(&mut frame, &mut confirmed);
+        frame.quartz_caves = Default::default();
+        retain_confirmed_quartz(&mut frame, &mut confirmed);
+        assert_eq!(frame.quartz_caves[0].status, QuartzStatus::Depleted);
+        frame.center[0] += 250;
+        retain_confirmed_quartz(&mut frame, &mut confirmed);
+        assert!(frame.quartz_caves.is_empty() && confirmed.is_empty());
+        frame.center = center;
+        frame.quartz_caves = report(QuartzStatus::Unknown);
+        retain_confirmed_quartz(&mut frame, &mut confirmed);
+        assert_eq!(frame.quartz_caves[0].status, QuartzStatus::Unknown);
+        let near = [0., 1000.];
+        let far = [0., 3000.];
+        let known = [0., 5000.];
+        let outside = [0., 65_000.];
+        frame.fog_enabled = false;
+        frame.quartz_caves = Arc::from([
+            QuartzCave {
+                entrance: outside,
+                status: QuartzStatus::Unknown,
+            },
+            QuartzCave {
+                entrance: far,
+                status: QuartzStatus::Unknown,
+            },
+            QuartzCave {
+                entrance: known,
+                status: QuartzStatus::Depleted,
+            },
+            QuartzCave {
+                entrance: near,
+                status: QuartzStatus::Unknown,
+            },
+        ]);
+        assert_eq!(visible_quartz_targets(&frame, entrance), vec![near, far]);
+
+        let first_revealed_x = center[0].div_euclid(TERRAIN_PIXELS_PER_FOG_CELL);
+        let tile = tile_at(center);
+        let mut fog = FogMask::new(entrance).unwrap();
+        let cells: Vec<_> = (0..FOG_TILE_SIDE * FOG_TILE_SIDE)
+            .map(|index| {
+                let x = tile.0 * FOG_TILE_SIDE + index % FOG_TILE_SIDE;
+                if x as i32 >= first_revealed_x {
+                    255
+                } else {
+                    0
+                }
+            })
+            .collect();
+        assert!(fog.set_tile([tile.0, tile.1], &cells));
+        frame.fog_enabled = true;
+        frame.fog = Some(Arc::new(fog));
+
+        let hidden_pixel = [first_revealed_x * TERRAIN_PIXELS_PER_FOG_CELL - 1, center[1]];
+        let hidden_entrance = std::array::from_fn(|axis| {
+            MAP_PIVOT[axis]
+                + (f64::from(hidden_pixel[axis]) + 0.5) * MAP_TILE_WORLD_UNITS / f64::from(TILE)
+        });
+        let mut terrain = out.clone();
+        for rotation in [0, 37, 90] {
+            frame.rotation = rotation;
+            frame.quartz_caves = Default::default();
+            compose(&mut terrain, &frame, &[], &icons);
+            for status in [QuartzStatus::Unknown, QuartzStatus::Remaining, QuartzStatus::Depleted] {
+                frame.quartz_caves = Arc::from([QuartzCave {
+                    entrance: hidden_entrance,
+                    status,
+                }]);
+                compose(&mut out, &frame, &[], &icons);
+                assert_eq!(out, terrain, "hidden entrance at rotation {rotation}");
+                frame.quartz_caves = Arc::from([QuartzCave {
+                    entrance,
+                    status,
+                }]);
+                compose(&mut out, &frame, &[], &icons);
+                let mut expected = terrain.clone();
+                paint_icon(
+                    &mut expected,
+                    side,
+                    cave_position(&frame, center).unwrap(),
+                    &icons[starrupture_assets::minimap::QUARTZ_CAVE_ICON],
+                    0,
+                    [255; 3],
+                    (
+                        icon_size(side),
+                        if status == QuartzStatus::Depleted {
+                            105
+                        } else {
+                            255
+                        },
+                    ),
+                );
+                assert_ne!(expected, terrain, "test icon must paint visible pixels");
+                assert_eq!(
+                    out, expected,
+                    "revealed entrance should show a full icon at rotation {rotation}"
+                );
+            }
         }
     }
 
@@ -1166,6 +1470,7 @@ mod tests {
             pin: Some([1556, 1750]),
             revision: 0,
             markers: [None; 4],
+            quartz_caves: Default::default(),
             landmark_unlocked: [false; 4],
             map_height: side as i32,
             zipline_visible: false,

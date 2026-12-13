@@ -125,6 +125,7 @@ pub struct MinimapSettings {
     pub transparency: u16,
     pub hide_fog_of_war: bool,
     pub landmarks: [bool; 4],
+    pub underground_caves: bool,
 }
 impl Default for MinimapSettings {
     fn default() -> Self {
@@ -135,6 +136,7 @@ impl Default for MinimapSettings {
             transparency: 0,
             hide_fog_of_war: false,
             landmarks: [true; 4],
+            underground_caves: true,
         }
     }
 }
@@ -614,6 +616,7 @@ mod feature_preferences_tests {
                 transparency: 35,
                 hide_fog_of_war: true,
                 landmarks: [true, false, true, false],
+                underground_caves: false,
             },
             rail_tooltip: RailTooltipSettings {
                 enabled: false,

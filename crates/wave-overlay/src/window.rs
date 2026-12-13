@@ -1144,11 +1144,12 @@ pub fn run() -> Result<()> {
         }
         if first == "--self-test-dialogs" {
             let directory = args.next().ok_or("Missing dialog test directory")?;
+            let paks = args.next().map(PathBuf::from);
             if args.next().is_some() {
                 return Err("Unexpected dialog test argument".into());
             }
             let directory = std::path::Path::new(&directory);
-            crate::dialogs::self_test(directory)?;
+            crate::dialogs::self_test(directory, paks.as_deref())?;
             return startup::capture(directory);
         }
         if first == "--self-test-recipe-identity" {
@@ -1596,6 +1597,7 @@ unsafe fn compass_tick(window: HWND) {
     let enabled = allowed && focused && crate::compass::gameplay_cursor();
     r.navigation.configure(configured);
     r.navigation.set_minimap(settings.minimap.enabled);
+    r.navigation.set_underground_caves(settings.minimap.underground_caves);
     r.navigation.set_fog_of_war(settings.minimap.enabled && !settings.minimap.hide_fog_of_war);
     r.navigation.set(enabled);
     let now = now_ms().max(0) as u64;
@@ -1643,6 +1645,7 @@ unsafe fn compass_tick(window: HWND) {
     };
     let executable = (enabled && settings.minimap.enabled && r.connection.connected)
         .then(|| PathBuf::from(r.connection.location()));
+    let navigation = r.navigation.clone();
     drop(r);
     a.compass.configure(a.dialog_context.preferences.get().compass);
     if let Err(e) = a.compass.update(a.game, sample, enabled && settings.compass_enabled) {
@@ -1655,6 +1658,7 @@ unsafe fn compass_tick(window: HWND) {
         executable.as_deref(),
         settings.minimap,
         settings.recipe_tracker,
+        &navigation,
     );
     if a.dialog_context.minimap_status.borrow().as_str() != minimap_status {
         *a.dialog_context.minimap_status.borrow_mut() = minimap_status.into();

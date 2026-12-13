@@ -29,6 +29,7 @@ Read README.md, docs/ARCHITECTURE.md and docs/BUILDING.md before changes.
 ## Checks and documentation
 
 - Run warnings-denied locked workspace tests and a release build, dependency policy, vendor/font/icon checks and package/deployment tests.
+- For Settings changes, visually inspect a native screenshot of each affected tab before reporting completion. Check alignment, spacing, clipping and any changed control states.
 - Verify worker cancellation, cleanup and live observations before replacing an installed overlay. Run one normal overlay instance at a time.
 - Write for the document's audience: user documentation covers operation and requirements; architecture documentation covers implementation details needed for maintenance. Include information that supports a practical task or decision.
 - Use the [writing clearly and concisely skill](https://github.com/softaworks/agent-toolkit/blob/main/skills/writing-clearly-and-concisely/SKILL.md) for documentation and help text. Describe current facts in direct, concrete language.

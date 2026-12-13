@@ -1,6 +1,6 @@
 //! Paint for the Settings dialog. The native controls own values, input, and accessibility.
 use super::{
-    ABOUT, ABOUT_FOOTER, ABOUT_PATH, BASE_ATTACK_PAGE, LAYOUT_CHOICE, LAYOUT_UNDO,
+    ABOUT, ABOUT_FOOTER, ABOUT_PATH, BASE_ATTACK_PAGE, CAVE_TOGGLE, LAYOUT_CHOICE, LAYOUT_UNDO,
     REMEMBER_GUEST_PINS, SETTINGS_CLOSE, SETTINGS_FOOTER, SETTINGS_GROUPS, SETTINGS_ICON,
     SETTINGS_NAV, SETTINGS_PAGES, WAVE_SELECT_ALL, WAVE_STAGE_FIELDS, updates,
 };
@@ -49,6 +49,7 @@ const TOGGLES: &[i32] = &[
     216,
     221,
     223,
+    CAVE_TOGGLE,
     224,
     225,
     226,
@@ -428,7 +429,7 @@ impl Style {
                 (false, 2) => &[57, 79, 101, 138, 162],
                 (false, 3) => &[57, 79, 138, 159, 198],
                 (false, 4) => &[57, 83],
-                (false, 5) => &[57, 81, 103, 127, 151, 176],
+                (false, 5) => &[57, 79, 98, 118, 138, 158, 211],
                 (false, 6) => &[57, 84, 110, 136, 174],
                 (false, updates::PAGE) => &[57, 86, 111, 136],
                 _ => &[54],

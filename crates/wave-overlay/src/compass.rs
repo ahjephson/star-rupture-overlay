@@ -2,6 +2,7 @@
 mod marker;
 mod minimap;
 pub(crate) use minimap::layout as minimap_layout;
+pub(crate) use minimap::paint_quartz_cave;
 use starrupture_observation_model::compass::{Arrival, Sample, relative};
 use std::{
     mem::{MaybeUninit, size_of},
@@ -144,16 +145,18 @@ impl Panel {
         executable: Option<&std::path::Path>,
         settings: crate::preferences::MinimapSettings,
         pins: crate::preferences::RecipeSettings,
+        navigation: &starrupture_observation_model::compass::Control,
     ) -> &'static str {
         if let Some(map) = &mut self.minimap {
             if let Some(path) = executable {
-                if let Err(e) = map.update(game, sample, path, settings, pins) {
+                if let Err(e) = map.update(game, sample, path, settings, pins, navigation) {
                     map.hide();
                     eprintln!("Minimap rendering unavailable: {e}");
                     return "The minimap could not be displayed.";
                 }
                 return map.status();
             }
+            navigation.set_quartz_targets(&[]);
             if map.has_backdrop() {
                 map.follow(game);
                 return map.status();
@@ -711,6 +714,7 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
         landmarks: [None; 4],
         landmark_unlocked: [false; 4],
         landmarks_known: false,
+        quartz_caves: Default::default(),
         riding_zipline: false,
         zipline_route: None,
         map_position: None,

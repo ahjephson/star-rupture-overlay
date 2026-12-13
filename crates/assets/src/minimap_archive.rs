@@ -9,6 +9,8 @@ use std::{
 
 const BLOCK: u64 = 65536;
 const ASSETS: &str = include_str!("minimap_payloads.txt");
+// /Game/Chimera/UI/Map/Markers/T_UI_cave_mapIcon, inline 128px BC3 mip.
+const QUARTZ_CAVE: &str = "4409248cb4e6a13f00000001 489 16384 3914a94ae9338a87179f01449c486597b0cf72ae548fe774284cf293d766350b";
 
 pub(super) struct Payload {
     parts: Vec<(u64, usize)>,
@@ -35,14 +37,16 @@ pub(super) fn resolve(
     toc: &[u8],
     file: &mut File,
     cancelled: impl Fn() -> bool,
-) -> Result<Vec<Payload>> {
+    terrain: bool,
+) -> Result<(Vec<Payload>, Option<Payload>)> {
     super::super::archives::validate(toc, file.metadata()?.len())?;
     let count = integer(&toc[24..28]) as usize;
     let block_start =
         144 + count * 22 + 4 * (integer(&toc[84..88]) + integer(&toc[96..100])) as usize;
     let mut needed = BTreeMap::new();
     let mut specs = Vec::new();
-    for row in ASSETS.lines() {
+    let rows = ASSETS.lines().filter(|_| terrain).chain([QUARTZ_CAVE]);
+    for row in rows {
         let mut parts = row.split_ascii_whitespace();
         let id: [u8; 12] = hex::decode(parts.next().context("Minimap chunk ID")?)?
             .try_into()
@@ -53,7 +57,15 @@ pub(super) fn resolve(
         needed.insert(id, None);
         specs.push((id, offset, size, hash));
     }
-    ensure!(specs.len() == 72 + super::ICON_COUNT, "Minimap calibration count");
+    ensure!(
+        specs.len()
+            == if terrain {
+                72 + super::ICON_COUNT
+            } else {
+                1
+            },
+        "Minimap calibration count"
+    );
     for (index, chunk) in toc[144..144 + count * 12].as_chunks::<12>().0.iter().enumerate() {
         if let Some(location) = needed.get_mut(chunk) {
             let at = 144 + count * 12 + index * 10;
@@ -63,31 +75,40 @@ pub(super) fn resolve(
         }
     }
     let mut payloads = Vec::with_capacity(specs.len());
-    for (id, offset, size, hash) in specs {
+    let mut cave = None;
+    let required = specs.len() - 1;
+    for (index, (id, offset, size, hash)) in specs.into_iter().enumerate() {
         ensure!(!cancelled(), "Minimap asset validation cancelled");
-        let (start, len) = needed[&id].context("Minimap chunk missing from updated archive")?;
-        ensure!(offset + size as u64 <= len, "Minimap chunk length changed");
-        let mut virtual_at = start + offset;
-        let end = virtual_at + size as u64;
-        let mut parts = Vec::new();
-        while virtual_at < end {
-            let block = block_start + (virtual_at / BLOCK) as usize * 12;
-            let within = virtual_at % BLOCK;
-            let length = (BLOCK - within).min(end - virtual_at);
-            ensure!(
-                within + length <= integer(&toc[block + 5..block + 8]),
-                "Minimap payload crosses a short block"
-            );
-            parts.push((integer(&toc[block..block + 5]) + within, length as usize));
-            virtual_at += length;
-        }
-        let payload = Payload {
-            parts,
+        let mut lookup = || -> Result<Payload> {
+            let (start, len) = needed[&id].context("Minimap chunk missing from updated archive")?;
+            ensure!(offset + size as u64 <= len, "Minimap chunk length changed");
+            let mut virtual_at = start + offset;
+            let end = virtual_at + size as u64;
+            let mut parts = Vec::new();
+            while virtual_at < end {
+                let block = block_start + (virtual_at / BLOCK) as usize * 12;
+                let within = virtual_at % BLOCK;
+                let length = (BLOCK - within).min(end - virtual_at);
+                ensure!(
+                    within + length <= integer(&toc[block + 5..block + 8]),
+                    "Minimap payload crosses a short block"
+                );
+                parts.push((integer(&toc[block..block + 5]) + within, length as usize));
+                virtual_at += length;
+            }
+            let payload = Payload {
+                parts,
+            };
+            let mut bytes = vec![0; size];
+            payload.read(file, &mut bytes)?;
+            ensure!(hex::encode(Sha256::digest(bytes)) == hash, "Minimap texture payload changed");
+            Ok(payload)
         };
-        let mut bytes = vec![0; size];
-        payload.read(file, &mut bytes)?;
-        ensure!(hex::encode(Sha256::digest(bytes)) == hash, "Minimap texture payload changed");
-        payloads.push(payload);
+        if index == required {
+            cave = lookup().ok();
+        } else {
+            payloads.push(lookup()?);
+        }
     }
-    Ok(payloads)
+    Ok((payloads, cave))
 }

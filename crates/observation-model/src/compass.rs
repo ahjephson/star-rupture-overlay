@@ -1,16 +1,38 @@
 //! Independent navigation evidence and horizontal compass geometry.
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 #[derive(Default)]
 pub struct Control {
     configured: AtomicBool,
     sampling: AtomicBool,
     minimap: AtomicBool,
     fog_of_war: AtomicBool,
+    hide_underground_caves: AtomicBool,
+    quartz_targets: Mutex<Arc<[[f64; 2]]>>,
 }
 impl Control {
     pub fn set_minimap(&self, enabled: bool) {
         self.minimap.store(enabled, Ordering::Relaxed);
+    }
+    pub fn set_underground_caves(&self, enabled: bool) {
+        self.hide_underground_caves.store(!enabled, Ordering::Relaxed);
+    }
+    pub fn underground_caves_enabled(&self) -> bool {
+        !self.hide_underground_caves.load(Ordering::Relaxed)
+    }
+    pub fn set_quartz_targets(&self, targets: &[[f64; 2]]) {
+        const MAX_TARGETS: usize = 12;
+        let targets = &targets[..targets.len().min(MAX_TARGETS)];
+        let mut latest = self.quartz_targets.lock().unwrap_or_else(|error| error.into_inner());
+        if latest.as_ref() != targets {
+            *latest = targets.into();
+        }
+    }
+    pub fn quartz_targets(&self) -> Arc<[[f64; 2]]> {
+        self.quartz_targets.lock().unwrap_or_else(|error| error.into_inner()).clone()
     }
     pub fn minimap_enabled(&self) -> bool {
         self.minimap.load(Ordering::Relaxed)
@@ -129,8 +151,23 @@ impl FogMask {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QuartzCave {
+    pub entrance: [f64; 2],
+    pub status: QuartzStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuartzStatus {
+    Unknown,
+    Remaining,
+    Depleted,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Sample {
+    #[serde(skip)]
+    pub quartz_caves: std::sync::Arc<[QuartzCave]>,
     pub riding_zipline: bool,
     pub zipline_route: Option<std::sync::Arc<ZiplineRoute>>,
     pub landmark_unlocked: [bool; 4],
@@ -290,6 +327,7 @@ mod tests {
             landmarks: [None; 4],
             landmark_unlocked: [false; 4],
             landmarks_known: false,
+            quartz_caves: Default::default(),
             riding_zipline: false,
             zipline_route: None,
             map_position: None,

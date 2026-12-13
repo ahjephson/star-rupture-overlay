@@ -2,7 +2,7 @@
 use super::*;
 
 /// Exercise owned dialogs and isolated preference files without shell actions or game access.
-pub fn self_test(directory: &Path) -> Result<()> {
+pub fn self_test(directory: &Path, paks: Option<&Path>) -> Result<()> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     fs::create_dir_all(directory)?;
     // SAFETY: These Win32 queries use scalar values or borrowed handles, validate native handle
@@ -75,6 +75,9 @@ pub fn self_test(directory: &Path) -> Result<()> {
         SendMessageW(window, WM_COMMAND, 174, 0);
     }
     let state = &dialogs.windows[0].0;
+    if let Some(paks) = paks {
+        state.cave_preview.load_capture_asset(paks)?;
+    }
     ensure!(
         selected(state).minimap.view == preferences::MinimapView::NorthUp,
         "Minimap should default to North up"
@@ -938,7 +941,40 @@ fn check_settings_pages(dialogs: &Dialogs, state: &State, directory: &Path) -> R
             "Expected all Settings pages in four sidebar groups"
         );
         ensure!(GetDlgItem(window, 152).is_null(), "The legacy position dropdown is still present");
+        let minimap = SETTINGS_PAGES
+            .iter()
+            .find_map(|&(page, _, label)| (label == "Minimap").then_some(page))
+            .ok_or_else(|| anyhow::anyhow!("Missing Minimap settings page"))?;
+        select_settings_page(window, minimap);
+        for (id, label) in [(247, "Underground Caves"), (251, "Normal"), (253, "Depleted")] {
+            let mut value = [0u16; 32];
+            let length = GetDlgItemTextW(window, id, value.as_mut_ptr(), value.len() as i32);
+            ensure!(
+                String::from_utf16_lossy(&value[..length as usize]) == label,
+                "Missing Minimap label {label}"
+            );
+        }
+        let visible =
+            |id| GetWindowLongPtrW(GetDlgItem(window, id), GWL_STYLE) as u32 & WS_VISIBLE != 0;
+        let cave_controls = [247, CAVE_TOGGLE, 250, 251, 252, 253];
+        ensure!(cave_controls.into_iter().all(visible), "Underground Caves controls are hidden");
+        ensure!(selected(state).minimap.underground_caves, "The cave switch should default to On");
+        SendDlgItemMessageW(window, CAVE_TOGGLE, BM_SETCHECK, BST_UNCHECKED as usize, 0);
+        SendMessageW(window, WM_COMMAND, CAVE_TOGGLE as usize, 0);
+        ensure!(
+            !selected(state).minimap.underground_caves
+                && IsWindowEnabled(GetDlgItem(window, IDOK)) != 0,
+            "The cave switch did not turn Off and enable Save"
+        );
+        capture(window, &directory.join("settings-minimap-caves-off.bmp"))?;
+        SendDlgItemMessageW(window, CAVE_TOGGLE, BM_SETCHECK, BST_CHECKED as usize, 0);
+        SendMessageW(window, WM_COMMAND, CAVE_TOGGLE as usize, 0);
+        ensure!(selected(state).minimap.underground_caves, "The cave switch did not turn back On");
         select_settings_page(window, PANEL_LAYOUT_PAGE);
+        ensure!(
+            !cave_controls.into_iter().any(visible),
+            "Underground Caves showed on a different page"
+        );
         ensure!(
             GetWindowLongPtrW(GetDlgItem(window, LAYOUT_CHOICE), GWL_STYLE) as u32 & WS_VISIBLE
                 != 0,
@@ -1186,7 +1222,22 @@ fn check_settings_pages(dialogs: &Dialogs, state: &State, directory: &Path) -> R
                 && IsWindowEnabled(GetDlgItem(window, 207)) == 0,
             "Minimap size should follow the default left pins"
         );
+        let mut footer = RECT {
+            top: SETTINGS_FOOTER,
+            bottom: SETTINGS_FOOTER,
+            ..RECT::default()
+        };
+        let mut origin = POINT::default();
+        ensure!(
+            MapDialogRect(window, &mut footer) != 0
+                && windows_sys::Win32::Graphics::Gdi::ClientToScreen(window, &mut origin) != 0
+                && layout(213)?.bottom < origin.y + footer.top,
+            "Minimap status overlaps the footer separator"
+        );
         capture(window, &directory.join("settings-minimap.bmp"))?;
+        text(window, 213, "Waiting for the in-game map unlock.");
+        capture(window, &directory.join("settings-minimap-status.bmp"))?;
+        text(window, 213, "");
         state.context.layout_summary.set(crate::window::panel_layout::Summary {
             label: "Custom",
             shared_scale: false,

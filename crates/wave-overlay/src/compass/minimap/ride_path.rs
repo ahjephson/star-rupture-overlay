@@ -128,6 +128,7 @@ mod tests {
                 pin: None,
                 revision: 0,
                 markers: [None; 4],
+                quartz_caves: Default::default(),
                 landmark_unlocked: [false, false, true, false],
                 zipline_visible: false,
                 riding_zipline: true,

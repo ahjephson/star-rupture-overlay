@@ -297,6 +297,7 @@ fn run_landmarks(
     smol::block_on(async {
         let mut session: Option<Session> = None;
         let mut due = Instant::now();
+        let mut fog_due = due;
         let mut sampled_revision = None;
         let mut last_error = None;
         while !stop.is_requested() {
@@ -305,6 +306,7 @@ fn run_landmarks(
             if session.as_ref().is_some_and(|session| !hub.current(session.epoch)) {
                 session = None;
                 due = Instant::now();
+                fog_due = due;
             }
             if let Some((epoch, position)) = requested
                 && (sampled_revision != Some(revision) || Instant::now() >= due)
@@ -313,8 +315,11 @@ fn run_landmarks(
                 if session.as_ref().is_none_or(|session| session.epoch != epoch) {
                     session = attach_shared(&hub, budget.clone()).await.ok();
                 }
+                let mut interval = Duration::from_secs(1);
                 if let Some(session) = session.as_mut() {
-                    if control.fog_of_war_enabled() {
+                    if control.fog_of_war_enabled()
+                        && (sampled_revision != Some(revision) || Instant::now() >= fog_due)
+                    {
                         budget.renew(50);
                         if let Ok(fog) = session
                             .live
@@ -323,10 +328,22 @@ fn run_landmarks(
                         {
                             hub.publish_fog(epoch, revision, fog);
                         }
+                        fog_due = Instant::now() + Duration::from_secs(1);
                     }
                     budget.renew(250);
                     let started = Instant::now();
-                    match session.live.landmark_snapshot(&session.process, &session.base).await {
+                    let quartz_targets =
+                        control.underground_caves_enabled().then(|| control.quartz_targets());
+                    match session
+                        .live
+                        .landmark_snapshot(
+                            &session.process,
+                            &session.base,
+                            &budget,
+                            quartz_targets.as_deref(),
+                        )
+                        .await
+                    {
                         Ok(snapshot) => {
                             let elapsed = started.elapsed();
                             if elapsed >= Duration::from_millis(50) {
@@ -334,6 +351,9 @@ fn run_landmarks(
                                     "Minimap landmark refresh took {:.1} ms",
                                     elapsed.as_secs_f64() * 1000.
                                 );
+                            }
+                            if snapshot.quartz_catching_up {
+                                interval = Duration::from_millis(250);
                             }
                             hub.publish_landmarks(session.epoch, revision, snapshot);
                             last_error = None;
@@ -348,7 +368,7 @@ fn run_landmarks(
                     }
                 }
                 sampled_revision = Some(revision);
-                due = Instant::now() + Duration::from_secs(1);
+                due = Instant::now() + interval;
             }
             hub.wait_for_minimap(revision, &stop);
         }

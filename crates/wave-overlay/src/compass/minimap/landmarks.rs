@@ -290,6 +290,7 @@ mod tests {
             pin: None,
             revision: 0,
             markers: [None; 4],
+            quartz_caves: Default::default(),
             landmark_unlocked: [true, true, false, false],
             map_height: side - row_height,
             zipline_visible: false,
