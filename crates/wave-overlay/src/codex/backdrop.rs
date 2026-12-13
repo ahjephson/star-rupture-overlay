@@ -4,6 +4,9 @@ mod frost;
 use crate::{desktop::wide, recipe_tracker::cursor::GameCursor};
 use std::{
     cell::{Cell, RefCell},
+    fs::File,
+    io::Read,
+    path::PathBuf,
     ptr::null_mut,
     rc::Rc,
 };
@@ -49,7 +52,7 @@ fn client_bounds(game: HWND) -> Option<[i32; 4]> {
 }
 
 impl Backdrop {
-    pub fn open(game: HWND, cursor: Cursor) -> Option<Self> {
+    pub fn open(game: HWND, cursor: Cursor, fullscreen: bool) -> Option<Self> {
         let bounds = client_bounds(game)?;
         let [x, y, width, height] = bounds;
         let input = Box::new(Input {
@@ -71,7 +74,7 @@ impl Backdrop {
                 return None;
             }
             for layered in [false, true] {
-                if !layered && !effects_allowed() {
+                if !layered && (fullscreen || !effects_allowed()) {
                     continue;
                 }
                 let ex_style = WS_EX_TOOLWINDOW
@@ -145,6 +148,40 @@ impl Backdrop {
             }
         }
     }
+}
+
+/// Use the game's configured Fullscreen mode for the simple backdrop. DXGI's
+/// swap-chain state can differ while the foreground window is changing.
+pub(super) fn fullscreen_configured() -> bool {
+    const SETTINGS_LIMIT: u64 = 64 * 1024;
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return false;
+    };
+    let path = PathBuf::from(local).join("StarRupture/Saved/Config/Windows/GameUserSettings.ini");
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let mut settings = String::new();
+    file.take(SETTINGS_LIMIT + 1).read_to_string(&mut settings).is_ok()
+        && settings.len() as u64 <= SETTINGS_LIMIT
+        && fullscreen_mode(&settings)
+}
+
+fn fullscreen_mode(settings: &str) -> bool {
+    let mut game_settings = false;
+    let mut fullscreen = false;
+    for line in settings.trim_start_matches('\u{feff}').lines().map(str::trim) {
+        if line.starts_with('[') {
+            game_settings = line.eq_ignore_ascii_case("[/Script/Chimera.CrGameUserSettings]")
+                || line.eq_ignore_ascii_case("[/Script/Engine.GameUserSettings]");
+        } else if game_settings
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("FullscreenMode")
+        {
+            fullscreen = value.trim() == "0";
+        }
+    }
+    fullscreen
 }
 
 fn effects_allowed() -> bool {
@@ -246,5 +283,20 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
             }
             _ => DefWindowProcW(hwnd, message, w, l),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fullscreen_mode;
+
+    #[test]
+    fn uses_the_current_fullscreen_setting_in_the_game_section() {
+        let prefix = "[/Script/Chimera.CrGameUserSettings]\r\nLastConfirmedFullscreenMode=1\r\n";
+        assert!(fullscreen_mode(&format!("{prefix}FullscreenMode=0\r\n")));
+        assert!(!fullscreen_mode(&format!("{prefix}FullscreenMode=1\r\n")));
+        assert!(!fullscreen_mode(&format!("{prefix}FullscreenMode=2\r\n")));
+        assert!(!fullscreen_mode(&format!("{prefix}[Unrelated]\r\nFullscreenMode=0")));
+        assert!(!fullscreen_mode(prefix));
     }
 }

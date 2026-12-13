@@ -1,5 +1,5 @@
 use super::{
-    backdrop::{Backdrop, Cursor},
+    backdrop::{Backdrop, Cursor, fullscreen_configured},
     banner::Banner,
     rail_tip,
     window::Window,
@@ -571,7 +571,7 @@ impl Panel {
                 }
             };
             window.pins(tracker.as_ref(), pid);
-            let Some(backdrop) = Backdrop::open(game, cursor) else {
+            let Some(backdrop) = Backdrop::open(game, cursor, fullscreen_configured()) else {
                 self.window_failed = true;
                 return;
             };
