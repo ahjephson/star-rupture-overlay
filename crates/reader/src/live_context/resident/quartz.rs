@@ -213,6 +213,7 @@ impl Reader {
         [world, persistent, settings]: [u64; 3],
         owner_offset: u64,
         targets: &[[f64; 2]],
+        local_depletion: Option<&crate::ObjectStamp>,
     ) -> Result<Arc<[QuartzCave]>> {
         if self.layout.is_none() {
             self.layout = Some(Layout::bind(ctx, world, persistent, settings).await?);
@@ -453,6 +454,10 @@ impl Reader {
             }
         } else {
             None
+        };
+        let depleted = match (depleted, local_depletion) {
+            (None, Some(subsystem)) => local_depletion_points(ctx, world, subsystem).await.ok(),
+            (replicated, _) => replicated,
         };
         let still_active = pointers(ctx, levels_at, MAX_LEVELS).await?;
         ensure!(
@@ -786,6 +791,82 @@ impl LedgerFields {
             .map(|row| coordinates(&row[self.location..self.location + 24]))
             .collect()
     }
+}
+
+async fn local_depletion_points(
+    ctx: &Ctx,
+    world: u64,
+    subsystem: &crate::ObjectStamp,
+) -> Result<Vec<Point>> {
+    const ELEMENTS: u64 = 0x250;
+    const LOCATION_REF_SIZE: usize = 80;
+    const INLINE_LOCATIONS: usize = 16;
+    const INLINE_BYTES: usize = LOCATION_REF_SIZE * INLINE_LOCATIONS;
+    const NODE_SIZE: usize = INLINE_BYTES + 16;
+    const MAX_NODES: usize = 1024;
+    const MAX_LOCATIONS: usize = 4096;
+
+    // The standalone 0.4.1 build keeps permanent GatherableLocationRef entries in an
+    // octree. Each node has room for 16 inline entries and spills larger buckets to the heap.
+    let at = subsystem.address;
+    let proof = strong_stamp(ctx, at).await?;
+    ensure!(
+        proof.basic == *subsystem
+            && object(ctx, at)?
+                .outer_private()
+                .read()
+                .await?
+                .is_some_and(|owner| owner.address() == world),
+        "Local quartz ledger owner changed"
+    );
+    let class = Ptr::<jmap_dumper::objects::UStruct>::new(subsystem.class, ctx.clone())?;
+    ensure!(
+        (1504..=4096).contains(&class.properties_size().read().await?)
+            && crate::path(ctx, subsystem.class).await? == super::super::GATHERABLE_SUBSYSTEM,
+        "Local quartz ledger class"
+    );
+    let nodes_at = at + ELEMENTS;
+    let nodes = array_bytes(ctx, nodes_at, NODE_SIZE, MAX_NODES).await?;
+    let mut points = Vec::new();
+    for node in nodes.as_chunks::<NODE_SIZE>().0 {
+        let data = super::landmarks::u64_at(node, INLINE_BYTES);
+        let count = super::landmarks::u32_at(node, INLINE_BYTES + 8) as usize;
+        let capacity = super::landmarks::u32_at(node, INLINE_BYTES + 12) as usize;
+        ensure!(
+            count <= capacity && capacity <= MAX_LOCATIONS && points.len() + count <= MAX_LOCATIONS,
+            "Local quartz ledger bucket bounds"
+        );
+        let spilled;
+        let rows = if data == 0 {
+            ensure!(capacity <= INLINE_LOCATIONS, "Local quartz inline bucket capacity");
+            &node[..count * LOCATION_REF_SIZE]
+        } else {
+            ensure!(data.is_multiple_of(8), "Local quartz heap bucket alignment");
+            spilled = {
+                let mut bytes = vec![0; count * LOCATION_REF_SIZE];
+                if !bytes.is_empty() {
+                    ctx.read_buf(data, &mut bytes).await?;
+                    super::landmarks::stable_payload(ctx, data, &bytes).await?;
+                }
+                bytes
+            };
+            &spilled
+        };
+        for row in rows.as_chunks::<LOCATION_REF_SIZE>().0 {
+            points.push(coordinates(&row[..24])?);
+        }
+    }
+    ensure!(
+        array_bytes(ctx, nodes_at, NODE_SIZE, MAX_NODES).await? == nodes
+            && strong_stamp(ctx, at).await? == proof
+            && object(ctx, at)?
+                .outer_private()
+                .read()
+                .await?
+                .is_some_and(|owner| owner.address() == world),
+        "Local quartz ledger changed"
+    );
+    Ok(points)
 }
 
 fn object(ctx: &Ctx, at: u64) -> Result<Ptr<UObject>> {

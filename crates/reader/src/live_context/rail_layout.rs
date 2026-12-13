@@ -103,6 +103,7 @@ mod tests {
             wave_subsystem: None,
             radiation_subsystem: None,
             zipline_subsystem: None,
+            quartz_subsystem: None,
             loading_manager: None,
             core_positions: None,
             building_names: None,

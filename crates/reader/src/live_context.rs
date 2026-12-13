@@ -21,8 +21,9 @@ mod rail_layout;
 mod runtime;
 pub(crate) mod wave_layout;
 use runtime::RuntimeBindings;
-// Refresh cached sessions to include the replicated guest terrain field.
-const BINDINGS_VERSION: u32 = 15;
+// Refresh cached sessions to include the local quartz depletion subsystem.
+const BINDINGS_VERSION: u32 = 16;
+const GATHERABLE_SUBSYSTEM: &str = "/Script/Chimera.CrGatherableSpawnersSubsystem";
 const LOADING_MANAGER_CLASS: &str = "/Script/CommonLoadingScreen.LoadingScreenManager";
 const LOADING_OWNER_FIELD: (&str, &str, usize) = ("Engine.World", "OwningGameInstance", 8);
 const FIELDS: &[(&str, &str, usize)] = &[
@@ -89,6 +90,7 @@ pub(crate) struct Bindings {
     wave_subsystem: Option<ObjectStamp>,
     radiation_subsystem: Option<ObjectStamp>,
     zipline_subsystem: Option<ObjectStamp>,
+    quartz_subsystem: Option<ObjectStamp>,
     loading_manager: Option<ObjectStamp>,
     core_positions: Option<CorePositions>,
     building_names: Option<ObjectStamp>,
@@ -188,6 +190,7 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
     let mut core_objects = Vec::new();
     let mut loading_managers = Vec::new();
     let mut name_subsystems = Vec::new();
+    let mut gatherable_subsystems = Vec::new();
     let loading_build = resident::supports_loading_screen(&process.identity.executable_sha256);
     for index in 0..count as usize {
         let Some(obj) = array.read_item_ptr(index).await? else {
@@ -202,6 +205,13 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
             && obj.object_flags().read().await?.bits() & (0x10 | 0x20 | 0x8000 | 0x10000) == 0
         {
             loading_managers.push(obj.address());
+            continue;
+        }
+        if process.identity.executable_sha256 == crate::HOTFIX_041_HASH
+            && name.starts_with("CrGatherableSpawnersSubsystem_")
+            && obj.object_flags().read().await?.bits() & (0x10 | 0x20 | 0x8000 | 0x10000) == 0
+        {
+            gatherable_subsystems.push(obj.address());
             continue;
         }
         if name.starts_with("CrBuildingCustomNameSubsystem_")
@@ -361,6 +371,7 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
         wave_subsystem: None,
         radiation_subsystem: None,
         zipline_subsystem: None,
+        quartz_subsystem: None,
         loading_manager: None,
         core_positions: None,
         building_names: None,
@@ -440,6 +451,27 @@ async fn discover(process: &platform::Process, base: &RuntimeCache) -> Result<Bi
     }
     if names.len() == 1 {
         b.building_names = names.pop();
+    }
+    let mut gatherables = Vec::new();
+    for address in gatherable_subsystems {
+        let Ok(object) = Ptr::<UObject>::new(address, ctx.clone()) else {
+            continue;
+        };
+        if object
+            .outer_private()
+            .read()
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|owner| owner.address() == world)
+            && let Ok(candidate) = stamp(&ctx, address).await
+            && path(&ctx, candidate.class).await.as_deref().ok() == Some(GATHERABLE_SUBSYSTEM)
+        {
+            gatherables.push(candidate);
+        }
+    }
+    if gatherables.len() == 1 {
+        b.quartz_subsystem = gatherables.pop();
     }
     let (timer, phase) = select_wave_subsystems(selected);
     b.timer_subsystem = timer;

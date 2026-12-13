@@ -500,6 +500,10 @@ impl Resident {
                 .await
                 .is_ok_and(|origin| origin == [0; 3])
         {
+            let local_depletion = (self.role == crate::overlay_stream::SessionRole::SinglePlayer
+                && self.bindings.identity.executable_sha256 == crate::HOTFIX_041_HASH)
+                .then_some(self.record.quartz_subsystem.as_ref())
+                .flatten();
             let quartz = self
                 .quartz
                 .sample(
@@ -507,6 +511,7 @@ impl Resident {
                     [world, self.persistent, self.settings],
                     self.bindings.fields.owning_world,
                     quartz_targets,
+                    local_depletion,
                 )
                 .await;
             if crate::compass::origin(&self.ctx, origin_at)
