@@ -44,6 +44,17 @@ impl Span {
         }
     }
 
+    fn inward_direction(&self, end: usize) -> [f64; 2] {
+        let [x, y, _] = self.ends[end];
+        let delta = |point: &[f32; 2]| [f64::from(point[0]) - x, f64::from(point[1]) - y];
+        if end == 0 {
+            self.points.iter().map(delta).find(|[dx, dy]| dx.hypot(*dy) > 1.)
+        } else {
+            self.points.iter().rev().map(delta).find(|[dx, dy]| dx.hypot(*dy) > 1.)
+        }
+        .unwrap_or_default()
+    }
+
     fn same_endpoints(&self, other: &Self) -> bool {
         let [a, b] = self.ends;
         let [c, d] = other.ends;
@@ -215,10 +226,25 @@ fn retain_travelled(
     }
 }
 
-fn indexed_neighbor(tracks: &[ZiplineTrack], visited: &[u64], join: [f64; 3]) -> Option<u64> {
+fn indexed_neighbor(
+    tracks: &[ZiplineTrack],
+    visited: &[u64],
+    join: [f64; 3],
+    inward: Option<[f64; 2]>,
+) -> Option<u64> {
     let mut matches = tracks.iter().filter(|track| {
-        !visited.contains(&track.actor)
-            && track.ends.iter().filter(|end| same_join(**end, join)).count() == 1
+        if visited.contains(&track.actor) {
+            return false;
+        }
+        let [a, b] = track.ends;
+        let other = match [same_join(a, join), same_join(b, join)] {
+            [true, false] => b,
+            [false, true] => a,
+            _ => return false,
+        };
+        // A movement spline may cover several rail actors. At its endpoints, discard
+        // actors that lead back into the span so an outside continuation can be unique.
+        inward.is_none_or(|[dx, dy]| dx * (other[0] - join[0]) + dy * (other[1] - join[1]) < 0.)
     });
     let actor = matches.next()?.actor;
     matches.next().is_none().then_some(actor)
@@ -236,66 +262,80 @@ async fn sample_route(
         if component != 0
             && component != ride.components[CURRENT]
             && let Ok(span) = read_span(ctx, component).await
+            && (current.ends.iter().any(|&end| span.opposite_end(end).is_some())
+                || (current
+                    .ends
+                    .iter()
+                    .any(|&[x, y, _]| near_position(&span.points, [x, y], MAX_JOIN_GAP))
+                    && span
+                        .ends
+                        .iter()
+                        .any(|&[x, y, _]| near_position(&current.points, [x, y], MAX_JOIN_GAP))))
             && !adjacent.iter().any(|existing: &Span| existing.same_endpoints(&span))
         {
             adjacent.push(span);
         }
     }
 
-    // The movement spline can be just one piece of a long rail. Use the full actor spline
-    // and follow its connections immediately, even when this piece hasn't reached a join.
+    // The rail actor can still describe the boarding segment after the rider has moved on.
+    // Use its links only while its spline agrees with the current movement spline.
+    let mut anchor = None;
+    let mut master = None;
     if let Ok(rail) = read_rail(ctx, ride.rail).await {
-        let master = if rail.component == ride.components[CURRENT] {
-            None
-        } else {
-            read_span(ctx, rail.component).await.ok()
-        };
-        let ends = if rail.component == ride.components[CURRENT] {
-            Some(current.ends)
-        } else {
-            master.as_ref().map(|span| span.ends).or_else(|| {
-                tracks.iter().find(|track| track.actor == ride.rail).map(|track| track.ends)
-            })
-        };
-        if let Some(ends) = ends {
-            let mut visited = [0; MAX_ZIPLINE_ADJACENT_SPANS];
-            visited[0] = ride.rail;
-            let mut visited_count = 1;
-            for (end, mut join) in ends.into_iter().enumerate() {
-                let mut next = rail.links[end];
-                for depth in 0..LINKS_PER_END {
-                    if depth > 0 && !within([join[0], join[1]], player, LOOKAHEAD) {
-                        break;
-                    }
-                    let seen = &visited[..visited_count];
-                    let candidate = if next != 0 && !seen.contains(&next) {
-                        read_joined_rail(ctx, next, join).await.ok().map(|rail| (next, rail))
-                    } else {
-                        None
-                    };
-                    let (actor, (neighbor, span, exit)) = if let Some(candidate) = candidate {
-                        candidate
-                    } else if let Some(indexed) = indexed_neighbor(tracks, seen, join)
-                        && indexed != next
-                        && let Ok(candidate) = read_joined_rail(ctx, indexed, join).await
-                    {
-                        (indexed, candidate)
-                    } else {
-                        break;
-                    };
-                    visited[visited_count] = actor;
-                    visited_count += 1;
-                    next = neighbor.links[exit];
-                    join = span.ends[exit];
-                    if !adjacent.iter().any(|existing| existing.same_endpoints(&span)) {
-                        adjacent.push(span);
-                    }
-                }
+        if rail.component == ride.components[CURRENT] {
+            anchor = Some(rail);
+        } else if let Ok(span) = read_span(ctx, rail.component).await
+            && (span.same_endpoints(&current)
+                || (near_position(&span.points, player, 600.)
+                    && current.points.iter().all(|point| {
+                        near_position(&span.points, point.map(f64::from), MAX_JOIN_GAP)
+                    })))
+        {
+            master = Some(span);
+            anchor = Some(rail);
+        }
+    }
+    let ends = master.as_ref().map_or(current.ends, |span| span.ends);
+    let mut visited = [0; MAX_ZIPLINE_ADJACENT_SPANS];
+    let mut visited_count = 0;
+    if anchor.is_some() {
+        visited[0] = ride.rail;
+        visited_count = 1;
+    }
+    for (end, mut join) in ends.into_iter().enumerate() {
+        let mut next = anchor.as_ref().map_or(0, |rail| rail.links[end]);
+        for depth in 0..LINKS_PER_END {
+            if depth > 0 && !within([join[0], join[1]], player, LOOKAHEAD) {
+                break;
+            }
+            let seen = &visited[..visited_count];
+            let candidate = if next != 0 && !seen.contains(&next) {
+                read_joined_rail(ctx, next, join).await.ok().map(|rail| (next, rail))
+            } else {
+                None
+            };
+            let inward = (depth == 0 && anchor.is_none()).then(|| current.inward_direction(end));
+            let (actor, (neighbor, span, exit)) = if let Some(candidate) = candidate {
+                candidate
+            } else if let Some(indexed) = indexed_neighbor(tracks, seen, join, inward)
+                && indexed != next
+                && let Ok(candidate) = read_joined_rail(ctx, indexed, join).await
+            {
+                (indexed, candidate)
+            } else {
+                break;
+            };
+            visited[visited_count] = actor;
+            visited_count += 1;
+            next = neighbor.links[exit];
+            join = span.ends[exit];
+            if !adjacent.iter().any(|existing| existing.same_endpoints(&span)) {
+                adjacent.push(span);
             }
         }
-        if let Some(master) = master {
-            adjacent.push(master);
-        }
+    }
+    if let Some(master) = master.filter(|span| !span.same_endpoints(&current)) {
+        adjacent.push(master);
     }
     Some(ZiplineRoute {
         current: current.points,
@@ -376,8 +416,12 @@ async fn read_span(ctx: &Ctx, component: u64) -> Result<Span> {
     Ok(points)
 }
 
-fn matches_player(route: &ZiplineRoute, [x, y]: [f64; 2]) -> bool {
-    route.current.windows(2).any(|pair| {
+fn matches_player(route: &ZiplineRoute, player: [f64; 2]) -> bool {
+    near_position(&route.current, player, 600.)
+}
+
+fn near_position(points: &[[f32; 2]], [x, y]: [f64; 2], tolerance: f64) -> bool {
+    points.windows(2).any(|pair| {
         let [ax, ay] = pair[0].map(f64::from);
         let [bx, by] = pair[1].map(f64::from);
         let [dx, dy] = [bx - ax, by - ay];
@@ -387,7 +431,7 @@ fn matches_player(route: &ZiplineRoute, [x, y]: [f64; 2]) -> bool {
         } else {
             0.
         };
-        (x - ax - dx * t).hypot(y - ay - dy * t) <= 600.
+        (x - ax - dx * t).hypot(y - ay - dy * t) <= tolerance
     })
 }
 
@@ -516,8 +560,12 @@ mod tests {
                 ends: [join, [0., 5000., 0.]],
             },
         ];
-        assert_eq!(indexed_neighbor(&tracks[..3], &[1], join), Some(2));
-        assert_eq!(indexed_neighbor(&tracks, &[1], join), None);
+        assert_eq!(indexed_neighbor(&tracks[..3], &[1], join, None), Some(2));
+        assert_eq!(indexed_neighbor(&tracks, &[1], join, None), None);
+        // Without a reliable actor reference, the active spline itself excludes the
+        // preceding rail on the same span. A different elevation stays excluded.
+        assert_eq!(indexed_neighbor(&tracks, &[], join, Some([-1., 0.])), Some(2));
+        assert_eq!(indexed_neighbor(&tracks, &[], join, Some([1., 0.])), Some(1));
     }
 
     #[test]

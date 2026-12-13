@@ -10,6 +10,7 @@ Supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**, o
 - The minimap now shows underground cave entrances in view, including in multiplayer. Confirmed depletion fades the cave icon. Cave icons respect fog of war and can be turned off in **Settings → Minimap → Underground Caves**.
 - Fixed a crash that could occur when opening the Codex in fullscreen. The Codex now uses a plain dim backdrop in fullscreen.
 - Fully mined caves now fade on the minimap in single-player.
+- The minimap shows connected zipline sections farther ahead and keeps travelled sections visible while they are in view.
 
 ## 1.4.1
 
