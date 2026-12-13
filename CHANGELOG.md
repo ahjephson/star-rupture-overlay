@@ -6,6 +6,8 @@ Supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**, o
 
 - If you installed the overlay from Microsoft Store, open **Settings → Updates** to check the Store for a new version. When one is available, choose **Install update** to let Microsoft Store download and install it from the overlay.
 - The portable GitHub version still checks GitHub for updates.
+- Reposition the Wave Timer, pin group, and minimap. Press **Alt+U** in game or use **Settings → Panel layout** to choose a Left or Right preset or drag the panels into a custom layout. Hold **Shift** in the in-game editor to constrain a drag to one axis and press **Ctrl+Z** to undo a move.
+- The minimap now shows underground cave entrances in view, including in multiplayer. Confirmed depletion fades the cave icon. Cave icons respect fog of war and can be turned off in **Settings → Minimap → Underground Caves**.
 
 ## 1.4.1
 
