@@ -326,12 +326,88 @@ pub(crate) fn left_column_width(
 
 pub(crate) struct Presentation {
     pub pause: bool,
+    pub compact_on_pause: bool,
     pub modal: HWND,
     pub codex_window: HWND,
     pub codex: Option<CardContext>,
     pub link_items: bool,
     pub minimap_size: MinimapSize,
+    pub placement: crate::window::panel_layout::Placement,
 }
+
+fn place_panels(
+    client: [i32; 2],
+    settings: RecipeSettings,
+    minimap_size: MinimapSize,
+    modes: (bool, bool),
+    tallest_count: usize,
+    placements: &mut [layout::Placement],
+) -> Option<()> {
+    let [width, height] = client;
+    let (pause, map_open) = modes;
+    let count = placements.len();
+    if settings.position == RecipeSettings::LEFT_POSITION {
+        let slots = layout::left_slots(client, count, settings.scale, pause, map_open)?;
+        let bottom = crate::compass::minimap_layout(
+            RECT {
+                right: width,
+                bottom: height,
+                ..Default::default()
+            },
+            POINT::default(),
+            minimap_size.percent(),
+            left_column_width(client, settings, false),
+        )
+        .map_or(height - 8, |(_, point)| point.y - 24);
+        let panel_height = slots.height(bottom, tallest_count)?;
+        for (index, placement) in placements.iter_mut().enumerate() {
+            *placement = slots.place([0, 0], index, bottom, panel_height);
+        }
+    } else {
+        let geometry = layout::fit(client, count, tallest_count, settings.scale, pause, map_open)?;
+        let top = match settings.position {
+            0 => 20,
+            2 => (height - geometry.height - 20).max(10),
+            _ => (height - geometry.height) / 2,
+        };
+        let right = width - geometry.right_margin;
+        for (index, placement) in placements.iter_mut().enumerate() {
+            *placement = layout::Placement {
+                x: right - geometry.width - (geometry.width + geometry.gap) * index as i32,
+                y: top,
+                width: geometry.width,
+                height: geometry.height,
+            };
+        }
+    }
+    Some(())
+}
+
+fn group_bounds(placements: &[layout::Placement]) -> ([i32; 2], [i32; 2]) {
+    let left = placements.iter().map(|placement| placement.x).min().unwrap();
+    let right = placements.iter().map(|placement| placement.x + placement.width).max().unwrap();
+    ([left, placements[0].y], [right - left, placements[0].height])
+}
+
+fn align_group(
+    placements: &mut [layout::Placement],
+    client: [i32; 2],
+    mut origin: [i32; 2],
+    position: Option<[i32; 2]>,
+) {
+    if let Some(position) = position {
+        let (start, size) = group_bounds(placements);
+        let destination = crate::window::panel_layout::clamp(position, size, client);
+        for i in 0..2 {
+            origin[i] += destination[i] - start[i];
+        }
+    }
+    for placement in placements {
+        placement.x += origin[0];
+        placement.y += origin[1];
+    }
+}
+
 pub struct Panel {
     windows: [HWND; 3],
     buttons: Vec<close::Button>,
@@ -345,6 +421,7 @@ pub struct Panel {
     hotkey: Option<RecipeSettings>,
     pub status: String,
     last_settings: RecipeSettings,
+    preview_materials: Option<usize>,
     setup_state: setup::Shared,
     setup_revision: u64,
     setup_enabled: Arc<std::sync::atomic::AtomicBool>,
@@ -382,11 +459,31 @@ impl Panel {
             hotkey: None,
             status: String::new(),
             last_settings: RecipeSettings::default(),
+            preview_materials: None,
             setup_state,
             setup_revision: 0,
             setup_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
     }
+    pub(crate) fn preview_layout(
+        &self,
+        client: [i32; 2],
+        settings: RecipeSettings,
+        minimap_size: MinimapSize,
+    ) -> Option<([i32; 2], [i32; 2])> {
+        let material_rows = self.preview_materials.unwrap_or(3);
+        let mut placements = [layout::Placement::default(); MAX_PINS];
+        place_panels(
+            client,
+            settings,
+            minimap_size,
+            (false, false),
+            material_rows,
+            &mut placements,
+        )?;
+        Some(group_bounds(&placements))
+    }
+
     pub fn suspend(&mut self) {
         self.hide();
         self.unregister();
@@ -649,12 +746,15 @@ impl Panel {
     ) {
         let Presentation {
             pause,
+            compact_on_pause,
             modal,
             codex_window,
             codex,
             link_items,
             minimap_size,
+            placement,
         } = presentation;
+        self.preview_materials = None;
         self.cursor.borrow_mut().observe(game, process);
         self.shortcut(owner, game, settings);
         if let Some((prepared, progress)) = &codex {
@@ -721,55 +821,34 @@ impl Panel {
             .chain(cards.iter().map(|card| card.materials.len()))
             .max()
             .unwrap_or(0);
+        self.preview_materials = Some(tallest_count);
         let client = [rect.right, rect.bottom];
-        let left = settings.position == RecipeSettings::LEFT_POSITION;
+        let layout_settings = placement.recipe_settings(settings);
+        let left = layout_settings.position == RecipeSettings::LEFT_POSITION;
         let mut placements = [layout::Placement::default(); 3];
         let placements = &mut placements[..total_pins];
         let map_open = !pause && self.control.map_open(process);
-        if left {
-            let Some(slots) =
-                layout::left_slots(client, total_pins, settings.scale, pause, map_open)
-            else {
-                self.hide();
-                return;
-            };
-            let column_width = left_column_width(client, settings, false);
-            let bottom = crate::compass::minimap_layout(
-                rect,
-                POINT::default(),
-                minimap_size.percent(),
-                column_width,
-            )
-            .map_or(rect.bottom - 8, |(_, point)| point.y - 24);
-            let Some(height) = slots.height(bottom, tallest_count) else {
-                self.hide();
-                return;
-            };
-            for (index, placement) in placements.iter_mut().enumerate() {
-                *placement = slots.place([origin.x, origin.y], index, bottom, height);
-            }
-        } else {
-            let Some(geometry) =
-                layout::fit(client, total_pins, tallest_count, settings.scale, pause, map_open)
-            else {
-                self.hide();
-                return;
-            };
-            let top = match settings.position {
-                0 => 20,
-                2 => (rect.bottom - geometry.height - 20).max(10),
-                _ => (rect.bottom - geometry.height) / 2,
-            };
-            let right = origin.x + rect.right - geometry.right_margin;
-            for (index, placement) in placements.iter_mut().enumerate() {
-                *placement = layout::Placement {
-                    x: right - geometry.width - (geometry.width + geometry.gap) * index as i32,
-                    y: origin.y + top,
-                    width: geometry.width,
-                    height: geometry.height,
-                };
-            }
+        if place_panels(
+            client,
+            layout_settings,
+            minimap_size,
+            (pause && compact_on_pause, map_open),
+            tallest_count,
+            placements,
+        )
+        .is_none()
+        {
+            self.hide();
+            return;
         }
+        let position = placement.position.or_else(|| {
+            placement.side.map(|_| {
+                let (origin, size) = group_bounds(placements);
+                placement.automatic_origin(origin, size[0], client[0])
+            })
+        });
+        align_group(placements, client, [origin.x, origin.y], position);
+
         if let Err(error) = self.assets.as_mut().unwrap().prepare_views(&views) {
             self.status = error.to_string();
             self.hide();
@@ -1009,6 +1088,62 @@ impl Panel {
                 self.status = format!("Item tooltip unavailable: {error:#}");
                 hover.hide();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pin_editor_reserves_three_slots_with_or_without_material_data() {
+    let client = [1920, 1080];
+    let mut panel = Panel::new();
+    for material_rows in [None, Some(1), Some(5)] {
+        panel.preview_materials = material_rows;
+        for position in [RecipeSettings::LEFT_POSITION, 1] {
+            let settings = RecipeSettings {
+                position,
+                ..RecipeSettings::default()
+            };
+            let mut slots = [layout::Placement::default(); 3];
+            place_panels(
+                client,
+                settings,
+                MinimapSize::Medium,
+                (false, false),
+                material_rows.unwrap_or(3),
+                &mut slots,
+            )
+            .unwrap();
+            let preview = panel.preview_layout(client, settings, MinimapSize::Medium).unwrap();
+            assert_eq!(preview, group_bounds(&slots));
+            assert!(preview.1[0] > slots[0].width * 2);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn moving_pins_translates_the_whole_group_without_changing_card_order_or_spacing() {
+    let client = [1920, 1080];
+    let origin = [-1920, 50];
+    for position in [RecipeSettings::LEFT_POSITION, 1] {
+        let settings = RecipeSettings {
+            position,
+            ..Default::default()
+        };
+        let mut placements = [layout::Placement::default(); 3];
+        place_panels(client, settings, MinimapSize::Medium, (false, false), 4, &mut placements)
+            .unwrap();
+        let (start, size) = group_bounds(&placements);
+        let before = placements;
+        align_group(&mut placements, client, origin, Some([2000, -10]));
+        let (result, resulting_size) = group_bounds(&placements);
+        assert_eq!(result, [-size[0], 50]);
+        assert_eq!(resulting_size, size);
+        for (before, after) in before.into_iter().zip(placements) {
+            assert_eq!(after.x - result[0], before.x - start[0]);
+            assert_eq!(after.y - result[1], before.y - start[1]);
+            assert_eq!([after.width, after.height], [before.width, before.height]);
         }
     }
 }

@@ -45,6 +45,8 @@ The app is unsigned, so Windows may show **Windows protected your PC** when you 
 
 Right-click the notification-area icon for controls, or double-click it to open Settings. To pin research progress, hover over an unfinished recipe in the station and press **Alt+X**, or double-click its icon or name. Pin up to three recipes; each panel closes when its recipe is completed.
 
+Press **Alt+U** in StarRupture to move the timer, pinned requirements, or minimap. Choose **Save** to keep the layout.
+
 The [features guide](docs/FEATURES.md) covers the rupture countdown, recipe counters and shortcuts, positioning, automatic setup and app controls.
 
 ### Codex

@@ -172,6 +172,7 @@ struct Presentation {
     session: u64,
     settings: crate::preferences::MinimapSettings,
     pins: crate::preferences::RecipeSettings,
+    placement: crate::window::panel_layout::Placement,
 }
 
 #[derive(Default)]
@@ -227,12 +228,14 @@ impl Panel {
         paused: bool,
         settings: crate::preferences::MinimapSettings,
         pins: crate::preferences::RecipeSettings,
+        placement: crate::window::panel_layout::Placement,
     ) {
         let presentation = session.filter(|_| !game.is_null()).map(|session| Presentation {
             game,
             session,
             settings,
             pins,
+            placement,
         });
         if self.presentation != presentation {
             self.hide();
@@ -362,9 +365,7 @@ impl Panel {
             self.hide();
             return Ok(());
         }
-        let column_width =
-            crate::recipe_tracker::left_column_width([rect.right, rect.bottom], pins, false);
-        let Some((side, dest)) = layout(rect, origin, settings.size.percent(), column_width) else {
+        let Some((side, dest)) = self.destination(rect, origin, settings, pins) else {
             self.hide();
             return Ok(());
         };
@@ -504,17 +505,43 @@ impl Panel {
         {
             return false;
         }
-        let column_width =
-            crate::recipe_tracker::left_column_width([rect.right, rect.bottom], pins, false);
-        let fits = layout(rect, origin, settings.size.percent(), column_width).is_some_and(
-            |(side, dest)| frame.side == side && dest.x == position.x && dest.y == position.y,
-        );
+        let fits = self.destination(rect, origin, settings, pins).is_some_and(|(side, dest)| {
+            frame.side == side && dest.x == position.x && dest.y == position.y
+        });
         if !fits {
             self.resumed_at = None;
             self.hide();
             return false;
         }
         focused(game) && crate::stacking::follow_hud(self.window, game, self.backdrop)
+    }
+
+    fn destination(
+        &self,
+        rect: RECT,
+        origin: POINT,
+        settings: crate::preferences::MinimapSettings,
+        pins: crate::preferences::RecipeSettings,
+    ) -> Option<(i32, POINT)> {
+        let client = [rect.right, rect.bottom];
+        let placement = self.presentation.map_or_else(Default::default, |p| p.placement);
+        let column = crate::recipe_tracker::left_column_width(
+            client,
+            placement.recipe_settings(pins),
+            false,
+        );
+        let (side, default) = layout(rect, POINT::default(), settings.size.percent(), column)?;
+        let offset = placement
+            .position
+            .unwrap_or_else(|| placement.automatic_origin([default.x, default.y], side, client[0]));
+        let [x, y] = crate::window::panel_layout::clamp(offset, [side; 2], client);
+        Some((
+            side,
+            POINT {
+                x: origin.x + x,
+                y: origin.y + y,
+            },
+        ))
     }
 
     fn draw(
@@ -891,30 +918,104 @@ mod tests {
             zipline_route: None,
         };
         let mut panel = Panel::default();
-        panel.menu(game, Some(1), false, settings, pins);
+        panel.menu(game, Some(1), false, settings, pins, Default::default());
         panel.last = Some((frame.clone(), POINT::default()));
-        panel.menu(game, Some(1), true, settings, pins);
+        panel.menu(game, Some(1), true, settings, pins, Default::default());
         assert!(panel.last.is_some());
         assert!(panel.resumed_at.is_none());
-        panel.menu(game, Some(1), false, settings, pins);
+        panel.menu(game, Some(1), false, settings, pins, Default::default());
         let first_resume = panel.resumed_at.unwrap();
-        panel.menu(game, Some(1), false, settings, pins);
+        panel.menu(game, Some(1), false, settings, pins, Default::default());
         assert_eq!(panel.resumed_at, Some(first_resume));
 
-        panel.menu(game, Some(1), true, settings, pins);
-        panel.menu(game, Some(2), false, settings, pins);
+        panel.menu(game, Some(1), true, settings, pins, Default::default());
+        panel.menu(game, Some(2), false, settings, pins, Default::default());
         assert!(panel.last.is_none());
         assert!(panel.resumed_at.is_none());
 
-        panel.last = Some((frame, POINT::default()));
-        panel.menu(game, Some(2), true, settings, pins);
+        panel.last = Some((frame.clone(), POINT::default()));
+        panel.menu(game, Some(2), true, settings, pins, Default::default());
         let changed = crate::preferences::MinimapSettings {
             transparency: 50,
             ..settings
         };
-        panel.menu(game, Some(2), false, changed, pins);
+        panel.menu(game, Some(2), false, changed, pins, Default::default());
         assert!(panel.last.is_none());
         assert!(panel.resumed_at.is_none());
+
+        panel.last = Some((frame, POINT::default()));
+        panel.menu(game, Some(2), true, changed, pins, Default::default());
+        panel.menu(
+            game,
+            Some(2),
+            false,
+            changed,
+            pins,
+            crate::window::panel_layout::Placement {
+                position: Some([500, 600]),
+                ..Default::default()
+            },
+        );
+        assert!(panel.last.is_none());
+        assert!(panel.resumed_at.is_none());
+    }
+
+    #[test]
+    fn custom_minimap_position_clamps_to_the_client_and_survives_resume() {
+        let game = 1usize as HWND;
+        let settings = crate::preferences::MinimapSettings::default();
+        let pins = crate::preferences::RecipeSettings::default();
+        let rect = RECT {
+            right: 1920,
+            bottom: 1080,
+            ..Default::default()
+        };
+        let origin = POINT {
+            x: -1920,
+            y: 200,
+        };
+        let mut panel = Panel::default();
+        panel.menu(
+            game,
+            Some(1),
+            false,
+            settings,
+            pins,
+            crate::window::panel_layout::Placement {
+                position: Some([1900, 1060]),
+                ..Default::default()
+            },
+        );
+        let (side, point) = panel.destination(rect, origin, settings, pins).unwrap();
+        assert_eq!([point.x, point.y], [-side, 1280 - side]);
+        panel.menu(
+            game,
+            Some(1),
+            true,
+            settings,
+            pins,
+            crate::window::panel_layout::Placement {
+                position: Some([1900, 1060]),
+                ..Default::default()
+            },
+        );
+        panel.menu(
+            game,
+            Some(1),
+            false,
+            settings,
+            pins,
+            crate::window::panel_layout::Placement {
+                position: Some([1900, 1060]),
+                ..Default::default()
+            },
+        );
+        let (_, resumed) = panel.destination(rect, origin, settings, pins).unwrap();
+        assert_eq!([resumed.x, resumed.y], [point.x, point.y]);
+        panel.menu(game, Some(1), false, settings, pins, Default::default());
+        let (_, reset) = panel.destination(rect, origin, settings, pins).unwrap();
+        assert_ne!([reset.x, reset.y], [point.x, point.y]);
+        assert!(panel.last.is_none());
     }
 
     #[test]

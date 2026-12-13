@@ -10,10 +10,11 @@ use crate::{
 };
 use starrupture_observation_model::shutdown::StopSignal;
 mod diagnostics;
+pub(crate) mod panel_layout;
 mod raid;
 mod render;
 mod support;
-pub(crate) use render::panel_points as hud_panel_points;
+pub(crate) use render::{RenderSurface, panel_points as hud_panel_points};
 mod runtime;
 mod startup;
 
@@ -85,6 +86,7 @@ struct Reading {
 }
 struct App {
     runtime: Option<runtime::Runtime>,
+    panel_layout: panel_layout::Layout,
     panel_status: Option<support::PanelStatus>,
     compass: crate::compass::Panel,
     raid: Option<raid::Row>,
@@ -109,6 +111,32 @@ struct App {
     pause_position: bool,
     game: HWND,
 }
+impl App {
+    fn can_edit_layout(&self) -> bool {
+        !self.hidden && !self.game.is_null() && !self.panel_layout.editing()
+    }
+
+    fn layout_shortcut_allowed(&self) -> bool {
+        self.can_edit_layout()
+            && self.preview.is_none()
+            && !self.dialog_context.diagnostic
+            && crate::compass::focused(self.game)
+            && panel_layout::shortcut_available(self.dialog_context.preferences.get())
+    }
+
+    fn publish_layout_summary(&self) {
+        let summary =
+            self.panel_layout.summary(self.dialog_context.preferences.get(), &self.recipe);
+        if self.dialog_context.layout_summary.replace(summary) != summary {
+            self.dialogs.refresh_layout_summary();
+        }
+    }
+
+    fn sync_layout_shortcut(&mut self, owner: HWND) {
+        self.panel_layout.sync_shortcut(owner, self.layout_shortcut_allowed());
+    }
+}
+
 /// # Safety
 /// The window user data must point to a live, uniquely borrowed `App`. Callers
 /// must preserve exclusive access across synchronous native calls and message
@@ -190,6 +218,7 @@ unsafe fn tick(window: HWND) {
         let ready = runtime.sync(a, window);
         a.runtime = Some(runtime);
         if !ready {
+            a.panel_layout.sync_shortcut(window, false);
             a.recipe.suspend();
             a.codex.close();
             a.compass.hide();
@@ -269,10 +298,16 @@ unsafe fn tick(window: HWND) {
         unsafe { EnumWindows(Some(find_game), (&mut found as *mut (u32, HWND)) as isize) };
     }
     a.game = found.1;
+    a.panel_layout.observe(a.game, !a.hidden && !a.game.is_null());
+    a.publish_layout_summary();
+    a.sync_layout_shortcut(window);
     // SAFETY: These Win32 queries use scalar values or borrowed handles, validate native handle
     // identity themselves, and neither dereference Rust memory nor transfer ownership.
-    let visible =
-        gameplay_ready && !a.hidden && !a.game.is_null() && unsafe { IsIconic(a.game) } == 0;
+    let visible = gameplay_ready
+        && !a.hidden
+        && !a.panel_layout.editing()
+        && !a.game.is_null()
+        && unsafe { IsIconic(a.game) } == 0;
     if !gameplay_ready {
         a.codex.close();
         a.compass.hide();
@@ -285,11 +320,13 @@ unsafe fn tick(window: HWND) {
         pid,
         crate::recipe_tracker::Presentation {
             pause: a.pause_position,
+            compact_on_pause: a.panel_layout.uses_pause_layout(a.dialog_context.preferences.get()),
             modal: a.codex.backdrop(),
             codex_window: a.codex.window_handle(),
             codex: a.codex.pin_context(),
             link_items: a.dialog_context.preferences.get().codex_enabled,
             minimap_size: a.dialog_context.preferences.get().minimap.size,
+            placement: a.panel_layout.placement(panel_layout::Panel::Pins),
         },
     );
     *a.dialog_context.recipe_status.borrow_mut() = a.recipe.status.clone();
@@ -335,18 +372,22 @@ unsafe fn tick(window: HWND) {
     unsafe { ClientToScreen(a.game, &mut origin) };
     let w = rect.right.max(1);
     let h = rect.bottom.max(1);
-    let width = crate::recipe_tracker::left_column_width(
+    let placement = a.panel_layout.placement(panel_layout::Panel::Timer);
+    let pause_layout = a.pause_position && a.panel_layout.uses_pause_layout(preferences);
+    let [width, height] = panel_layout::timer_size(
         [w, h],
-        preferences.recipe_tracker,
-        a.pause_position,
-    )
-    .filter(|&width| width >= 180)
-    .unwrap_or_else(|| ((w as f64 * 0.087).round() as i32).max(180));
-    let base_height = ((h as f64 * 0.059).round() as i32).max(60) + STAGE_TOP_PADDING;
+        Preferences {
+            recipe_tracker: placement.recipe_settings(preferences.recipe_tracker),
+            ..preferences
+        },
+        pause_layout,
+        a.countdown_eligible,
+        a.raid.is_some(),
+    );
+    let base_height = panel_layout::wave_height(h);
     let wave_height = a.countdown_eligible.then_some(base_height);
     let sections_changed = a.wave_height != wave_height || fresh_raid;
     a.wave_height = wave_height;
-    let height = render::panel_height(base_height, a.countdown_eligible, a.raid.is_some());
     let mut current = RECT::default();
     // SAFETY: The owned timer HWND accepts this bounded writable RECT.
     unsafe { GetWindowRect(window, &mut current) };
@@ -354,12 +395,21 @@ unsafe fn tick(window: HWND) {
     // SAFETY: This queries the owned timer window by handle.
     let was_visible = unsafe { IsWindowVisible(window) } != 0;
     let gap = hud_edge_inset(w);
-    let x = origin.x + gap;
-    let y = if a.pause_position {
-        origin.y + gap + (h as f64 * (80.0 / 1440.0)).round() as i32
-    } else {
-        origin.y + gap
-    };
+    let default = [
+        gap,
+        gap + if pause_layout {
+            (f64::from(h) * (80.0 / 1440.0)).round() as i32
+        } else {
+            0
+        },
+    ];
+    let offset = panel_layout::clamp(
+        placement.position.unwrap_or_else(|| placement.automatic_origin(default, width, w)),
+        [width, height],
+        [w, h],
+    );
+    let x = origin.x + offset[0];
+    let y = origin.y + offset[1];
     if current.left != x || current.top != y || resized || !was_visible {
         // SAFETY: The UI thread owns the overlay HWND and only supplies scalar position values.
         unsafe {
@@ -626,6 +676,7 @@ unsafe fn menu(window: HWND) {
             // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
             if let Some(a) = unsafe { app(window) } {
                 a.hidden = !a.hidden;
+                a.sync_layout_shortcut(window);
             }
         }
         // SAFETY: Only this UI/fixture owner destroys its HWND; boxed callback state remains alive
@@ -656,6 +707,31 @@ unsafe fn menu(window: HWND) {
     }
 }
 /// # Safety
+/// Call on the owner window's UI thread with no live App borrow.
+unsafe fn open_panel_layout(window: HWND) {
+    // SAFETY: The caller owns the App window and no other App borrow is live. The editor has
+    // independent callback state. End this borrow before showing any error dialog.
+    let result = unsafe { app(window) }.and_then(|a| {
+        if !a.panel_layout.owns_shortcut() || !a.layout_shortcut_allowed() {
+            return None;
+        }
+        let preferences = a.dialog_context.preferences.get();
+        Some(a.panel_layout.open(window, a.game, preferences, &a.recipe).map(|()| {
+            a.codex.close();
+            a.sync_layout_shortcut(window);
+        }))
+    });
+    match result {
+        Some(Ok(())) => {
+            // SAFETY: Request normal visibility processing after editing takes focus.
+            unsafe { PostMessageW(window, READING_READY, 0, 0) };
+        }
+        Some(Err(error)) => show_error(window, &error.to_string()),
+        None => {}
+    }
+}
+
+/// # Safety
 /// Windows must supply message-specific valid parameters for this registered class;
 /// WM_NCCREATE must receive the App box retained through the message loop.
 unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isize) -> isize {
@@ -665,6 +741,16 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
         return result;
     }
     match message {
+        panel_layout::FINISHED => {
+            // SAFETY: Posted editor messages are handled only on the owning UI thread.
+            let result = unsafe { app(window) }.map(|a| a.panel_layout.finish(w as HWND, a.game));
+            if let Some(Err(error)) = result {
+                show_error(window, &format!("Could not save panel positions: {error:#}"));
+            }
+            // SAFETY: Queue the normal geometry and visibility update for our main window.
+            unsafe { PostMessageW(window, READING_READY, 0, 0) };
+            0
+        }
         LAUNCH_GAME => {
             // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
             // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
@@ -743,12 +829,17 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
         }
         crate::window_events::CHANGED => {
             let foreground_changed = crate::window_events::acknowledge();
+            // SAFETY: Refresh the foreground-scoped key on this owned UI thread.
+            if foreground_changed && let Some(a) = unsafe { app(window) } {
+                a.sync_layout_shortcut(window);
+            }
             // Focus recovery must not wait for the reader mutex, timing/geometry
             // work, or the next low-priority WM_TIMER. Reuse the checked game HWND.
             // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
             // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
             if let Some(a) = unsafe { app(window) }
                 && !a.hidden
+                && !a.panel_layout.editing()
                 && a.preview.is_none()
             {
                 if foreground_changed
@@ -810,6 +901,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     [l as u32 as i32, ((l as u64) >> 32) as u32 as i32],
                 );
             }
+            0
+        }
+        WM_HOTKEY if w == panel_layout::HOTKEY => {
+            // SAFETY: This command is dispatched on the owner window's UI thread.
+            unsafe { open_panel_layout(window) };
             0
         }
         WM_HOTKEY => {
@@ -896,6 +992,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
             // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
             if let Some(a) = unsafe { app(window) } {
+                a.panel_layout.sync_shortcut(window, false);
                 a.stop.request()
             };
             let icon = NOTIFYICONDATAW {
@@ -1234,6 +1331,11 @@ pub fn run() -> Result<()> {
         }
     };
     preferences.minimap.enabled |= minimap;
+    let panel_layout =
+        panel_layout::Layout::load(preferences_path.with_file_name("panel-layout.json"));
+    let recipe = crate::recipe_tracker::Panel::new();
+    let layout_summary = panel_layout.summary(preferences, &recipe);
+    let layout_store = panel_layout.store();
     let dialog_context = dialogs::Context {
         preferences: Rc::new(Cell::new(preferences)),
         connection: Rc::new(RefCell::new(Connection::default())),
@@ -1243,6 +1345,8 @@ pub fn run() -> Result<()> {
         diagnostics_ready: Rc::new(Cell::new(false)),
         minimap_status: Rc::new(RefCell::new(String::new())),
         recipe_status: Rc::new(RefCell::new(String::new())),
+        layout_summary: Rc::new(Cell::new(layout_summary)),
+        layout_store,
     };
 
     let stop = Arc::new(StopSignal::default());
@@ -1286,13 +1390,14 @@ pub fn run() -> Result<()> {
     }
     let mut app = Box::new(App {
         runtime: None,
+        panel_layout,
         panel_status: None,
         compass: crate::compass::Panel::default(),
         raid: None,
         wave_height: None,
         focus_restore_until: None,
         codex: crate::codex::Panel::with_cache(config.cache_directory.clone()),
-        recipe: crate::recipe_tracker::Panel::new(),
+        recipe,
         dialogs: Dialogs::default(),
         dialog_context,
         closed_sessions: 0,
@@ -1469,8 +1574,10 @@ unsafe fn compass_tick(window: HWND) {
         }
     }
     a.compass.set_minimap_backdrop(a.game, a.codex.backdrop());
-    let configured =
-        (settings.compass_enabled || settings.minimap.enabled) && !a.hidden && a.preview.is_none();
+    let configured = (settings.compass_enabled || settings.minimap.enabled)
+        && !a.hidden
+        && !a.panel_layout.editing()
+        && a.preview.is_none();
     let Ok(r) = a.shared.try_lock() else {
         return;
     };
@@ -1482,6 +1589,7 @@ unsafe fn compass_tick(window: HWND) {
         paused,
         settings.minimap,
         settings.recipe_tracker,
+        a.panel_layout.placement(panel_layout::Panel::Minimap),
     );
     let allowed = configured && r.gameplay_ready && !paused;
     let focused = crate::compass::focused(a.game);

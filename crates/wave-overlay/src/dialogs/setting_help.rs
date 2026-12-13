@@ -124,12 +124,11 @@ pub(super) const DESCRIPTIONS: &[(&[i32], *const u16)] = &[
         &[super::REMEMBER_GUEST_PINS],
         w!("Restore the same pinned requirements whenever you join a game as a guest."),
     ),
-    (&[173], w!("Adjust where the pin panels appear and how large they are.")),
-    (&[167, 152], w!("Place pins on the right, or choose Left to place them above the minimap.")),
+    (&[173], w!("Adjust the size of the pinned requirements panels.")),
     (
         &[168, 153],
         w!(
-            "Adjust the pin size. On the left, this also sets the width of the minimap and automatically placed timer."
+            "Adjust the pin size. With a shared HUD layout, this also sets the width of the minimap and timer."
         ),
     ),
     (&[216], w!("Show what a logistics rail provides or expects when you aim at it.")),

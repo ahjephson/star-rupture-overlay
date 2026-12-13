@@ -1,8 +1,8 @@
 //! Paint for the Settings dialog. The native controls own values, input, and accessibility.
 use super::{
-    ABOUT, ABOUT_FOOTER, ABOUT_PATH, BASE_ATTACK_PAGE, REMEMBER_GUEST_PINS, SETTINGS_CLOSE,
-    SETTINGS_FOOTER, SETTINGS_GROUPS, SETTINGS_ICON, SETTINGS_NAV, SETTINGS_PAGES, WAVE_SELECT_ALL,
-    WAVE_STAGE_FIELDS, updates,
+    ABOUT, ABOUT_FOOTER, ABOUT_PATH, BASE_ATTACK_PAGE, LAYOUT_CHOICE, LAYOUT_UNDO,
+    REMEMBER_GUEST_PINS, SETTINGS_CLOSE, SETTINGS_FOOTER, SETTINGS_GROUPS, SETTINGS_ICON,
+    SETTINGS_NAV, SETTINGS_PAGES, WAVE_SELECT_ALL, WAVE_STAGE_FIELDS, updates,
 };
 use crate::{
     desktop::{
@@ -67,7 +67,7 @@ const TOGGLES: &[i32] = &[
     updates::ON_STARTUP,
     updates::DAILY,
 ];
-const COMBOS: &[i32] = &[111, 152, 153, 156, 193, 204, 207, 220];
+const COMBOS: &[i32] = &[111, 153, 156, 193, 204, 207, 220, LAYOUT_CHOICE];
 const NUMBER_FIELDS: &[i32] = &[183, 185, 215, 218];
 const ABOUT_BUTTONS: &[i32] = &[125, 126, 127, 128, 146, IDCANCEL, SETTINGS_CLOSE];
 
@@ -118,6 +118,7 @@ impl Style {
                 113,
                 IDCANCEL,
                 IDOK,
+                LAYOUT_UNDO,
                 SETTINGS_CLOSE,
                 updates::CHECK,
                 updates::RELEASE,

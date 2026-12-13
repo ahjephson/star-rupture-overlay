@@ -143,7 +143,7 @@ impl Drop for Selection<'_> {
         }
     }
 }
-struct RenderSurface {
+pub(crate) struct RenderSurface {
     // Drop restores the previous bitmap before these fields are released.
     _bitmap: GdiObject,
     dc: MemoryDc,
@@ -153,7 +153,15 @@ struct RenderSurface {
     height: i32,
 }
 impl RenderSurface {
-    fn new(screen: HDC, width: i32, height: i32) -> Option<Self> {
+    pub(crate) fn size(&self) -> [i32; 2] {
+        [self.width, self.height]
+    }
+
+    pub(crate) fn dc(&self) -> HDC {
+        self.dc.0
+    }
+
+    pub(crate) fn new(screen: HDC, width: i32, height: i32) -> Option<Self> {
         // SAFETY: Win32 accepts the borrowed source DC or null; the returned compatible DC is owned
         // here and is released with DeleteDC after selected objects are restored.
         let dc = MemoryDc(unsafe { CreateCompatibleDC(screen) });
@@ -194,6 +202,20 @@ impl RenderSurface {
             height,
         })
     }
+    pub(super) fn update_pixels(&mut self, update: impl FnOnce(&mut [[u8; 4]], usize)) {
+        let width = self.width as usize;
+        // SAFETY: The owned selected DIB has width * height initialized BGRA pixels.
+        // Flush pending GDI writes before borrowing the pixel storage exclusively.
+        unsafe {
+            GdiFlush();
+            let pixels = std::slice::from_raw_parts_mut(
+                self.pixels.as_ptr().cast::<[u8; 4]>(),
+                width * self.height as usize,
+            );
+            update(pixels, width);
+        }
+    }
+
     fn draw(
         &mut self,
         frame: Option<&HudFrame>,

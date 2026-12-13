@@ -68,6 +68,7 @@ pub(super) fn window_events_self_test() -> Result<()> {
         }));
         let mut state = Box::new(App {
             runtime: None,
+            panel_layout: Default::default(),
             panel_status: None,
             compass: crate::compass::Panel::default(),
             raid: None,
@@ -380,6 +381,7 @@ pub(super) fn window_self_test() -> Result<()> {
         let stop = Arc::new(StopSignal::default());
         let mut state = Box::new(App {
             runtime: None,
+            panel_layout: Default::default(),
             panel_status: None,
             compass: crate::compass::Panel::default(),
             raid: None,

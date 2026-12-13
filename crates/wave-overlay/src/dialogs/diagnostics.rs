@@ -117,7 +117,7 @@ pub fn self_test(directory: &Path) -> Result<()> {
     ensure!(save_settings(state).is_err(), "Conflicting shortcuts were accepted");
     let defaults = preferences::CodexShortcut::default();
     write_shortcut(window, 189, defaults.key, defaults.modifiers);
-    check_settings_pages(state, directory)?;
+    check_settings_pages(&dialogs, state, directory)?;
     capture(window, &directory.join("settings.bmp"))?;
     let mut general = RECT::default();
     // SAFETY: Win32 validates the borrowed handle where required; every output points to an
@@ -445,6 +445,10 @@ pub fn self_test(directory: &Path) -> Result<()> {
         SendMessageW(window, WM_COMMAND, IDCANCEL as usize, 0);
     }
     ensure!(context.preferences.get() == Preferences::default(), "Cancel changed preferences");
+    // Existing installs may have a position saved by the old dropdown.
+    let mut prior = context.preferences.get();
+    prior.recipe_tracker.position = 2;
+    context.preferences.set(prior);
     dialogs.open(SETTINGS, std::ptr::null_mut(), context.clone())?;
     let window = dialogs.windows[0].0.window.get();
     // SAFETY: These synchronous messages target owned UI controls/windows; scalar parameters or
@@ -468,7 +472,6 @@ pub fn self_test(directory: &Path) -> Result<()> {
         );
         SendDlgItemMessageW(window, 157, BM_SETCHECK, BST_UNCHECKED as usize, 0);
         SendDlgItemMessageW(window, REMEMBER_GUEST_PINS, BM_SETCHECK, BST_CHECKED as usize, 0);
-        SendDlgItemMessageW(window, 152, CB_SETCURSEL, 2, 0);
         SendDlgItemMessageW(window, 153, CB_SETCURSEL, 2, 0);
         text(window, 183, "50");
         text(window, 185, "65");
@@ -920,8 +923,10 @@ pub(crate) fn capture_paint(
     Ok(())
 }
 
-fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+fn check_settings_pages(dialogs: &Dialogs, state: &State, directory: &Path) -> Result<()> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardState, IsWindowEnabled, SetKeyboardState, VK_CONTROL, VK_Z,
+    };
     let window = state.window.get();
     // SAFETY: Only the diagnostic-owned sidebar and checkbox controls are synchronously queried/changed.
     unsafe {
@@ -931,6 +936,124 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
                 && SendDlgItemMessageW(window, SETTINGS_NAV, LVM_GETGROUPCOUNT, 0, 0)
                     == SETTINGS_GROUPS.len() as isize,
             "Expected all Settings pages in four sidebar groups"
+        );
+        ensure!(GetDlgItem(window, 152).is_null(), "The legacy position dropdown is still present");
+        select_settings_page(window, PANEL_LAYOUT_PAGE);
+        ensure!(
+            GetWindowLongPtrW(GetDlgItem(window, LAYOUT_CHOICE), GWL_STYLE) as u32 & WS_VISIBLE
+                != 0,
+            "The Panel layout status is hidden",
+        );
+        let fixture_layout = crate::window::panel_layout::diagnostic_summary();
+        for (label, choice, count) in [("Right", 1, 3), ("Custom", 2, 3), ("Left", 0, 3)] {
+            state.context.layout_summary.set(crate::window::panel_layout::Summary {
+                label,
+                ..fixture_layout
+            });
+            refresh_panel_layout(state);
+            ensure!(
+                SendDlgItemMessageW(window, LAYOUT_CHOICE, CB_GETCURSEL, 0, 0) == choice
+                    && SendDlgItemMessageW(window, LAYOUT_CHOICE, CB_GETCOUNT, 0, 0) == count,
+                "The Layout dropdown did not reflect the saved layout"
+            );
+        }
+        capture(window, &directory.join("settings-panel-layout.bmp"))?;
+        let choose = |index| {
+            SendDlgItemMessageW(window, LAYOUT_CHOICE, CB_SETCURSEL, index, 0);
+            SendMessageW(
+                window,
+                WM_COMMAND,
+                LAYOUT_CHOICE as usize | ((CBN_SELCHANGE as usize) << 16),
+                0,
+            );
+        };
+        let undo = GetDlgItem(window, LAYOUT_UNDO);
+        ensure!(IsWindowEnabled(undo) == 0, "Undo should start disabled");
+        choose(1);
+        ensure!(
+            state.pending_mode.get() == Some(Mode::Right)
+                && IsWindowEnabled(GetDlgItem(window, IDOK)) != 0,
+            "Selecting Right did not stage a layout change",
+        );
+        choose(2);
+        ensure!(
+            state.pending_mode.get() == Some(Mode::Custom)
+                && IsWindowEnabled(GetDlgItem(window, IDOK)) != 0
+                && GetWindowLongPtrW(GetDlgItem(window, LAYOUT_PREVIEW), GWL_STYLE) as u32
+                    & WS_VISIBLE
+                    != 0,
+            "Selecting Custom with no saved positions must stage the choice and show the preview",
+        );
+        capture(window, &directory.join("settings-panel-layout-custom.bmp"))?;
+        SendMessageW(undo, BM_CLICK, 0, 0);
+        ensure!(
+            state.pending_mode.get() == Some(Mode::Right),
+            "Undo did not restore the previous preset"
+        );
+        SendMessageW(undo, BM_CLICK, 0, 0);
+        ensure!(IsWindowEnabled(undo) == 0, "Undo remained enabled at the saved preset");
+        let preview = GetDlgItem(window, LAYOUT_PREVIEW);
+        ensure!(
+            GetWindowLongPtrW(preview, GWL_STYLE) as u32 & WS_VISIBLE != 0,
+            "The preview should stay visible for the Left preset",
+        );
+        let mut bounds = RECT::default();
+        GetClientRect(preview, &mut bounds);
+        let (_, panels) =
+            current_layout_preview(state).unwrap().fit(layout_preview::graph_area(bounds));
+        let timer = panels[0];
+        let [x, y] = [(timer.left + timer.right) / 2, (timer.top + timer.bottom) / 2];
+        let pack = |x, y| ((y as u16 as u32) << 16 | x as u16 as u32) as isize;
+        SendMessageW(preview, WM_LBUTTONDOWN, 0, pack(x, y));
+        SendMessageW(preview, WM_MOUSEMOVE, 0, pack(x + 42, y + 24));
+        SendMessageW(preview, WM_LBUTTONUP, 0, pack(x + 42, y + 24));
+        ensure!(
+            state.pending_mode.get() == Some(Mode::Custom)
+                && state.layout_draft.get().is_some()
+                && IsWindowEnabled(GetDlgItem(window, IDOK)) != 0,
+            "Dragging in the Settings preview did not stage a custom layout",
+        );
+        capture(window, &directory.join("settings-panel-layout-dragged.bmp"))?;
+        let first_move = state.layout_draft.get();
+        SendMessageW(preview, WM_LBUTTONDOWN, 0, pack(x + 42, y + 24));
+        SendMessageW(preview, WM_MOUSEMOVE, 0, pack(x + 74, y + 36));
+        SendMessageW(preview, WM_LBUTTONUP, 0, pack(x + 80, y + 42));
+        ensure!(
+            state.layout_draft.get() != first_move,
+            "The second move did not change the layout"
+        );
+        let mut saved_keys = [0; 256];
+        let mut control_only = [0; 256];
+        control_only[VK_CONTROL as usize] = 0x80;
+        ensure!(GetKeyboardState(saved_keys.as_mut_ptr()) != 0, "Keyboard state unavailable");
+        ensure!(SetKeyboardState(control_only.as_ptr()) != 0, "Could not set Ctrl for the fixture");
+        let mut shortcut = MSG {
+            hwnd: GetDlgItem(window, LAYOUT_CHOICE),
+            message: WM_KEYDOWN,
+            wParam: VK_Z as usize,
+            lParam: 1,
+            ..MSG::default()
+        };
+        let handled = dialogs.translate(&shortcut);
+        shortcut.lParam |= KEY_WAS_DOWN;
+        let repeat_handled = dialogs.translate(&shortcut);
+        let restored = SetKeyboardState(saved_keys.as_ptr());
+        ensure!(restored != 0 && handled && repeat_handled, "Settings did not handle Ctrl+Z");
+        ensure!(
+            state.layout_draft.get() == first_move && IsWindowEnabled(undo) != 0,
+            "Ctrl+Z must restore one completed move even when held",
+        );
+        SendMessageW(preview, WM_LBUTTONDOWN, 0, pack(x + 42, y + 24));
+        SendMessageW(preview, WM_MOUSEMOVE, 0, pack(x + 80, y + 42));
+        SendMessageW(preview, WM_CANCELMODE, 0, 0);
+        ensure!(state.layout_draft.get() == first_move, "Cancelled drag changed the layout");
+        SendMessageW(undo, BM_CLICK, 0, 0);
+        ensure!(
+            state.pending_mode.get().is_none()
+                && state.layout_draft.get().is_none()
+                && IsWindowEnabled(undo) == 0
+                && IsWindowEnabled(GetDlgItem(window, IDOK)) == 0,
+            "Undo did not stop at the saved layout",
         );
         let tooltips = state.settings_tooltips.get();
         ensure!(!tooltips.is_null(), "Settings hover help popup is missing");
@@ -1064,8 +1187,17 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
             "Minimap size should follow the default left pins"
         );
         capture(window, &directory.join("settings-minimap.bmp"))?;
-        SendDlgItemMessageW(window, 152, CB_SETCURSEL, 1, 0);
-        refresh_settings_page(state);
+        state.context.layout_summary.set(crate::window::panel_layout::Summary {
+            label: "Custom",
+            shared_scale: false,
+            preview: None,
+            presets: [None; 2],
+        });
+        refresh_panel_layout(state);
+        ensure!(
+            IsWindowEnabled(GetDlgItem(window, 207)) != 0,
+            "Independent minimap sizing is disabled"
+        );
         SendDlgItemMessageW(window, 207, CB_SETCURSEL, 2, 0);
         text(window, 215, "35");
         SendDlgItemMessageW(window, 211, BM_SETCHECK, BST_UNCHECKED as usize, 0);
@@ -1082,13 +1214,8 @@ fn check_settings_pages(state: &State, directory: &Path) -> Result<()> {
         text(window, 215, "101");
         ensure!(selected(state).minimap.validate().is_err(), "Accepted out-of-range transparency");
         text(window, 215, "0");
-        SendDlgItemMessageW(
-            window,
-            152,
-            CB_SETCURSEL,
-            preferences::RecipeSettings::LEFT_POSITION.into(),
-            0,
-        );
+        state.context.layout_summary.set(Default::default());
+        refresh_panel_layout(state);
         SendDlgItemMessageW(window, 207, CB_SETCURSEL, 1, 0);
         SendDlgItemMessageW(window, 211, BM_SETCHECK, BST_CHECKED as usize, 0);
         SendDlgItemMessageW(window, 174, BM_SETCHECK, BST_CHECKED as usize, 0);

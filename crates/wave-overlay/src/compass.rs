@@ -116,9 +116,10 @@ impl Panel {
         paused: bool,
         settings: crate::preferences::MinimapSettings,
         pins: crate::preferences::RecipeSettings,
+        placement: crate::window::panel_layout::Placement,
     ) {
         if let Some(map) = &mut self.minimap {
-            map.menu(game, session, paused, settings, pins);
+            map.menu(game, session, paused, settings, pins, placement);
         }
     }
     pub(crate) fn diagnostic_visible(&self) -> bool {

@@ -25,6 +25,9 @@ use windows_sys::Win32::{
     UI::{Controls::*, Input::KeyboardAndMouse::EnableWindow, WindowsAndMessaging::*},
 };
 
+mod layout_preview;
+use crate::window::panel_layout::{KEY_WAS_DOWN, Mode, is_undo_key};
+
 pub const SETTINGS: u16 = 101;
 pub const ABOUT: u16 = 102;
 pub const NOTICES: u16 = 103;
@@ -44,9 +47,14 @@ const SETTINGS_SECTION_HEADINGS: [i32; 7] = [160, 164, 175, 172, 173, 208, 194];
 const SETTINGS_GROUPS: [&str; 4] = ["App", "Timers", "Gameplay info", "Navigation"];
 // The first value indexes the existing page controls. The second indexes the sidebar group.
 const BASE_ATTACK_PAGE: usize = 8;
-const SETTINGS_PAGES: [(usize, i32, &str); 9] = [
+const PANEL_LAYOUT_PAGE: usize = 9;
+const LAYOUT_CHOICE: i32 = 241;
+const LAYOUT_PREVIEW: i32 = 245;
+const LAYOUT_UNDO: i32 = 246;
+const SETTINGS_PAGES: [(usize, i32, &str); 10] = [
     (0, 0, "General"),
     (updates::PAGE, 0, "Updates"),
+    (PANEL_LAYOUT_PAGE, 0, "Panel layout"),
     (1, 1, "Wave timer"),
     (BASE_ATTACK_PAGE, 1, "Base attack timer"),
     (4, 2, "Codex"),
@@ -67,9 +75,14 @@ pub struct Context {
     pub diagnostics_ready: Rc<Cell<bool>>,
     pub minimap_status: Rc<RefCell<String>>,
     pub recipe_status: Rc<RefCell<String>>,
+    pub layout_summary: Rc<Cell<crate::window::panel_layout::Summary>>,
+    pub layout_store: crate::window::panel_layout::Store,
 }
 impl Context {
     pub fn diagnostic(path: PathBuf) -> Self {
+        let layout_store = crate::window::panel_layout::Store::diagnostic(
+            path.with_file_name("panel-layout.json"),
+        );
         Self {
             preferences: Rc::new(Cell::new(Preferences::default())),
             connection: Rc::new(RefCell::new(Connection::default())),
@@ -79,6 +92,8 @@ impl Context {
             diagnostics_ready: Rc::new(Cell::new(false)),
             minimap_status: Rc::new(RefCell::new(String::new())),
             recipe_status: Rc::new(RefCell::new(String::new())),
+            layout_summary: Rc::new(Cell::new(Default::default())),
+            layout_store,
         }
     }
 }
@@ -88,6 +103,11 @@ struct State {
     section_font: Cell<windows_sys::Win32::Graphics::Gdi::HFONT>,
     settings_tooltips: Cell<HWND>,
     settings_page: Cell<usize>,
+    pending_mode: Cell<Option<Mode>>,
+    layout_draft: Cell<Option<crate::window::panel_layout::Preview>>,
+    layout_drag: Cell<Option<layout_preview::Drag>>,
+    layout_history: RefCell<Vec<layout_preview::Edit>>,
+    layout_surface: RefCell<Option<crate::window::RenderSurface>>,
     updates: updates::Updates,
     settings_style: Option<settings_style::Style>,
     window: Cell<HWND>,
@@ -160,6 +180,11 @@ impl Dialogs {
             section_font: Cell::new(std::ptr::null_mut()),
             settings_tooltips: Cell::new(std::ptr::null_mut()),
             settings_page: Cell::new(0),
+            pending_mode: Cell::new(None),
+            layout_draft: Cell::new(None),
+            layout_drag: Cell::new(None),
+            layout_history: RefCell::new(Vec::new()),
+            layout_surface: RefCell::new(None),
             updates: updates::Updates::default(),
             settings_style: matches!(kind, SETTINGS | ABOUT)
                 .then(|| settings_style::Style::new(kind)),
@@ -219,6 +244,18 @@ impl Dialogs {
             if window.is_null() {
                 return false;
             }
+            if dialog.0.kind == SETTINGS
+                && dialog.0.settings_page.get() == PANEL_LAYOUT_PAGE
+                && message.message == WM_KEYDOWN
+                && is_undo_key(message.wParam)
+                // SAFETY: Check that the message targets this dialog or one of its controls.
+                && (message.hwnd == window || unsafe { IsChild(window, message.hwnd) } != 0)
+            {
+                if message.lParam & KEY_WAS_DOWN == 0 && dialog.0.layout_drag.get().is_none() {
+                    layout_preview::undo(&dialog.0);
+                }
+                return true;
+            }
             if matches!(dialog.0.kind, SETTINGS | ABOUT)
                 && message.message == WM_SYSKEYDOWN
                 && message.wParam == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F4 as usize
@@ -243,6 +280,14 @@ impl Dialogs {
             }
         }
     }
+    pub fn refresh_layout_summary(&self) {
+        for dialog in &self.windows {
+            if dialog.0.kind == SETTINGS && !dialog.0.window.get().is_null() {
+                refresh_panel_layout(&dialog.0);
+            }
+        }
+    }
+
     pub fn refresh_recipe_status(&self) {
         for d in &self.windows {
             if d.0.kind == SETTINGS && !d.0.window.get().is_null() {
@@ -418,9 +463,7 @@ fn selected(state: &State) -> Preferences {
                 remember_guest_pins: checked(state.window.get(), REMEMBER_GUEST_PINS),
                 key,
                 modifiers,
-                position: SendDlgItemMessageW(state.window.get(), 152, CB_GETCURSEL, 0, 0)
-                    .clamp(0, crate::preferences::RecipeSettings::LEFT_POSITION.into())
-                    as u8,
+                position: state.context.preferences.get().recipe_tracker.position,
                 scale: [75, 100, 125, 150][SendDlgItemMessageW(
                     state.window.get(),
                     153,
@@ -477,7 +520,8 @@ fn write_shortcut(window: HWND, id: i32, key: u16, modifiers: u16) {
     unsafe { SendDlgItemMessageW(window, id, HKM_SETHOTKEY, (key | (flags << 8)) as usize, 0) };
 }
 fn dirty(state: &State) {
-    let changed = checked_startup(state) != state.initial_startup.get()
+    let changed = state.pending_mode.get().is_some()
+        || checked_startup(state) != state.initial_startup.get()
         || selected(state) != state.context.preferences.get()
         || (selected(state).recipe_tracker.enabled && captured_shortcut(state).validate().is_err())
         || (selected(state).codex_enabled && captured_codex_shortcut(state).validate().is_err());
@@ -588,6 +632,8 @@ fn settings_init(state: &State) {
     // SAFETY: The captionless dialog copies its accessible title during this call.
     unsafe { SetWindowTextW(window, desktop::wide("StarRupture Overlay Settings").as_ptr()) };
     init_settings_navigation(window);
+    // SAFETY: This dialog retains the stable State through destruction of its child controls.
+    unsafe { layout_preview::install(state) };
     text(window, updates::INSTALLED, env!("OVERLAY_APP_VERSION"));
     state.updates.initialize(window);
     if let Some(style) = &state.settings_style {
@@ -781,21 +827,15 @@ fn settings_init(state: &State) {
             0,
         );
 
-        for (id, labels) in [
-            (152, vec!["Upper right", "Middle right", "Lower right", "Left"]),
-            (153, vec!["75%", "100%", "125%", "150%"]),
-        ] {
-            for label in labels {
-                SendDlgItemMessageW(
-                    window,
-                    id,
-                    CB_ADDSTRING,
-                    0,
-                    desktop::wide(label).as_ptr() as isize,
-                );
-            }
+        for label in ["75%", "100%", "125%", "150%"] {
+            SendDlgItemMessageW(
+                window,
+                153,
+                CB_ADDSTRING,
+                0,
+                desktop::wide(label).as_ptr() as isize,
+            );
         }
-        SendDlgItemMessageW(window, 152, CB_SETCURSEL, recipe.position as usize, 0);
         SendDlgItemMessageW(
             window,
             153,
@@ -891,8 +931,7 @@ fn settings_init(state: &State) {
     dirty(state);
 }
 const REMEMBER_GUEST_PINS: i32 = 239;
-const RECIPE_FIELDS: [i32; 12] =
-    [151, 152, 153, 154, 157, 166, 167, 168, 171, 172, 173, REMEMBER_GUEST_PINS];
+const RECIPE_FIELDS: [i32; 10] = [151, 153, 154, 157, 166, 168, 171, 172, 173, REMEMBER_GUEST_PINS];
 fn recipe_enablement(state: &State) {
     let window = state.window.get();
     let enabled =
@@ -909,6 +948,84 @@ fn recipe_enablement(state: &State) {
         }
     }
 }
+fn current_layout_preview(state: &State) -> Option<crate::window::panel_layout::Preview> {
+    let summary = state.context.layout_summary.get();
+    match state.pending_mode.get() {
+        Some(Mode::Left) => summary.presets[0],
+        Some(Mode::Right) => summary.presets[1],
+        Some(Mode::Custom) => state.layout_draft.get().or(summary.preview),
+        None => summary.preview,
+    }
+}
+
+fn refresh_panel_layout(state: &State) {
+    let summary = state.context.layout_summary.get();
+    let window = state.window.get();
+    let pending = state.pending_mode.get();
+    let choices = ["Left defaults", "Right defaults", "Custom"];
+    let count = choices.len();
+    let selected = match (pending, summary.label) {
+        (Some(Mode::Left), _) => 0,
+        (Some(Mode::Right), _) | (None, "Right") => 1,
+        (Some(Mode::Custom), _) | (None, "Custom") => 2,
+        _ => 0,
+    };
+    // SAFETY: These messages operate on the owned combo. The control copies each string.
+    unsafe {
+        let combo = GetDlgItem(window, LAYOUT_CHOICE);
+        if SendMessageW(combo, CB_GETCOUNT, 0, 0) != count as isize {
+            SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+            for label in &choices[..count] {
+                SendMessageW(combo, CB_ADDSTRING, 0, desktop::wide(label).as_ptr() as isize);
+            }
+        }
+        if SendMessageW(combo, CB_GETCURSEL, 0, 0) != selected as isize {
+            SendMessageW(combo, CB_SETCURSEL, selected, 0);
+        }
+    }
+    let preview_visible =
+        state.settings_page.get() == PANEL_LAYOUT_PAGE && current_layout_preview(state).is_some();
+    // SAFETY: Only this Settings dialog's owned layout preview is shown, hidden, or invalidated.
+    unsafe {
+        EnableWindow(
+            GetDlgItem(window, LAYOUT_UNDO),
+            i32::from(!state.layout_history.borrow().is_empty()),
+        );
+        let preview = GetDlgItem(window, LAYOUT_PREVIEW);
+        ShowWindow(
+            preview,
+            if preview_visible {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
+        if preview_visible {
+            windows_sys::Win32::Graphics::Gdi::InvalidateRect(preview, std::ptr::null(), 0);
+        }
+    }
+    text(
+        window,
+        168,
+        if summary.shared_scale {
+            "HUD scale"
+        } else {
+            "Scale"
+        },
+    );
+    // SAFETY: The minimap size dropdown belongs to this settings dialog.
+    unsafe { EnableWindow(GetDlgItem(window, 207), i32::from(!summary.shared_scale)) };
+    text(
+        window,
+        206,
+        if summary.shared_scale {
+            "Size follows HUD scale"
+        } else {
+            "Size"
+        },
+    );
+}
+
 fn refresh_settings_page(state: &State) {
     recipe_enablement(state);
     let window = state.window.get();
@@ -923,6 +1040,7 @@ fn refresh_settings_page(state: &State) {
         (216..=222).chain([224]).collect(),
         updates::FIELDS.to_vec(),
         vec![225, 226],
+        vec![240, LAYOUT_CHOICE, 242, LAYOUT_UNDO],
     ];
     for (index, ids) in groups.into_iter().enumerate() {
         for id in ids {
@@ -963,29 +1081,7 @@ fn refresh_settings_page(state: &State) {
         }
     }
     state.updates.refresh_visibility(state);
-    // SAFETY: The scalar selection query and enabled-state update use owned dialog controls.
-    let left_pins = unsafe { SendDlgItemMessageW(window, 152, CB_GETCURSEL, 0, 0) }
-        == isize::from(preferences::RecipeSettings::LEFT_POSITION);
-    text(
-        window,
-        168,
-        if left_pins {
-            "Left HUD scale"
-        } else {
-            "Scale"
-        },
-    );
-    // SAFETY: The size dropdown belongs to this settings dialog.
-    unsafe { EnableWindow(GetDlgItem(window, 207), i32::from(!left_pins)) };
-    text(
-        window,
-        206,
-        if left_pins {
-            "Size follows left pins"
-        } else {
-            "Size"
-        },
-    );
+    refresh_panel_layout(state);
     text(window, 213, &state.context.minimap_status.borrow());
     let recipe = page == 3;
     let has_status = !state.context.recipe_status.borrow().is_empty();
@@ -1110,7 +1206,14 @@ fn save_settings(state: &State) -> Result<()> {
             .transpose()?;
         desktop::set_startup(command.as_deref())?;
     }
-    if let Err(error) = preferences::save(&state.context.preferences_path, preferences) {
+    let save_preferences = || preferences::save(&state.context.preferences_path, preferences);
+    let saved = match state.pending_mode.get() {
+        Some(mode) => {
+            state.context.layout_store.with_mode(mode, state.layout_draft.get(), save_preferences)
+        }
+        None => save_preferences(),
+    };
+    if let Err(error) = saved {
         if changed
             && !state.context.diagnostic
             && let Err(rollback) = desktop::set_startup(previous.as_deref())
@@ -1122,6 +1225,14 @@ fn save_settings(state: &State) -> Result<()> {
         return Err(error);
     }
     state.context.preferences.set(preferences);
+    if let Some(mode) = state.pending_mode.get() {
+        state.context.layout_summary.set(crate::window::panel_layout::Summary {
+            label: mode.label(),
+            shared_scale: mode != Mode::Custom || state.context.layout_summary.get().shared_scale,
+            preview: current_layout_preview(state),
+            ..state.context.layout_summary.get()
+        });
+    }
     Ok(())
 }
 const SUPPORTED_GAME: &str = "Update 3: Custom Game";
@@ -1537,6 +1648,14 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             }
             0
         }
+        WM_DRAWITEM if state.kind == SETTINGS && w == LAYOUT_PREVIEW as usize && l != 0 => {
+            // SAFETY: The dedicated owner-draw control supplies a live DRAWITEMSTRUCT.
+            let item = unsafe { &*(l as *const DRAWITEMSTRUCT) };
+            if let Some(preview) = current_layout_preview(state) {
+                layout_preview::draw(state, item, preview);
+            }
+            1
+        }
         WM_DRAWITEM if w == 142 && l != 0 => {
             // SAFETY: This owner-draw message supplies the matching live native structure; the
             // callback only borrows it for the duration of message handling.
@@ -1617,7 +1736,6 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     | 111
                     | 150
                     | 151
-                    | 152
                     | 153
                     | 156
                     | 157
@@ -1653,10 +1771,31 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     || notification == CBN_SELCHANGE
                     || notification == EN_CHANGE =>
                 {
-                    if matches!(id, 150 | 152 | 174 | 180 | 181 | 187 | 216 | 225 | 226) {
+                    if matches!(id, 150 | 174 | 180 | 181 | 187 | 216 | 225 | 226) {
                         refresh_settings_page(state);
                     }
                     dirty(state);
+                }
+                (SETTINGS, LAYOUT_CHOICE) if notification == CBN_SELCHANGE => {
+                    // SAFETY: A scalar query of this dialog's owned dropdown.
+                    let choice =
+                        unsafe { SendDlgItemMessageW(window, LAYOUT_CHOICE, CB_GETCURSEL, 0, 0) };
+                    let saved = state.context.layout_summary.get().label;
+                    let previous = layout_preview::Edit::current(state);
+                    state.pending_mode.set(match choice {
+                        0 if saved != "Left" => Some(Mode::Left),
+                        1 if saved != "Right" => Some(Mode::Right),
+                        2 if saved != "Custom" || state.layout_draft.get().is_some() => {
+                            Some(Mode::Custom)
+                        }
+                        _ => None,
+                    });
+                    previous.record_change(state);
+                    refresh_panel_layout(state);
+                    dirty(state);
+                }
+                (SETTINGS, LAYOUT_UNDO) if notification == BN_CLICKED => {
+                    layout_preview::undo(state);
                 }
                 (SETTINGS, updates::CHECK) if !state.context.diagnostic => {
                     state.updates.start(state);

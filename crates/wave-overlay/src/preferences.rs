@@ -390,19 +390,21 @@ pub fn parse_shortcut(value: &str) -> Result<(u16, u16)> {
     .validate()?;
     Ok((key, modifiers))
 }
-pub fn load(path: &Path) -> Result<Preferences> {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Preferences::default());
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let mut bytes = Vec::new();
     file.take(4097).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 4096, "Preferences file exceeds its size limit");
+    ensure!(bytes.len() <= 4096, "Settings file exceeds its size limit");
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
+pub fn load(path: &Path) -> Result<Preferences> {
     let mut preferences: Preferences =
-        serde_json::from_slice(&bytes).context("Could not read preferences")?;
+        read_json(path).context("Could not read preferences")?.unwrap_or_default();
     if let Some(view) = preferences.compass.minimap_view.take() {
         preferences.minimap.view = view;
     }
@@ -425,12 +427,16 @@ pub fn save(path: &Path, preferences: Preferences) -> Result<()> {
     preferences.minimap.validate()?;
     preferences.rail_tooltip.validate()?;
     preferences.codex_shortcut.validate()?;
-    let parent = path.parent().context("Preferences directory unavailable")?;
+    write_json(path, &preferences)
+}
+
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let parent = path.parent().context("Settings directory unavailable")?;
     fs::create_dir_all(parent)?;
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
     let result = (|| -> Result<()> {
-        file.write_all(&serde_json::to_vec_pretty(&preferences)?)?;
+        file.write_all(&serde_json::to_vec_pretty(value)?)?;
         file.sync_all()?;
         drop(file);
         let from: Vec<_> = temporary.as_os_str().encode_wide().chain([0]).collect();
