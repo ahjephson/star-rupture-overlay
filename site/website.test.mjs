@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import { readFile, access } from 'node:fs/promises';
 import { pages } from './guides.mjs';
 const root = new URL('./website/', import.meta.url);
+const homepage = await readFile(new URL('index.html', root), 'utf8');
+const stylesheet = homepage.match(/href="(styles\.css[^\"]*)"/)[1];
 let links = 0;
 for (const path of ['index.html', ...pages.map(page => `guides/${page.slug}.html`)]) {
   const url = new URL(path, root);
   const html = await readFile(url, 'utf8');
+  assert.ok(html.includes('href="' + (path === 'index.html' ? '' : '../') + stylesheet + '"'), path + ': use the same stylesheet version');
   assert.equal((html.match(/<h1\b/g) || []).length, 1, `${path}: one primary heading`);
   assert.match(html, /name="robots" content="noindex,nofollow"/, `${path}: preview stays noindex`);
   assert.doesNotMatch(html, /\u2014/, `${path}: no em dashes`);
@@ -20,11 +23,9 @@ for (const path of ['index.html', ...pages.map(page => `guides/${page.slug}.html
   assert.equal(schema['@context'], 'https://schema.org');
   assert.ok(schema['@graph'].some(item => item['@type'] === (path === 'index.html' ? 'SoftwareApplication' : 'BreadcrumbList')));
   const imageLinks = [...html.matchAll(/<a\b[^>]*href="(?:\.\.\/)?assets\/[^"]+\.(?:png|webp|jpe?g)"[^>]*>/g)];
-  if (path === 'index.html') {
+  if (imageLinks.length) {
     assert.equal((html.match(/<dialog class="screenshot-dialog"/g) || []).length, 1);
     for (const [link] of imageLinks) assert.match(link, /\bdata-screenshot\b/);
-  } else {
-    assert.equal(imageLinks.length, 0, `${path}: guide screenshots are displayed inline`);
   }
   for (const [image] of html.matchAll(/<img\b[^>]*>/g)) {
     assert.match(image, /\bwidth="\d+"/, `${path}: reserve image width`);
@@ -95,6 +96,7 @@ assert.ok(downloads.includes('href="update-two.html">Update 2 instructions'));
 assert.ok(legacy.includes('Hotfix 0.3.5') && legacy.includes('starrupture-overlay-v1.0.0-windows-x64.zip'));
 assert.ok(legacy.includes('href="install.html#checksum"') && legacy.includes('Alt+X'));
 assert.doesNotMatch(home, /latest\.json|latest-release-links/);
+assert.doesNotMatch(home, /class="inline-badge"/, "Feature version badges belong in the guides");
 assert.doesNotMatch(home, /v1\.1\.0-update3\.1|UPDATE 3 PREVIEW|UPDATE 3 PRE-RELEASE/);
 const codexTabs = [...home.matchAll(/<input type="radio" name="codex-tab" id="codex-tab-([a-z]+)"( checked)?>/g)];
 assert.deepEqual(codexTabs.map(match => match[1]), ['production', 'buildings', 'interiors', 'equipment', 'corporations']);
@@ -109,9 +111,9 @@ assert.match(home, /restores your pins after restarts/);
 assert.match(home, /Compass close-up with a Personal Marker flag and a distance of 41 metres/);
 assert.match(home, /Separate close-up of the cyan ARRIVED cue/);
 assert.match(home, /src="assets\/compass-factory.png"/);
-assert.match(home, /src="assets\/v1-3-0\/minimap-zipline.png"/);
+assert.match(home, /src="assets\/v1-6-0\/minimap-zipline.png"/);
 assert.match(home, /src="assets\/compass-clear.png"/);
-assert.equal((home.match(/class="timer-stage"/g) || []).length, 6, 'Show all six captured timer stages');
+assert.equal((home.match(/class="timer-stage"/g) || []).length, 8, 'Use the same gallery styling for six timer stages and two Monolith examples');
 for (const stage of ['STABLE','PRE-WAVE','APPROACHING','INCINERATING','COOLING','GROWBACK']) {
   assert.ok(home.includes(`alt="${stage} timer stage,`), `Missing actual timer capture: ${stage}`);
 }

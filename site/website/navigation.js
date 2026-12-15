@@ -51,9 +51,25 @@ const guideNav = document.querySelector('.guide-nav');
 if (guideNav) {
   const links = guideNav.querySelector('nav');
   const currentPage = links.querySelector('[aria-current="page"]');
+  const [previous, next] = guideNav.querySelectorAll('[data-guide-scroll]');
+  const compact = matchMedia('(max-width: 800px)');
+
+  function updateGuideButtons() {
+    previous.disabled = links.scrollLeft <= 1;
+    next.disabled = links.scrollLeft + links.clientWidth >= links.scrollWidth - 1;
+  }
+
+  for (const button of [previous, next]) {
+    button.addEventListener('click', () => {
+      links.scrollBy({ left: Number(button.dataset.guideScroll) * links.clientWidth * 0.8 });
+    });
+  }
+  links.addEventListener('scroll', updateGuideButtons, { passive: true });
 
   new ResizeObserver(() => {
     root.style.setProperty('--guide-nav-height', guideNav.offsetHeight + 'px');
+    previous.hidden = next.hidden = !compact.matches;
+    updateGuideButtons();
     if (!currentPage || links.scrollWidth <= links.clientWidth) return;
 
     const item = currentPage.getBoundingClientRect();
@@ -67,4 +83,46 @@ if (headings.length) {
   window.addEventListener('scroll', queueSectionUpdate, { passive: true });
   window.addEventListener('resize', queueSectionUpdate);
   window.addEventListener('pageshow', queueSectionUpdate);
+}
+
+const screenshotDialog = document.querySelector('.screenshot-dialog');
+if (screenshotDialog && typeof screenshotDialog.showModal === 'function') {
+  const title = screenshotDialog.querySelector('h4');
+  const image = screenshotDialog.querySelector('img');
+  const imageViewport = screenshotDialog.querySelector('.screenshot-image');
+  const zoom = screenshotDialog.querySelector('.screenshot-zoom');
+
+  function setActualSize(enabled) {
+    imageViewport.classList.toggle('is-enlarged', enabled);
+    imageViewport.tabIndex = enabled ? 0 : -1;
+    zoom.setAttribute('aria-pressed', String(enabled));
+    if (!enabled) imageViewport.scrollTo(0, 0);
+  }
+
+  function showScreenshot(heading, source, alt) {
+    title.textContent = heading;
+    image.alt = alt;
+    image.src = source;
+    screenshotDialog.showModal();
+    setActualSize(false);
+  }
+
+  zoom.addEventListener('click', () => setActualSize(zoom.getAttribute('aria-pressed') === 'false'));
+  for (const button of document.querySelectorAll('.codex-open-screenshot')) {
+    const slide = button.closest('.codex-slide');
+    const screenshot = slide.querySelector('img');
+    button.addEventListener('click', () => {
+      showScreenshot(slide.querySelector('h4').textContent, screenshot.src, screenshot.alt);
+    });
+    button.hidden = false;
+  }
+
+  for (const link of document.querySelectorAll('a[data-screenshot]')) {
+    link.setAttribute('aria-haspopup', 'dialog');
+    link.addEventListener('click', event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      showScreenshot(link.dataset.screenshot, link.href, link.dataset.screenshot);
+    });
+  }
 }

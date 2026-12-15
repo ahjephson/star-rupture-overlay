@@ -26,6 +26,11 @@ Read README.md, docs/ARCHITECTURE.md and docs/BUILDING.md before changes.
 - Allow a broad scan only in explicit diagnostics or bounded recovery when a validated direct lookup or cache cannot be used. Give recovery a clear trigger, retry/time/memory limits and diagnostic visibility. Never silently repeat it on each startup of an already understood build, UI action or poll. Document any retained fallback and its justification.
 - Verify discovery costs as part of acceptance: record scan counts and startup timings for cold and warm caches, confirm normal lookup/polling paths perform no broad scans, and exercise invalidation and recovery. A successful prototype or parallel initialization does not excuse leaving exploratory scanning in the normal path.
 
+## Design consistency
+
+- Before planning a UI or website change, inspect the current rendered design and how the interaction works. Check nearby examples and reuse established components, styling and behaviour. Compare the result with those examples in the running app or local website preview.
+- Use feature introduction version badges only in the website guides. Keep homepage feature labels plain.
+
 ## Checks and documentation
 
 - Run warnings-denied locked workspace tests and a release build, dependency policy, vendor/font/icon checks and package/deployment tests.
