@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.6.0
+
+Supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**, on Windows x64.
+
+### Minimap
+
+- Zoom from 50% to 200%. Use the **−** and **+** buttons in the minimap’s top-right corner when the game cursor is visible. The minimap panel stays the same size.
+- Nearby zipline routes appear in grey. While you ride, the route turns yellow ahead of and behind you. In **Settings → Minimap → Ziplines**, you can turn the grey routes and the riding highlight on or off independently.
+
+### Settings and Microsoft Store
+
+- On first launch, the overlay creates default settings silently. **Start with Windows** is off for new installs, and the setting now works for Microsoft Store installs.
+- Fixed a crash that could occur when checking for updates from a Microsoft Store install.
+- Settings show status messages at the top, with successful actions in green and errors in red. The Microsoft Store app icon now has a transparent background.
+
+
 ## 1.5.0
 
 Supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**, on Windows x64.
