@@ -299,6 +299,10 @@ mod tests {
             zipline_visible: false,
             riding_zipline: false,
             zipline_route: None,
+            show_zipline_routes: true,
+            highlight_ridden_zipline: true,
+            zipline_segments: Default::default(),
+            zipline_highlight: Default::default(),
             fog_enabled: false,
             fog: None,
         };

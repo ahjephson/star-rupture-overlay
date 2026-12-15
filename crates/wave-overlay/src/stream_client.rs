@@ -20,6 +20,10 @@ pub struct RunStatistics {
     reader_mode: &'static str,
     child_processes: u32,
 }
+#[expect(
+    clippy::large_enum_variant,
+    reason = "keep frequent compass updates inline, as in the reader mailbox"
+)]
 pub enum Update {
     Status(starrupture_overlay_reader::overlay_stream::GameStatus),
     Reset(u32),
@@ -396,6 +400,8 @@ mod tests {
             quartz_caves: Default::default(),
             riding_zipline: false,
             zipline_route: None,
+            zipline_segments: Default::default(),
+            zipline_highlight: Default::default(),
             map_position: None,
             map_heading: None,
             pin: None,

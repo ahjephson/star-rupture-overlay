@@ -718,6 +718,8 @@ pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
         quartz_caves: Default::default(),
         riding_zipline: false,
         zipline_route: None,
+        zipline_segments: Default::default(),
+        zipline_highlight: Default::default(),
         map_position: None,
         map_heading: None,
         pin: None,

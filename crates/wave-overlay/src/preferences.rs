@@ -125,6 +125,10 @@ pub struct MinimapSettings {
     pub transparency: u16,
     pub hide_fog_of_war: bool,
     pub landmarks: [bool; 4],
+    #[serde(default)]
+    pub show_zipline_routes: Option<bool>,
+    #[serde(default)]
+    pub highlight_ridden_zipline: Option<bool>,
     pub underground_caves: bool,
 }
 impl Default for MinimapSettings {
@@ -136,12 +140,22 @@ impl Default for MinimapSettings {
             transparency: 0,
             hide_fog_of_war: false,
             landmarks: [true; 4],
+            show_zipline_routes: Some(true),
+            highlight_ridden_zipline: Some(true),
             underground_caves: true,
         }
     }
 }
 
 impl MinimapSettings {
+    pub fn zipline_routes_visible(self) -> bool {
+        self.show_zipline_routes.unwrap_or(self.landmarks[2])
+    }
+
+    pub fn ridden_zipline_highlight(self) -> bool {
+        self.highlight_ridden_zipline.unwrap_or(self.landmarks[2])
+    }
+
     pub fn validate(self) -> Result<()> {
         ensure!(self.transparency <= 100, "Enter a minimap transparency between 0 and 100.");
         Ok(())
@@ -425,6 +439,9 @@ pub fn load(path: &Path) -> Result<Preferences> {
                 }
             }
         };
+    preferences.minimap.show_zipline_routes = Some(preferences.minimap.zipline_routes_visible());
+    preferences.minimap.highlight_ridden_zipline =
+        Some(preferences.minimap.ridden_zipline_highlight());
     if let Some(view) = preferences.compass.minimap_view.take() {
         preferences.minimap.view = view;
     }
@@ -552,13 +569,19 @@ mod tests {
 
         fs::write(
             &path,
-            br#"{"recipeTracker":{"position":2,"scale":125},"minimap":{"enabled":false}}"#,
+            br#"{"recipeTracker":{"position":2,"scale":125},"minimap":{"enabled":false,"landmarks":[true,true,false,true]}}"#,
         )
         .unwrap();
         let mut upgraded = load(&path).unwrap();
         assert_eq!(upgraded.recipe_tracker.position, RecipeSettings::LEFT_POSITION);
         assert_eq!(upgraded.recipe_tracker.scale, 125);
         assert!(!upgraded.minimap.enabled);
+        assert!(!upgraded.minimap.zipline_routes_visible());
+        assert!(!upgraded.minimap.ridden_zipline_highlight());
+        upgraded.minimap.show_zipline_routes = Some(true);
+        upgraded.minimap.highlight_ridden_zipline = Some(true);
+        assert!(!upgraded.minimap.landmarks[2] && upgraded.minimap.zipline_routes_visible());
+        assert!(upgraded.minimap.ridden_zipline_highlight());
         assert!(upgraded.check_updates_on_startup && upgraded.rail_tooltip.show_endpoint_names);
         upgraded.recipe_tracker.position = 2;
         upgraded.check_updates_on_startup = false;
@@ -633,6 +656,8 @@ mod feature_preferences_tests {
                 transparency: 35,
                 hide_fog_of_war: true,
                 landmarks: [true, false, true, false],
+                show_zipline_routes: Some(true),
+                highlight_ridden_zipline: Some(false),
                 underground_caves: false,
             },
             rail_tooltip: RailTooltipSettings {

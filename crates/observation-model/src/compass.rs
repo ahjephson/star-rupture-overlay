@@ -72,6 +72,24 @@ pub enum TerrainLayer {
 
 pub const MAX_ZIPLINE_POINTS_PER_SPAN: usize = 64;
 pub const MAX_ZIPLINE_ADJACENT_SPANS: usize = 51;
+pub const MAX_ZIPLINE_MAP_SEGMENTS: usize = 192;
+pub type ZiplineSegment = [[f32; 2]; 2];
+
+/// Indices into the zipline segments published with the same sample.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ZiplineHighlight([u64; MAX_ZIPLINE_MAP_SEGMENTS.div_ceil(64)]);
+
+impl ZiplineHighlight {
+    pub fn insert(&mut self, index: usize) {
+        if let Some(word) = self.0.get_mut(index / 64) {
+            *word |= 1 << (index % 64);
+        }
+    }
+
+    pub fn contains(self, index: usize) -> bool {
+        self.0.get(index / 64).is_some_and(|word| word & (1 << (index % 64)) != 0)
+    }
+}
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct ZiplineRoute {
@@ -201,6 +219,11 @@ pub struct Sample {
     pub quartz_caves: std::sync::Arc<[QuartzCave]>,
     pub riding_zipline: bool,
     pub zipline_route: Option<std::sync::Arc<ZiplineRoute>>,
+    /// Nearby segments from the live zipline registry, represented by their endpoints.
+    #[serde(skip)]
+    pub zipline_segments: Arc<[ZiplineSegment]>,
+    #[serde(skip)]
+    pub zipline_highlight: ZiplineHighlight,
     pub landmark_unlocked: [bool; 4],
     #[serde(skip)]
     pub landmarks_known: bool,
@@ -235,6 +258,13 @@ impl Sample {
             && (0.0..360.0).contains(&self.heading)
             && self.map_heading.is_none_or(|heading| (0.0..360.0).contains(&heading))
             && self.map_position.is_none_or(|p| p.iter().all(|v| v.is_finite() && v.abs() < 1e7))
+            && self.zipline_segments.len() <= MAX_ZIPLINE_MAP_SEGMENTS
+            && self
+                .zipline_segments
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|v| v.is_finite() && v.abs() < 1e7)
             && self.zipline_route.as_ref().is_none_or(|route| {
                 self.riding_zipline
                     && route.adjacent.len() <= MAX_ZIPLINE_ADJACENT_SPANS
@@ -361,6 +391,8 @@ mod tests {
             quartz_caves: Default::default(),
             riding_zipline: false,
             zipline_route: None,
+            zipline_segments: Default::default(),
+            zipline_highlight: Default::default(),
             map_position: None,
             map_heading: None,
             started_ms: 1000,

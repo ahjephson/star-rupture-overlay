@@ -159,6 +159,8 @@ fn first_person_frame(
 pub(crate) struct LandmarkSnapshot {
     positions: landmarks::Cache,
     pub(crate) quartz_catching_up: bool,
+    zipline_segments: std::sync::Arc<[starrupture_observation_model::compass::ZiplineSegment]>,
+    zipline_actors: Vec<u64>,
     quartz_caves: std::sync::Arc<[starrupture_observation_model::compass::QuartzCave]>,
     unlocked: [bool; 4],
     unlocks_known: bool,
@@ -474,6 +476,22 @@ impl Resident {
                     sample.landmark_unlocked = landmarks.unlocked;
                     sample.landmarks_known = landmarks.unlocks_known;
                     sample.quartz_caves = landmarks.quartz_caves.clone();
+                    sample.zipline_segments = landmarks.zipline_segments.clone();
+                    if sample.zipline_route.is_some() {
+                        let components = &landmarks.positions.zipline_components;
+                        let route_lines: std::collections::HashSet<_> = self
+                            .zipline_path
+                            .route_actors()
+                            .iter()
+                            .filter_map(|actor| components.get(actor))
+                            .collect();
+                        for (index, actor) in landmarks.zipline_actors.iter().enumerate() {
+                            if components.get(actor).is_some_and(|line| route_lines.contains(line))
+                            {
+                                sample.zipline_highlight.insert(index);
+                            }
+                        }
+                    }
                 } else {
                     self.locked_zipline = None;
                 }
@@ -487,6 +505,7 @@ impl Resident {
         process: &platform::Process,
         base: &RuntimeCache,
         budget: &platform::ReadBudget,
+        position: [f64; 2],
         quartz_targets: Option<&[[f64; 2]]>,
     ) -> Result<LandmarkSnapshot> {
         self.guard(process, base).await?;
@@ -529,8 +548,12 @@ impl Resident {
         };
         budget.renew(50);
         self.guard(process, base).await?;
+        let (zipline_segments, zipline_actors) =
+            landmarks::nearby_zipline_segments(&self.landmarks.tracks, position);
         Ok(LandmarkSnapshot {
             positions: self.landmarks.clone(),
+            zipline_segments,
+            zipline_actors,
             quartz_catching_up,
             quartz_caves,
             unlocked: self.landmark_unlocked.0,

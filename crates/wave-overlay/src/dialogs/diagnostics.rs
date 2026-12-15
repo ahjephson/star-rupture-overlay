@@ -959,7 +959,15 @@ fn check_settings_pages(dialogs: &Dialogs, state: &State, directory: &Path) -> R
             .find_map(|&(page, _, label)| (label == "Minimap").then_some(page))
             .ok_or_else(|| anyhow::anyhow!("Missing Minimap settings page"))?;
         select_settings_page(window, minimap);
-        for (id, label) in [(247, "Underground Caves"), (251, "Normal"), (253, "Depleted")] {
+        for (id, label) in [
+            (ZIPLINE_DISPLAY_HEADING, "Ziplines"),
+            (ZIPLINE_PILLAR, "Zipline pillar"),
+            (ZIPLINE_ROUTES, "Show routes"),
+            (ZIPLINE_HIGHLIGHT, "Highlight ridden zipline"),
+            (247, "Underground Caves"),
+            (251, "Normal"),
+            (253, "Depleted"),
+        ] {
             let mut value = [0u16; 32];
             let length = GetDlgItemTextW(window, id, value.as_mut_ptr(), value.len() as i32);
             ensure!(
@@ -969,6 +977,47 @@ fn check_settings_pages(dialogs: &Dialogs, state: &State, directory: &Path) -> R
         }
         let visible =
             |id| GetWindowLongPtrW(GetDlgItem(window, id), GWL_STYLE) as u32 & WS_VISIBLE != 0;
+        ensure!(
+            visible(ZIPLINE_ROUTES) && visible(ZIPLINE_HIGHLIGHT),
+            "Zipline toggles are hidden"
+        );
+        ensure!(
+            selected(state).minimap.zipline_routes_visible()
+                && selected(state).minimap.ridden_zipline_highlight(),
+            "Both zipline toggles should default to On"
+        );
+        SendDlgItemMessageW(window, ZIPLINE_ROUTES, BM_SETCHECK, BST_UNCHECKED as usize, 0);
+        SendMessageW(window, WM_COMMAND, ZIPLINE_ROUTES as usize, 0);
+        ensure!(
+            !selected(state).minimap.zipline_routes_visible()
+                && selected(state).minimap.ridden_zipline_highlight()
+                && IsWindowEnabled(GetDlgItem(window, IDOK)) != 0,
+            "Turning off zipline routes also changed the riding highlight"
+        );
+        capture(window, &directory.join("settings-minimap-zipline-highlight-only.bmp"))?;
+        SendDlgItemMessageW(window, ZIPLINE_ROUTES, BM_SETCHECK, BST_CHECKED as usize, 0);
+        SendMessageW(window, WM_COMMAND, ZIPLINE_ROUTES as usize, 0);
+        SendDlgItemMessageW(window, ZIPLINE_HIGHLIGHT, BM_SETCHECK, BST_UNCHECKED as usize, 0);
+        SendMessageW(window, WM_COMMAND, ZIPLINE_HIGHLIGHT as usize, 0);
+        ensure!(
+            selected(state).minimap.zipline_routes_visible()
+                && !selected(state).minimap.ridden_zipline_highlight()
+                && IsWindowEnabled(GetDlgItem(window, IDOK)) != 0,
+            "Turning off the riding highlight also changed zipline routes"
+        );
+        SendDlgItemMessageW(window, ZIPLINE_HIGHLIGHT, BM_SETCHECK, BST_CHECKED as usize, 0);
+        SendMessageW(window, WM_COMMAND, ZIPLINE_HIGHLIGHT as usize, 0);
+        SendDlgItemMessageW(window, ZIPLINE_PILLAR, BM_SETCHECK, BST_UNCHECKED as usize, 0);
+        SendMessageW(window, WM_COMMAND, ZIPLINE_PILLAR as usize, 0);
+        let settings = selected(state).minimap;
+        ensure!(
+            !settings.landmarks[2]
+                && settings.zipline_routes_visible()
+                && settings.ridden_zipline_highlight(),
+            "The nearest pillar setting changed the zipline lines"
+        );
+        SendDlgItemMessageW(window, ZIPLINE_PILLAR, BM_SETCHECK, BST_CHECKED as usize, 0);
+        SendMessageW(window, WM_COMMAND, ZIPLINE_PILLAR as usize, 0);
         let cave_controls = [247, CAVE_TOGGLE, 250, 251, 252, 253];
         ensure!(cave_controls.into_iter().all(visible), "Underground Caves controls are hidden");
         ensure!(selected(state).minimap.underground_caves, "The cave switch should default to On");

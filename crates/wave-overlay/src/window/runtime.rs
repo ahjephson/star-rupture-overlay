@@ -213,6 +213,8 @@ mod tests {
             quartz_caves: Default::default(),
             riding_zipline: true,
             zipline_route: None,
+            zipline_segments: Default::default(),
+            zipline_highlight: Default::default(),
             pin: None,
             pin_known: true,
             map_unlocked: Some(true),

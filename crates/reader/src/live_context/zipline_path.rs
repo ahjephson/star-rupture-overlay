@@ -17,7 +17,7 @@ const POINT_BYTES: usize = 88;
 const MAX_WORLD: f64 = 1e7;
 const CURRENT: usize = 1;
 const RAIL_CLASS: &str = "/Game/Chimera/Buildings/Zipline/ZipRail/BP_ZipRail.BP_ZipRail_C";
-const MAX_JOIN_GAP: f64 = 50.;
+pub(super) const MAX_JOIN_GAP: f64 = 50.;
 // At 50% zoom the 432 px minimap reaches about 119,400 units at its farthest
 // rotated corner. Include the cache's 5,000-unit movement allowance.
 const LOOKAHEAD: f64 = 125_000.;
@@ -62,7 +62,7 @@ impl Span {
     }
 }
 
-fn same_join(a: [f64; 3], b: [f64; 3]) -> bool {
+pub(super) fn same_join(a: [f64; 3], b: [f64; 3]) -> bool {
     (0..3).map(|axis| (a[axis] - b[axis]).powi(2)).sum::<f64>() <= MAX_JOIN_GAP.powi(2)
 }
 
@@ -76,6 +76,7 @@ struct Entry {
     player: [f64; 2],
     tracks: Option<Arc<[ZiplineTrack]>>,
     route: Option<Arc<ZiplineRoute>>,
+    actors: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -85,6 +86,10 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn route_actors(&self) -> &[u64] {
+        self.entry.as_ref().map_or(&[], |entry| entry.actors.as_slice())
+    }
+
     pub(super) async fn sample(
         &mut self,
         ctx: &Ctx,
@@ -121,9 +126,11 @@ impl Cache {
             );
         }
 
-        let mut route = sample_route(ctx, ride, player, tracks.map_or(&[], |tracks| tracks))
-            .await
-            .filter(|route| matches_player(route, player));
+        let (mut route, actors) =
+            match sample_route(ctx, ride, player, tracks.map_or(&[], |tracks| tracks)).await {
+                Some((route, actors)) if matches_player(&route, player) => (Some(route), actors),
+                _ => (None, Vec::new()),
+            };
         if read_ride(ctx, base, record).await.ok().flatten() != Some(ride) {
             return (true, None);
         }
@@ -145,6 +152,7 @@ impl Cache {
                 player,
                 tracks: tracks.cloned(),
                 route: route.clone(),
+                actors,
             });
         }
         (true, route)
@@ -255,7 +263,7 @@ async fn sample_route(
     ride: Ride,
     player: [f64; 2],
     tracks: &[ZiplineTrack],
-) -> Option<ZiplineRoute> {
+) -> Option<(ZiplineRoute, Vec<u64>)> {
     let current = read_span(ctx, ride.components[CURRENT]).await.ok()?;
     let mut adjacent = Vec::new();
     for component in [ride.components[0], ride.components[2]] {
@@ -298,8 +306,18 @@ async fn sample_route(
     let ends = master.as_ref().map_or(current.ends, |span| span.ends);
     let mut visited = [0; MAX_ZIPLINE_ADJACENT_SPANS];
     let mut visited_count = 0;
-    if anchor.is_some() {
-        visited[0] = ride.rail;
+    let confirmed_actor = if anchor.is_some() {
+        Some(ride.rail)
+    } else {
+        let [a, b] = current.ends;
+        let mut exact = tracks.iter().filter(|track| {
+            let [start, end] = track.ends;
+            (same_join(a, start) && same_join(b, end)) || (same_join(a, end) && same_join(b, start))
+        });
+        exact.next().filter(|_| exact.next().is_none()).map(|track| track.actor)
+    };
+    if let Some(actor) = confirmed_actor {
+        visited[0] = actor;
         visited_count = 1;
     }
     for (end, mut join) in ends.into_iter().enumerate() {
@@ -339,10 +357,13 @@ async fn sample_route(
     }
     let mut paths = Vec::with_capacity(MAX_ZIPLINE_ADJACENT_SPANS);
     paths.extend(adjacent.into_iter().map(|span| span.points));
-    Some(ZiplineRoute {
-        current: current.points,
-        adjacent: paths,
-    })
+    Some((
+        ZiplineRoute {
+            current: current.points,
+            adjacent: paths,
+        },
+        visited[..visited_count].to_vec(),
+    ))
 }
 
 #[derive(PartialEq, Eq)]

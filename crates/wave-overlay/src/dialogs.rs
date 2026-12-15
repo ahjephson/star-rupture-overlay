@@ -44,7 +44,12 @@ const SETTINGS_MESSAGE: i32 = 114;
 const SETTINGS_FOOTER: i32 = 282;
 const ABOUT_FOOTER: i32 = 272;
 const ABOUT_PATH: i32 = 124;
-const SETTINGS_SECTION_HEADINGS: [i32; 8] = [160, 164, 175, 172, 173, 208, 194, 247];
+const SETTINGS_SECTION_HEADINGS: [i32; 9] =
+    [160, 164, 175, 172, 173, 208, 194, 247, ZIPLINE_DISPLAY_HEADING];
+const ZIPLINE_PILLAR: i32 = 211;
+const ZIPLINE_DISPLAY_HEADING: i32 = 256;
+const ZIPLINE_ROUTES: i32 = 255;
+const ZIPLINE_HIGHLIGHT: i32 = 254;
 const CAVE_TOGGLE: i32 = 249;
 const SETTINGS_GROUPS: [&str; 4] = ["App", "Timers", "Gameplay info", "Navigation"];
 // The first value indexes the existing page controls. The second indexes the sidebar group.
@@ -432,7 +437,9 @@ fn selected(state: &State) -> Preferences {
             },
             transparency: number_value(state.window.get(), 215).unwrap_or(u16::MAX),
             hide_fog_of_war: checked(state.window.get(), 223),
-            landmarks: [209, 210, 211, 212].map(|id| checked(state.window.get(), id)),
+            landmarks: [209, 210, ZIPLINE_PILLAR, 212].map(|id| checked(state.window.get(), id)),
+            show_zipline_routes: Some(checked(state.window.get(), ZIPLINE_ROUTES)),
+            highlight_ridden_zipline: Some(checked(state.window.get(), ZIPLINE_HIGHLIGHT)),
             underground_caves: checked(state.window.get(), CAVE_TOGGLE),
         },
         rail_tooltip: preferences::RailTooltipSettings {
@@ -781,6 +788,20 @@ fn settings_init(state: &State) {
             usize::from(values.minimap.underground_caves),
             0,
         );
+        SendDlgItemMessageW(
+            window,
+            ZIPLINE_ROUTES,
+            BM_SETCHECK,
+            usize::from(values.minimap.zipline_routes_visible()),
+            0,
+        );
+        SendDlgItemMessageW(
+            window,
+            ZIPLINE_HIGHLIGHT,
+            BM_SETCHECK,
+            usize::from(values.minimap.ridden_zipline_highlight()),
+            0,
+        );
         SendDlgItemMessageW(window, 205, BM_SETCHECK, usize::from(values.minimap.enabled), 0);
         SendDlgItemMessageW(window, 215, EM_SETLIMITTEXT, 3, 0);
         let rail = values.rail_tooltip;
@@ -810,7 +831,9 @@ fn settings_init(state: &State) {
             usize::from(values.minimap.hide_fog_of_war),
             0,
         );
-        for (id, enabled) in [209, 210, 211, 212].into_iter().zip(values.minimap.landmarks) {
+        for (id, enabled) in
+            [209, 210, ZIPLINE_PILLAR, 212].into_iter().zip(values.minimap.landmarks)
+        {
             SendDlgItemMessageW(window, id, BM_SETCHECK, usize::from(enabled), 0);
         }
         SendDlgItemMessageW(window, 180, BM_SETCHECK, usize::from(values.wave_enabled), 0);
@@ -1068,7 +1091,10 @@ fn refresh_settings_page(state: &State) {
         vec![174, 192, 193, 175, 181, 182, 183, 184, 185, 186],
         std::iter::once(150).chain(RECIPE_FIELDS).collect(),
         vec![187, 188, 189, 190],
-        (203..=215).chain([223, 247]).chain(CAVE_TOGGLE..=253).collect(),
+        (203..=215)
+            .chain([223, 247, ZIPLINE_DISPLAY_HEADING, ZIPLINE_ROUTES, ZIPLINE_HIGHLIGHT])
+            .chain(CAVE_TOGGLE..=253)
+            .collect(),
         (216..=222).chain([224]).collect(),
         updates::FIELDS.to_vec(),
         vec![225, 226],
@@ -1729,7 +1755,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     | 207
                     | 209
                     | 210
-                    | 211
+                    | ZIPLINE_PILLAR
+                    | ZIPLINE_ROUTES
+                    | ZIPLINE_HIGHLIGHT
                     | 212
                     | 215
                     | 216

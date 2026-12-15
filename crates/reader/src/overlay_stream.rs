@@ -356,6 +356,7 @@ fn run_landmarks(
                             &session.process,
                             &session.base,
                             &budget,
+                            position,
                             quartz_targets.as_deref(),
                         )
                         .await

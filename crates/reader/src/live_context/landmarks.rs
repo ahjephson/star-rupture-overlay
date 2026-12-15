@@ -14,6 +14,8 @@ use std::{
 
 #[path = "core_positions.rs"]
 pub(super) mod core_positions;
+#[path = "zipline_network.rs"]
+mod zipline_network;
 pub(super) use core_positions::HabitatCandidates;
 
 pub(in crate::live_context) const BUILD: &str =
@@ -23,6 +25,8 @@ pub(in crate::live_context) fn supports_loading_screen(hash: &str) -> bool {
 }
 
 const LIMIT: usize = 4096;
+// Include the largest zoomed-out view and room to travel before the next landmark sample.
+const ZIPLINE_MAP_RANGE: f64 = 150_000.;
 
 #[derive(Clone, Copy)]
 pub(super) struct ZiplineTrack {
@@ -37,6 +41,7 @@ pub(super) struct Cache {
     building_sampled_at: [Option<Instant>; 3],
     endpoints: Vec<[f64; 2]>,
     pub(super) tracks: Arc<[ZiplineTrack]>,
+    pub(super) zipline_components: Arc<HashMap<u64, usize>>,
     endpoints_sampled_at: Option<Instant>,
 }
 
@@ -79,6 +84,44 @@ impl Cache {
         };
         [habitat, core, zipline, teleporter]
     }
+}
+
+pub(super) fn nearby_zipline_segments(
+    tracks: &[ZiplineTrack],
+    player: [f64; 2],
+) -> (Arc<[starrupture_observation_model::compass::ZiplineSegment]>, Vec<u64>) {
+    use starrupture_observation_model::compass::MAX_ZIPLINE_MAP_SEGMENTS;
+
+    let mut segments: Vec<_> = tracks
+        .iter()
+        .filter_map(|track| {
+            let [a, b] = track.ends.map(|[x, y, _]| [x, y]);
+            let direction = [b[0] - a[0], b[1] - a[1]];
+            let length_squared = distance_squared(a, b);
+            if length_squared == 0. {
+                return None;
+            }
+            let dot = (player[0] - a[0]) * direction[0] + (player[1] - a[1]) * direction[1];
+            let t = (dot / length_squared).clamp(0., 1.);
+            let closest = std::array::from_fn(|axis| a[axis] + t * direction[axis]);
+            let distance = distance_squared(player, closest);
+            (distance <= ZIPLINE_MAP_RANGE.powi(2)).then_some((distance, track.actor, [a, b]))
+        })
+        .collect();
+    if segments.len() > MAX_ZIPLINE_MAP_SEGMENTS {
+        segments.select_nth_unstable_by(MAX_ZIPLINE_MAP_SEGMENTS, |a, b| {
+            a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+        });
+        segments.truncate(MAX_ZIPLINE_MAP_SEGMENTS);
+    }
+    // Stable order lets the compositor reuse a frame when the same routes are still in view.
+    segments.sort_unstable_by_key(|segment| segment.1);
+    let actors = segments.iter().map(|segment| segment.1).collect();
+    let lines = segments
+        .into_iter()
+        .map(|(_, _, ends)| ends.map(|point| point.map(|axis| axis as f32)))
+        .collect();
+    (lines, actors)
 }
 
 fn distance_squared(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -175,6 +218,7 @@ impl Resident {
                 .all(|(a, b)| a.actor == b.actor && a.ends == b.ends)
                 || self.landmarks.tracks.len() != tracks.len()
             {
+                self.landmarks.zipline_components = Arc::new(zipline_network::components(&tracks));
                 self.landmarks.tracks = tracks.into();
             }
             self.landmarks.endpoints_sampled_at = Some(now);
@@ -185,6 +229,7 @@ impl Resident {
         {
             self.landmarks.endpoints.clear();
             self.landmarks.tracks = Default::default();
+            self.landmarks.zipline_components = Default::default();
             self.landmarks.endpoints_sampled_at = None;
         }
         self.landmarks.refreshed = Some(now);
@@ -425,6 +470,31 @@ mod tests {
             Default::default(),
         );
         assert!(cache.buildings.iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn zipline_map_keeps_crossing_spans_and_bounds_dense_networks() {
+        use starrupture_observation_model::compass::MAX_ZIPLINE_MAP_SEGMENTS;
+
+        let track = |actor, a: [f64; 2], b: [f64; 2]| ZiplineTrack {
+            actor,
+            ends: [a, b].map(|[x, y]| [x, y, 0.]),
+        };
+        let crossing = track(1, [-400_000., 1.], [400_000., 1.]);
+        let outside = track(2, [-400_000., 160_000.], [400_000., 160_000.]);
+        let (segments, actors) = nearby_zipline_segments(&[outside, crossing], [0., 0.]);
+        assert_eq!(actors, [1]);
+        assert_eq!(segments.as_ref(), &[[[-400_000., 1.], [400_000., 1.]]]);
+
+        let mut dense = vec![crossing, outside];
+        dense.extend((0..MAX_ZIPLINE_MAP_SEGMENTS * 2).map(|i| {
+            let y = i as f64 + 2.;
+            track(i as u64 + 3, [-1_000., y], [1_000., y])
+        }));
+        let (segments, _) = nearby_zipline_segments(&dense, [0., 0.]);
+        assert_eq!(segments.len(), MAX_ZIPLINE_MAP_SEGMENTS);
+        assert_eq!(segments[0], [[-400_000., 1.], [400_000., 1.]]);
+        assert_eq!(segments.last().unwrap()[0][1], MAX_ZIPLINE_MAP_SEGMENTS as f32);
     }
 
     #[test]

@@ -3,7 +3,7 @@ use super::{
     ABOUT, ABOUT_FOOTER, ABOUT_PATH, BASE_ATTACK_PAGE, CAVE_TOGGLE, LAYOUT_CHOICE, LAYOUT_UNDO,
     MessageKind, REMEMBER_GUEST_PINS, SETTINGS_CLOSE, SETTINGS_FOOTER, SETTINGS_GROUPS,
     SETTINGS_ICON, SETTINGS_MESSAGE, SETTINGS_NAV, SETTINGS_PAGES, WAVE_SELECT_ALL,
-    WAVE_STAGE_FIELDS, updates,
+    WAVE_STAGE_FIELDS, ZIPLINE_HIGHLIGHT, ZIPLINE_PILLAR, ZIPLINE_ROUTES, updates,
 };
 use crate::{
     desktop::{
@@ -53,6 +53,8 @@ const TOGGLES: &[i32] = &[
     221,
     223,
     CAVE_TOGGLE,
+    ZIPLINE_ROUTES,
+    ZIPLINE_HIGHLIGHT,
     224,
     225,
     226,
@@ -66,7 +68,7 @@ const TOGGLES: &[i32] = &[
     202,
     209,
     210,
-    211,
+    ZIPLINE_PILLAR,
     212,
     updates::ON_STARTUP,
     updates::DAILY,
@@ -445,7 +447,7 @@ impl Style {
                 (false, 2) => &[57, 79, 101, 138, 162],
                 (false, 3) => &[57, 79, 138, 159, 198],
                 (false, 4) => &[57, 83],
-                (false, 5) => &[57, 79, 98, 118, 138, 158, 211],
+                (false, 5) => &[57, 75, 92, 109, 126, 145, 187, 219],
                 (false, 6) => &[57, 84, 110, 136, 174],
                 (false, updates::PAGE) => &[57, 86, 111, 136],
                 _ => &[54],
@@ -1089,7 +1091,7 @@ unsafe fn paint_control(window: HWND, dc: HDC, id: i32) {
                 let check = SendMessageW(window, BM_GETCHECK, 0, 0) as u32;
                 let active = check != BST_UNCHECKED;
                 let compact = WAVE_STAGE_FIELDS.contains(&id)
-                    || (209..=212).contains(&id)
+                    || matches!(id, 209 | 210 | ZIPLINE_PILLAR | 212)
                     || id == WAVE_SELECT_ALL;
                 let height = px(if compact {
                     13

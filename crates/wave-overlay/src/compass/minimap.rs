@@ -3,7 +3,7 @@ use super::{Result, Sample, Surface, focused, wide};
 use starrupture_assets::minimap::{ICON_COUNT, ICON_SIZE, TILE_SIZE, Terrain, Tile, game_paks};
 use starrupture_observation_model::compass::{
     FOG_MAP_TILES, FOG_TILE_SIDE, FogMask, MAP_PIVOT, MAP_TILE_WORLD_UNITS,
-    MINIMAP_WIDE_TILE_COUNT, QuartzCave, QuartzStatus, TerrainLayer, ZiplineRoute,
+    MINIMAP_WIDE_TILE_COUNT, QuartzCave, QuartzStatus, TerrainLayer, ZiplineRoute, ZiplineSegment,
     wide_minimap_origin,
 };
 use std::{
@@ -171,6 +171,10 @@ struct Frame {
     zipline_visible: bool,
     riding_zipline: bool,
     zipline_route: Option<Arc<ZiplineRoute>>,
+    show_zipline_routes: bool,
+    highlight_ridden_zipline: bool,
+    zipline_segments: Arc<[ZiplineSegment]>,
+    zipline_highlight: starrupture_observation_model::compass::ZiplineHighlight,
 }
 
 impl Frame {
@@ -468,6 +472,10 @@ impl Panel {
             crate::preferences::MinimapView::NorthUp => 0,
             crate::preferences::MinimapView::HeadingUp => heading.unwrap_or_default(),
         };
+        let show_zipline_routes = sample.landmark_unlocked[2] && settings.zipline_routes_visible();
+        let highlight_ridden_zipline =
+            sample.landmark_unlocked[2] && settings.ridden_zipline_highlight();
+        let any_zipline_lines = show_zipline_routes || highlight_ridden_zipline;
         let mut frame = Frame {
             layer,
             side,
@@ -476,7 +484,15 @@ impl Panel {
             landmark_unlocked: unlocked,
             zipline_visible: self.zipline_visible,
             riding_zipline: sample.riding_zipline,
-            zipline_route: sample.zipline_route.filter(|_| unlocked[2]),
+            zipline_route: sample.zipline_route.filter(|_| any_zipline_lines),
+            show_zipline_routes,
+            highlight_ridden_zipline,
+            zipline_highlight: sample.zipline_highlight,
+            zipline_segments: if any_zipline_lines {
+                sample.zipline_segments
+            } else {
+                Arc::default()
+            },
             center,
             heading,
             rotation,
@@ -823,11 +839,11 @@ fn compose(out: &mut [u8], frame: &Frame, tiles: &[Image], icons: &[Pixels; ICON
     } else {
         paint_heading_up(out, frame, tiles);
     }
-    if frame.riding_zipline
-        && let Some(route) = frame.zipline_route.as_deref()
-    {
-        ride_path::paint(out, frame, route);
-    }
+    ride_path::paint(
+        out,
+        frame,
+        frame.riding_zipline.then_some(frame.zipline_route.as_deref()).flatten(),
+    );
     let player = [frame.side / 2, frame.map_height / 2];
     if let Some(pin) = frame.pin {
         let position = frame.screen_position(pin).map(|value| value.round() as i32);
@@ -1132,6 +1148,10 @@ mod tests {
             zipline_visible: false,
             riding_zipline: false,
             zipline_route: None,
+            show_zipline_routes: true,
+            highlight_ridden_zipline: true,
+            zipline_segments: Default::default(),
+            zipline_highlight: Default::default(),
         };
         let mut panel = Panel::default();
         panel.menu(game, Some(1), false, settings, pins, Default::default());
@@ -1368,6 +1388,10 @@ mod tests {
                 zipline_visible: false,
                 riding_zipline,
                 zipline_route: None,
+                show_zipline_routes: true,
+                highlight_ridden_zipline: true,
+                zipline_segments: Default::default(),
+                zipline_highlight: Default::default(),
                 fog_enabled: false,
                 fog: None,
             };
@@ -1419,6 +1443,10 @@ mod tests {
             zipline_visible: false,
             riding_zipline: false,
             zipline_route: None,
+            show_zipline_routes: true,
+            highlight_ridden_zipline: true,
+            zipline_segments: Default::default(),
+            zipline_highlight: Default::default(),
             fog_enabled: false,
             fog: None,
         };
@@ -1599,6 +1627,10 @@ mod tests {
             zipline_visible: false,
             riding_zipline: false,
             zipline_route: None,
+            show_zipline_routes: true,
+            highlight_ridden_zipline: true,
+            zipline_segments: Default::default(),
+            zipline_highlight: Default::default(),
         };
         assert!(viewport_ready(&frame, &tiles));
         let mut pixels = vec![0; (MAX_SIDE * MAX_SIDE * 4) as usize];
@@ -1643,6 +1675,10 @@ mod tests {
             zipline_visible: false,
             riding_zipline: false,
             zipline_route: None,
+            show_zipline_routes: true,
+            highlight_ridden_zipline: true,
+            zipline_segments: Default::default(),
+            zipline_highlight: Default::default(),
             fog_enabled: false,
             fog: None,
         };

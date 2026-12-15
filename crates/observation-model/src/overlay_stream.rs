@@ -81,7 +81,9 @@ impl Message {
             Payload::Unavailable(reason) => Some(reason.capacity()),
             Payload::Compass(Some(sample)) => Some(
                 sample.zipline_route.as_ref().map_or(0, |route| route.heap_bytes())
-                    + sample.fog.as_ref().map_or(0, |fog| fog.heap_bytes()),
+                    + sample.fog.as_ref().map_or(0, |fog| fog.heap_bytes())
+                    + std::mem::size_of_val(sample.zipline_segments.as_ref())
+                    + 2 * std::mem::size_of::<usize>(),
             ),
             _ => Some(0),
         };
@@ -201,8 +203,8 @@ mod tests {
     #[test]
     fn widest_fog_and_maximum_zipline_route_fit_together() {
         use crate::compass::{
-            FogMask, MAP_PIVOT, MAX_ZIPLINE_ADJACENT_SPANS, MAX_ZIPLINE_POINTS_PER_SPAN, Sample,
-            ZiplineRoute,
+            FogMask, MAP_PIVOT, MAX_ZIPLINE_ADJACENT_SPANS, MAX_ZIPLINE_MAP_SEGMENTS,
+            MAX_ZIPLINE_POINTS_PER_SPAN, Sample, ZiplineRoute,
         };
         use std::sync::Arc;
         let span = vec![[0., 0.]; MAX_ZIPLINE_POINTS_PER_SPAN];
@@ -213,6 +215,8 @@ mod tests {
                 current: span,
             })),
             riding_zipline: true,
+            zipline_segments: vec![[[0.; 2]; 2]; MAX_ZIPLINE_MAP_SEGMENTS].into(),
+            zipline_highlight: Default::default(),
             quartz_caves: Default::default(),
             landmarks: [None; 4],
             landmark_unlocked: [false; 4],
