@@ -1,8 +1,9 @@
 //! Paint for the Settings dialog. The native controls own values, input, and accessibility.
 use super::{
     ABOUT, ABOUT_FOOTER, ABOUT_PATH, BASE_ATTACK_PAGE, CAVE_TOGGLE, LAYOUT_CHOICE, LAYOUT_UNDO,
-    REMEMBER_GUEST_PINS, SETTINGS_CLOSE, SETTINGS_FOOTER, SETTINGS_GROUPS, SETTINGS_ICON,
-    SETTINGS_NAV, SETTINGS_PAGES, WAVE_SELECT_ALL, WAVE_STAGE_FIELDS, updates,
+    MessageKind, REMEMBER_GUEST_PINS, SETTINGS_CLOSE, SETTINGS_FOOTER, SETTINGS_GROUPS,
+    SETTINGS_ICON, SETTINGS_MESSAGE, SETTINGS_NAV, SETTINGS_PAGES, WAVE_SELECT_ALL,
+    WAVE_STAGE_FIELDS, updates,
 };
 use crate::{
     desktop::{
@@ -33,6 +34,8 @@ const TITLE_STEP: i32 = 15;
 const SIDEBAR_INSET: i32 = 4;
 const FIELD: COLORREF = rgb(27, 37, 46);
 const DISABLED: COLORREF = rgb(127, 141, 154);
+const CONFIRMATION: COLORREF = rgb(131, 221, 153);
+const ERROR: COLORREF = rgb(255, 131, 131);
 const PRESSED_AMBER: COLORREF = rgb(234, 159, 68);
 
 const TOGGLES: &[i32] = &[
@@ -361,7 +364,13 @@ impl Style {
         }
     }
 
-    pub(super) fn control_colour(&self, message: u32, dc: HDC, control: HWND) -> HBRUSH {
+    pub(super) fn control_colour(
+        &self,
+        message: u32,
+        dc: HDC,
+        control: HWND,
+        message_kind: MessageKind,
+    ) -> HBRUSH {
         if !self.dark.get() {
             return null_mut();
         }
@@ -371,11 +380,18 @@ impl Style {
             let (brush, background) = match message {
                 WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => (self.field, FIELD),
                 _ if matches!(id, 183 | 185 | 215 | 218 | ABOUT_PATH) => (self.field, FIELD),
-                _ if matches!(id, 140 | SETTINGS_ICON | SETTINGS_CLOSE) => (self.frame, FRAME),
+                _ if matches!(id, 140 | SETTINGS_ICON | SETTINGS_CLOSE | SETTINGS_MESSAGE) => {
+                    (self.frame, FRAME)
+                }
                 _ => (self.body, BODY),
             };
             let ink = if IsWindowEnabled(control) == 0 {
                 DISABLED
+            } else if id == SETTINGS_MESSAGE {
+                match message_kind {
+                    MessageKind::Confirmation => CONFIRMATION,
+                    MessageKind::Error => ERROR,
+                }
             } else if matches!(id, 120 | 122 | 129 | 161 | 165 | 171 | 186 | 190 | 222) {
                 MUTED
             } else {

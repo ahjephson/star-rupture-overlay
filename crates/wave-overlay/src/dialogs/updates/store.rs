@@ -14,15 +14,15 @@ use std::{
 };
 use windows::{
     Services::Store::{
-        StoreContext, StorePackageUpdate, StorePackageUpdateResult, StorePackageUpdateState,
-        StorePackageUpdateStatus,
+        IStoreContextStatics, StoreContext, StorePackageUpdate, StorePackageUpdateResult,
+        StorePackageUpdateState, StorePackageUpdateStatus,
     },
     Win32::{
         Foundation::HWND as StoreHwnd,
         System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize},
         UI::Shell::IInitializeWithWindow,
     },
-    core::Interface,
+    core::{Interface, Type, factory},
 };
 use windows_collections::IVectorView;
 use windows_future::{AsyncStatus, IAsyncOperation, IAsyncOperationWithProgress};
@@ -75,6 +75,19 @@ impl Drop for Apartment {
     }
 }
 
+fn new_store_context() -> windows::core::Result<StoreContext> {
+    // The projected GetDefault caches its factory for the entire process. Load it inside
+    // this apartment so later sessions cannot reuse an interface from an unloaded Store DLL.
+    let factory = factory::<StoreContext, IStoreContextStatics>()?;
+    let mut result = std::ptr::null_mut();
+    // SAFETY: The factory owns the live IStoreContextStatics interface. GetDefault writes an
+    // owned StoreContext reference on success, which from_abi takes over.
+    unsafe {
+        (factory.vtable().GetDefault)(factory.as_raw(), &mut result).ok()?;
+        Type::from_abi(result)
+    }
+}
+
 struct Session {
     context: StoreContext,
     _apartment: Apartment,
@@ -86,7 +99,7 @@ impl Session {
         // guard only exists after successful initialization on this same thread.
         unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
         let apartment = Apartment;
-        let context = StoreContext::GetDefault()?;
+        let context = new_store_context()?;
         let owner = context.cast::<IInitializeWithWindow>()?;
         // SAFETY: The caller owns the window for this Store operation. Store UI, if any,
         // is parented to it, and the context is never passed to another thread.
@@ -262,5 +275,29 @@ fn installed_state(status: StorePackageUpdateState) -> Result<bool> {
         StorePackageUpdateState::Completed => Ok(true),
         StorePackageUpdateState::Canceled => Ok(false),
         _ => bail!("Microsoft Store update did not complete ({})", status.0),
+    }
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the native Windows Store runtime"]
+    fn repeatedly_loads_store_context_in_fresh_apartments() {
+        let results = std::thread::spawn(|| {
+            (0..8)
+                .map(|_| {
+                    // SAFETY: Each iteration balances initialization on this dedicated thread
+                    // and releases the Store context before leaving the apartment.
+                    unsafe { RoInitialize(RO_INIT_SINGLETHREADED).unwrap() };
+                    let _apartment = Apartment;
+                    new_store_context().map(drop).map_err(|error| error.code())
+                })
+                .collect::<Vec<_>>()
+        })
+        .join()
+        .unwrap();
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
     }
 }

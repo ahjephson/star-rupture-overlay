@@ -51,6 +51,14 @@ pub fn self_test(directory: &Path, paks: Option<&Path>) -> Result<()> {
         }
         if state == desktop::ShortcutState::OtherCopy {
             capture(window, &directory.join("settings-shortcut-update.bmp"))?;
+            let dialog = &dialogs.windows[0].0;
+            settings_message(
+                dialog,
+                "Shortcut updated. This action takes effect immediately.",
+                MessageKind::Confirmation,
+            );
+            capture(window, &directory.join("settings-shortcut-feedback.bmp"))?;
+            settings_message(dialog, "", MessageKind::Confirmation);
         }
     }
     ensure!(selected(&dialogs.windows[0].0).compass_enabled, "Compass should default on");
@@ -196,7 +204,7 @@ pub fn self_test(directory: &Path, paks: Option<&Path>) -> Result<()> {
         unsafe { IsWindowEnabled(GetDlgItem(window, IDOK)) } == 0,
         "Restoring enable state left Save dirty"
     );
-    settings_message(&dialogs.windows[0].0, "Choose a shortcut including Alt or Ctrl.");
+    error(&dialogs.windows[0].0, "Choose a shortcut including Alt or Ctrl.");
     let mut message_size = RECT::default();
     // SAFETY: Win32 validates the borrowed handle where required; every output points to an
     // initialized local struct or bounded writable slice that stays live for the synchronous query.
@@ -204,14 +212,17 @@ pub fn self_test(directory: &Path, paks: Option<&Path>) -> Result<()> {
         GetClientRect(window, &mut message_size);
     }
     capture(window, &directory.join("settings-recipe-message.bmp"))?;
-    settings_message(&dialogs.windows[0].0, "");
+    settings_message(&dialogs.windows[0].0, "", MessageKind::Confirmation);
     let mut restored_size = RECT::default();
     // SAFETY: Win32 validates the borrowed handle where required; every output points to an
     // initialized local struct or bounded writable slice that stays live for the synchronous query.
     unsafe {
         GetClientRect(window, &mut restored_size);
     }
-    ensure!(message_size.bottom > restored_size.bottom, "Messages did not receive dedicated space");
+    ensure!(
+        [message_size.right, message_size.bottom] == [restored_size.right, restored_size.bottom],
+        "Showing or dismissing a Settings message changed the dialog size"
+    );
     let mut compact = RECT::default();
     // SAFETY: Win32 validates the borrowed handle where required; every output points to an
     // initialized local struct or bounded writable slice that stays live for the synchronous query.
@@ -568,7 +579,9 @@ pub fn self_test(directory: &Path, paks: Option<&Path>) -> Result<()> {
         // SAFETY: These synchronous messages target owned UI controls/windows; scalar parameters or
         // initialized text/message buffers remain live until the call returns, with no retained
         // Rust pointers.
-        unsafe { GetDlgItemTextW(window, 114, value.as_mut_ptr(), value.len() as i32) } > 0,
+        unsafe {
+            GetDlgItemTextW(window, SETTINGS_MESSAGE, value.as_mut_ptr(), value.len() as i32)
+        } > 0,
         "Save failure did not show an error"
     );
     ensure!(

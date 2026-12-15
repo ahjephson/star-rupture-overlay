@@ -40,7 +40,7 @@ const SETTINGS_NAV: i32 = 155;
 const SETTINGS_PAGE_HEADING: i32 = 228;
 const SETTINGS_CLOSE: i32 = 230;
 const SETTINGS_ICON: i32 = 231;
-const SETTINGS_HEIGHT: i32 = 309;
+const SETTINGS_MESSAGE: i32 = 114;
 const SETTINGS_FOOTER: i32 = 282;
 const ABOUT_FOOTER: i32 = 272;
 const ABOUT_PATH: i32 = 124;
@@ -99,7 +99,14 @@ impl Context {
         }
     }
 }
+#[derive(Clone, Copy)]
+enum MessageKind {
+    Confirmation,
+    Error,
+}
+
 struct State {
+    settings_message_kind: Cell<MessageKind>,
     heading_font: Cell<windows_sys::Win32::Graphics::Gdi::HFONT>,
     settings_font: Cell<windows_sys::Win32::Graphics::Gdi::HFONT>,
     section_font: Cell<windows_sys::Win32::Graphics::Gdi::HFONT>,
@@ -178,6 +185,7 @@ impl Dialogs {
             return Ok(());
         }
         let mut state = Box::new(State {
+            settings_message_kind: Cell::new(MessageKind::Confirmation),
             heading_font: Cell::new(std::ptr::null_mut()),
             settings_font: Cell::new(std::ptr::null_mut()),
             section_font: Cell::new(std::ptr::null_mut()),
@@ -321,11 +329,23 @@ fn text(window: HWND, id: i32, value: &str) {
     }
 }
 fn error(state: &State, error: impl std::fmt::Display) {
-    settings_message(state, &error.to_string());
+    settings_message(state, &error.to_string(), MessageKind::Error);
 }
-fn settings_message(state: &State, value: &str) {
-    text(state.window.get(), 114, value);
-    refresh_settings_page(state);
+fn settings_message(state: &State, value: &str, kind: MessageKind) {
+    state.settings_message_kind.set(kind);
+    let window = state.window.get();
+    text(window, SETTINGS_MESSAGE, value);
+    // SAFETY: The visibility change targets the owned Settings message control.
+    unsafe {
+        ShowWindow(
+            GetDlgItem(window, SETTINGS_MESSAGE),
+            if value.is_empty() {
+                SW_HIDE
+            } else {
+                SW_SHOWNA
+            },
+        );
+    }
 }
 fn number_value(window: HWND, id: i32) -> Option<u16> {
     let mut value = [0u16; 16];
@@ -887,13 +907,13 @@ fn settings_init(state: &State) {
         SendDlgItemMessageW(window, 111, CB_SETCURSEL, index, 0);
     }
     let startup = if state.context.diagnostic {
-        Ok(None)
+        Ok(false)
     } else {
-        desktop::startup_value()
+        desktop::StartupRegistration::read().map(|registration| registration.enabled())
     };
     match startup {
-        Ok(value) => {
-            state.initial_startup.set(value.is_some());
+        Ok(enabled) => {
+            state.initial_startup.set(enabled);
             state.startup_read.set(true);
             // SAFETY: These synchronous messages target owned UI controls/windows; scalar
             // parameters or initialized text/message buffers remain live until the call returns,
@@ -903,7 +923,7 @@ fn settings_init(state: &State) {
                     window,
                     110,
                     BM_SETCHECK,
-                    if value.is_some() {
+                    if enabled {
                         BST_CHECKED as usize
                     } else {
                         BST_UNCHECKED as usize
@@ -1100,55 +1120,8 @@ fn refresh_settings_page(state: &State) {
     text(window, 213, &state.context.minimap_status.borrow());
     let recipe = page == 3;
     let has_status = !state.context.recipe_status.borrow().is_empty();
-    let window = state.window.get();
-    // SAFETY: These Win32 queries use scalar values or borrowed handles, validate native handle
-    // identity themselves, and neither dereference Rust memory nor transfer ownership.
-    let has_message = unsafe { GetWindowTextLengthW(GetDlgItem(window, 114)) } > 0;
-    let height = SETTINGS_HEIGHT
-        + if has_message {
-            24
-        } else {
-            0
-        };
-    for (id, x, y, width, height) in [
-        (114, 134, SETTINGS_HEIGHT - 21, 272, 20),
-        (IDCANCEL, 297, height - 21, 53, 16),
-        (IDOK, 357, height - 21, 53, 16),
-    ] {
-        let mut rect = RECT {
-            left: x,
-            top: y,
-            right: x + width,
-            bottom: y + height,
-        };
-        // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles;
-        // native position/style values are scalar, and referenced menu/state objects remain alive
-        // through synchronous dispatch.
-        unsafe {
-            MapDialogRect(window, &mut rect);
-            SetWindowPos(
-                GetDlgItem(window, id),
-                std::ptr::null_mut(),
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
-    }
-    // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles; native
-    // position/style values are scalar, and referenced menu/state objects remain alive through
-    // synchronous dispatch.
+    // SAFETY: This visibility change targets the owned recipe status control.
     unsafe {
-        ShowWindow(
-            GetDlgItem(window, 114),
-            if has_message {
-                SW_SHOW
-            } else {
-                SW_HIDE
-            },
-        );
         ShowWindow(
             GetDlgItem(window, 154),
             if recipe && has_status {
@@ -1157,29 +1130,6 @@ fn refresh_settings_page(state: &State) {
                 SW_HIDE
             },
         );
-        let mut desired = RECT {
-            left: 0,
-            top: 0,
-            right: 430,
-            bottom: height,
-        };
-        MapDialogRect(window, &mut desired);
-        let mut outer = RECT::default();
-        let mut client = RECT::default();
-        GetWindowRect(window, &mut outer);
-        GetClientRect(window, &mut client);
-        let wanted = desired.bottom + outer.bottom - outer.top - client.bottom;
-        if outer.bottom - outer.top != wanted {
-            SetWindowPos(
-                window,
-                std::ptr::null_mut(),
-                0,
-                0,
-                outer.right - outer.left,
-                wanted,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(window, std::ptr::null(), 1);
     }
     setting_help::refresh_disabled(state);
@@ -1212,14 +1162,11 @@ fn save_settings(state: &State) -> Result<()> {
     let previous = if state.context.diagnostic {
         None
     } else {
-        desktop::startup_value()?
+        Some(desktop::StartupRegistration::read()?)
     };
-    let changed = desired != previous.is_some();
-    if changed && !state.context.diagnostic {
-        let command = desired
-            .then(|| desktop::startup_command(state.context.config.as_deref()))
-            .transpose()?;
-        desktop::set_startup(command.as_deref())?;
+    let changed = previous.as_ref().filter(|registration| registration.enabled() != desired);
+    if let Some(registration) = changed {
+        registration.set_enabled(desired, state.context.config.as_deref())?;
     }
     let save_preferences = || preferences::save(&state.context.preferences_path, preferences);
     let saved = match state.pending_mode.get() {
@@ -1229,9 +1176,8 @@ fn save_settings(state: &State) -> Result<()> {
         None => save_preferences(),
     };
     if let Err(error) = saved {
-        if changed
-            && !state.context.diagnostic
-            && let Err(rollback) = desktop::set_startup(previous.as_deref())
+        if let Some(registration) = changed
+            && let Err(rollback) = registration.restore()
         {
             anyhow::bail!(
                 "Could not save preferences: {error}. Could not restore startup registration: {rollback}"
@@ -1620,7 +1566,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 && l != 0
                 && let Some(style) = &state.settings_style =>
         {
-            style.control_colour(message, w as _, l as HWND) as isize
+            style.control_colour(message, w as _, l as HWND, state.settings_message_kind.get())
+                as isize
         }
         WM_NOTIFY if state.kind == SETTINGS && l != 0 => {
             // SAFETY: For WM_NOTIFY, nonzero lParam points to the notification header for this
@@ -1857,6 +1804,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                             settings_message(
                                 state,
                                 "Shortcut updated. This action takes effect immediately.",
+                                MessageKind::Confirmation,
                             );
                         }
                         Err(value) => error(state, value),

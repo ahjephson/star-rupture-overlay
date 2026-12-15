@@ -1,4 +1,4 @@
-//! Per-user preferences are loaded once and saved only on an explicit action.
+//! Per-user preferences are initialized on first launch and updated through Settings.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::os::windows::ffi::OsStrExt;
@@ -406,7 +406,25 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<O
 
 pub fn load(path: &Path) -> Result<Preferences> {
     let mut preferences: Preferences =
-        read_json(path).context("Could not read preferences")?.unwrap_or_default();
+        match read_json(path).context("Could not read preferences")? {
+            Some(preferences) => preferences,
+            None => {
+                let defaults = Preferences::default();
+                match write_json_with_flags(path, &defaults, MOVEFILE_WRITE_THROUGH) {
+                    Ok(()) => return Ok(defaults),
+                    Err(error)
+                        if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                            error.kind() == std::io::ErrorKind::AlreadyExists
+                        }) =>
+                    {
+                        read_json(path)
+                            .context("Could not read newly created preferences")?
+                            .context("Newly created preferences disappeared")?
+                    }
+                    Err(error) => return Err(error.context("Could not create default preferences")),
+                }
+            }
+        };
     if let Some(view) = preferences.compass.minimap_view.take() {
         preferences.minimap.view = view;
     }
@@ -433,6 +451,10 @@ pub fn save(path: &Path, preferences: Preferences) -> Result<()> {
 }
 
 pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    write_json_with_flags(path, value, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+}
+
+fn write_json_with_flags(path: &Path, value: &impl Serialize, flags: u32) -> Result<()> {
     let parent = path.parent().context("Settings directory unavailable")?;
     fs::create_dir_all(parent)?;
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -443,19 +465,11 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
         drop(file);
         let from: Vec<_> = temporary.as_os_str().encode_wide().chain([0]).collect();
         let to: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-        ensure!(
-            // SAFETY: Both paths are terminated UTF-16 buffers retained through the call; flags
-            // operate only on the owned temporary and explicitly selected destination file.
-            unsafe {
-                MoveFileExW(
-                    from.as_ptr(),
-                    to.as_ptr(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-                )
-            } != 0,
-            "Could not replace preferences: {}",
-            std::io::Error::last_os_error()
-        );
+        // SAFETY: Both paths are terminated UTF-16 buffers retained through the call; flags
+        // operate only on the owned temporary and explicitly selected destination file.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+            return Err(std::io::Error::last_os_error()).context("Could not publish preferences");
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -525,10 +539,11 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../local/preferences-tests")
             .join(format!("{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
         let path = root.join("preferences.json");
         let fresh = load(&path).unwrap();
         assert_eq!(fresh, Preferences::default());
+        assert_eq!(read_json::<Preferences>(&path).unwrap(), Some(fresh));
+        assert_eq!(load(&path).unwrap(), fresh);
         assert!(fresh.check_updates_on_startup);
         assert!(!fresh.check_updates_daily);
         assert!(fresh.minimap.enabled);
@@ -573,8 +588,10 @@ mod tests {
         );
         assert_eq!(load(&path).unwrap(), Preferences::default());
         fs::remove_file(temporary).unwrap();
-        fs::write(&path, b"{\"gameExit\":\"invalid\"}").unwrap();
+        let invalid_json = br#"{"gameExit":"invalid"}"#;
+        fs::write(&path, invalid_json).unwrap();
         assert!(load(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), invalid_json);
         fs::write(&path, vec![b' '; 4097]).unwrap();
         assert!(load(&path).is_err());
         fs::remove_file(path).unwrap();

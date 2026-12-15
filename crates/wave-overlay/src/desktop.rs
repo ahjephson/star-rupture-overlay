@@ -1,5 +1,7 @@
 //! User-scoped shell integration for Windows startup and desktop shortcuts.
 pub(crate) mod panel;
+mod startup;
+pub(crate) use startup::Registration as StartupRegistration;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -238,7 +240,9 @@ pub fn refresh_launch_targets() {
             return;
         }
     };
-    if let Err(error) = refresh_startup_target(&executable) {
+    if !startup::has_package_identity()
+        && let Err(error) = refresh_startup_target(&executable)
+    {
         eprintln!("Could not update Start with Windows: {error:#}");
     }
     if let Err(error) = shortcut_path().and_then(|path| refresh_shortcut_target(&path, &executable))

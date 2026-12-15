@@ -32,6 +32,10 @@ if (!$MakeAppxPath) {
 }
 if (!$MakeAppxPath) { throw 'Install the Windows SDK or pass -MakeAppxPath.' }
 $MakeAppxPath = (Resolve-Path -LiteralPath $MakeAppxPath).Path
+$makePri = Join-Path (Split-Path -Parent $MakeAppxPath) 'makepri.exe'
+if (!(Test-Path -LiteralPath $makePri -PathType Leaf)) {
+    throw 'Use a Windows SDK directory that includes both MakeAppx and MakePri.'
+}
 
 $template = Join-Path $script:ProjectRoot 'packaging/msix/AppxManifest.xml'
 $manifest = [xml](Get-Content -LiteralPath $template -Raw)
@@ -73,10 +77,17 @@ foreach ($file in @($release.files.PSObject.Properties.Name) + 'manifest.json') 
 }
 $null = Test-ReleaseDirectory $layout
 
+$logos = [ordered]@{ StoreLogo = 50; Square44x44Logo = 44; Square150x150Logo = 150 }
+# The Windows shell selects unplated target-size icons for the taskbar and Start.
+$targetSizes = @(16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256)
+foreach ($size in $targetSizes) {
+    $logos["Square44x44Logo.targetsize-$size"] = $size
+}
+
 Add-Type -AssemblyName System.Drawing
 $art = [Drawing.Image]::FromFile((Join-Path $script:ProjectRoot 'crates/wave-overlay/assets/icon/source.png'))
 try {
-    foreach ($logo in @{ StoreLogo = 50; Square44x44Logo = 44; Square150x150Logo = 150 }.GetEnumerator()) {
+    foreach ($logo in $logos.GetEnumerator()) {
         $size = $logo.Value
         $bitmap = [Drawing.Bitmap]::new($size, $size, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
         try {
@@ -91,7 +102,30 @@ try {
     }
 } finally { $art.Dispose() }
 
+foreach ($size in $targetSizes) {
+    $icon = "Square44x44Logo.targetsize-$size"
+    foreach ($altForm in @('unplated', 'lightunplated')) {
+        Copy-Item -LiteralPath (Join-Path $assets "$icon.png") -Destination (
+            Join-Path $assets "${icon}_altform-$altForm.png"
+        )
+    }
+}
+
 $manifest.Save((Join-Path $layout 'AppxManifest.xml'))
+$priConfig = Join-Path $output 'resource-index.xml'
+$pri = Join-Path $layout 'resources.pri'
+$priLog = Join-Path $output 'makepri.log'
+& $makePri createconfig /cf $priConfig /dq en-US *> $priLog
+if ($LASTEXITCODE -ne 0) {
+    Get-Content -LiteralPath $priLog -Tail 12 | Out-Host
+    throw "MakePri configuration failed ($LASTEXITCODE)."
+}
+& $makePri new /pr $layout /cf $priConfig /of $pri *>> $priLog
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $pri -PathType Leaf)) {
+    Get-Content -LiteralPath $priLog -Tail 12 | Out-Host
+    throw "MakePri resource indexing failed ($LASTEXITCODE)."
+}
+
 $name = "starrupture-overlay-$version-$kind-x64.msix"
 $package = Join-Path $output $name
 $packLog = Join-Path $output 'makeappx.log'
@@ -104,6 +138,7 @@ $archive = [IO.Compression.ZipFile]::OpenRead($package)
 try {
     $entry = $archive.GetEntry('AppxManifest.xml')
     if (!$entry) { throw 'The packed MSIX is missing AppxManifest.xml.' }
+    if (!$archive.GetEntry('resources.pri')) { throw 'The packed MSIX is missing resources.pri.' }
     $reader = [IO.StreamReader]::new($entry.Open())
     try { $packed = [xml]$reader.ReadToEnd() } finally { $reader.Dispose() }
     $expected = $manifest.Package.Identity

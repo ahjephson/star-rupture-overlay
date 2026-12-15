@@ -99,7 +99,7 @@ BEGIN
     PUSHBUTTON "Check for updates", 232, 134, 145, 116, 17
     LTEXT "", 234, 134, 170, 272, 23
     PUSHBUTTON "View release notes", 233, 134, 198, 116, 17
-    LTEXT "", 114, 134, 288, 272, 20
+    LTEXT "", 114, 10, 23, 368, 13, SS_NOPREFIX | NOT WS_VISIBLE
     PUSHBUTTON "Cancel", IDCANCEL, 297, 288, 53, 16
     DEFPUSHBUTTON "Save", IDOK, 357, 288, 53, 16
     PUSHBUTTON "Close", 230, 402, 17, 26, 16
