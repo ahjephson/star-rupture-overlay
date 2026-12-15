@@ -1,8 +1,8 @@
 //! Small, click-through compass surface. Owns reusable GDI buffers on the UI thread.
 mod marker;
 mod minimap;
-pub(crate) use minimap::layout as minimap_layout;
 pub(crate) use minimap::paint_quartz_cave;
+pub(crate) use minimap::{ZOOM_CONTROL_CLASS, layout as minimap_layout};
 use starrupture_observation_model::compass::{Arrival, Sample, relative};
 use std::{
     mem::{MaybeUninit, size_of},
@@ -704,6 +704,7 @@ impl Surface {
 pub(crate) fn self_test(directory: &std::path::Path) -> Result<()> {
     std::fs::create_dir_all(directory)?;
     let _fonts = crate::fonts::Fonts::load()?;
+    minimap::zoom::self_test(directory)?;
     let now = starrupture_wave_core::formatting::now_ms().max(0) as u64;
     let sample = Sample {
         started_ms: now,

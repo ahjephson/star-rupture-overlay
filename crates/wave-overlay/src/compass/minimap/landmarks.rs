@@ -102,6 +102,7 @@ pub(super) fn place(
     player: [f64; 2],
     points: [Option<[f64; 2]>; 4],
     rotation: i32,
+    zoom: super::Zoom,
 ) -> [Option<Marker>; 4] {
     let center = [width / 2, height / 2];
     let side = icon_size(width);
@@ -121,7 +122,8 @@ pub(super) fn place(
             continue;
         };
         // Compose subtracts the same player pixel from the terrain's origin.
-        let [dx, dy] = super::rotate_offset(offset(pixel).map(f64::from), -rotation);
+        let [dx, dy] = super::rotate_offset(offset(pixel).map(f64::from), -rotation)
+            .map(|axis| axis * zoom.scale());
         let room_x = if dx < 0. {
             center[0]
         } else {
@@ -284,6 +286,7 @@ mod tests {
             layer: starrupture_observation_model::compass::TerrainLayer::Initial,
             side,
             alpha: 255,
+            zoom: super::super::Zoom::Normal,
             center: [0; 2],
             heading: Some(0),
             rotation: 0,
@@ -376,7 +379,13 @@ mod tests {
 
     #[test]
     fn crowded_offscreen_icons_keep_the_same_bearing() {
-        let markers = place([224, 185], [0., 0.], [Some([100_000., -100_000.]); 4], 0);
+        let markers = place(
+            [224, 185],
+            [0., 0.],
+            [Some([100_000., -100_000.]); 4],
+            0,
+            super::super::Zoom::Normal,
+        );
         let marks = markers.map(|m| m.unwrap().center);
         assert!(marks.iter().all(|point| point.iter().any(|v| *v == 10 || *v == 213)));
         assert_eq!(marks, [marks[0]; 4]);
@@ -416,7 +425,7 @@ mod tests {
     #[test]
     fn only_the_edge_marker_gets_a_frame_tick() {
         let positions = [Some([600., 0.]), Some([100_000., 0.]), None, None];
-        let markers = place([224, 185], [0., 0.], positions, 0);
+        let markers = place([224, 185], [0., 0.], positions, 0, super::super::Zoom::Normal);
         let art = vec![0; crate::compass::minimap::ICON_SIZE.pow(2) * 4];
         let mut pixels = vec![0; 224 * 185 * 4];
         let color = MARKERS[0].1;
@@ -435,7 +444,13 @@ mod tests {
     fn nearby_landmarks_can_overlap_the_player_and_each_other() {
         let point = Some([0., 0.]);
         let nearby = Some([4300., 0.]);
-        let markers = place([224, 185], [0., 0.], [point, nearby, point, nearby], 0);
+        let markers = place(
+            [224, 185],
+            [0., 0.],
+            [point, nearby, point, nearby],
+            0,
+            super::super::Zoom::Normal,
+        );
         assert_eq!(
             markers.map(|m| m.map(|m| m.center)),
             [Some([112, 92]), Some([134, 92]), Some([112, 92]), Some([134, 92])]
@@ -447,7 +462,15 @@ mod tests {
         let point = Some([0., 0.]);
         let positions = [-4400., -4200., -4000., -200., 0., 200., 4000., 4200., 4400.];
         let markers = positions.map(|x| {
-            place([224, 185], [x, 0.], [point, None, Some([x, 0.]), None], 0)[0].unwrap().center
+            place(
+                [224, 185],
+                [x, 0.],
+                [point, None, Some([x, 0.]), None],
+                0,
+                super::super::Zoom::Normal,
+            )[0]
+            .unwrap()
+            .center
         });
         assert_eq!(markers.map(|p| p[0]), [134, 133, 132, 113, 112, 111, 91, 90, 89]);
     }
@@ -464,8 +487,14 @@ mod tests {
         for x in [1535.25, 1535.75, 1536.25, 1536.75, 1537.25] {
             let player = world([x, 1933.75]);
             let pixel = super::super::project(player).unwrap();
-            let marker =
-                place([224, 185], player, [Some(habitat), None, None, None], 0)[0].unwrap();
+            let marker = place(
+                [224, 185],
+                player,
+                [Some(habitat), None, None, None],
+                0,
+                super::super::Zoom::Normal,
+            )[0]
+            .unwrap();
             assert_eq!(
                 [pixel[0] + marker.center[0] - 112, pixel[1] + marker.center[1] - 92],
                 [1557, 1952]
@@ -477,7 +506,7 @@ mod tests {
     fn heading_up_rotates_nearby_and_off_map_landmarks_before_edge_clamping() {
         let player = [0., 0.];
         let points = [Some([2_000., 0.]), Some([100_000., 0.]), None, None];
-        let marks = place([224, 185], player, points, 90);
+        let marks = place([224, 185], player, points, 90, super::super::Zoom::Normal);
         assert_eq!(marks[0].unwrap().center, [112, 82]);
         assert!(!marks[0].unwrap().at_edge);
         assert_eq!(marks[1].unwrap().center, [112, 10]);
@@ -486,7 +515,13 @@ mod tests {
 
     #[test]
     fn on_foot_zipline_keeps_its_precise_position_near_player() {
-        let markers = place([224, 185], [0., 0.], [None, None, Some([600., -400.]), None], 0);
+        let markers = place(
+            [224, 185],
+            [0., 0.],
+            [None, None, Some([600., -400.]), None],
+            0,
+            super::super::Zoom::Normal,
+        );
         assert_eq!(markers[2].unwrap().center, [115, 90]);
     }
 }

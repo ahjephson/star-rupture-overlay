@@ -2,8 +2,9 @@
 use super::{Result, Sample, Surface, focused, wide};
 use starrupture_assets::minimap::{ICON_COUNT, ICON_SIZE, TILE_SIZE, Terrain, Tile, game_paks};
 use starrupture_observation_model::compass::{
-    FOG_MAP_TILES, FOG_TILE_SIDE, FogMask, MAP_PIVOT, MAP_TILE_WORLD_UNITS, QuartzCave,
-    QuartzStatus, TerrainLayer, ZiplineRoute,
+    FOG_MAP_TILES, FOG_TILE_SIDE, FogMask, MAP_PIVOT, MAP_TILE_WORLD_UNITS,
+    MINIMAP_WIDE_TILE_COUNT, QuartzCave, QuartzStatus, TerrainLayer, ZiplineRoute,
+    wide_minimap_origin,
 };
 use std::{
     path::{Path, PathBuf},
@@ -19,7 +20,10 @@ use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessagin
 
 mod landmarks;
 mod ride_path;
+pub(super) mod zoom;
 use landmarks::{MARKERS, Marker};
+pub(crate) use zoom::CLASS as ZOOM_CONTROL_CLASS;
+use zoom::Zoom;
 
 const MIN_SIDE: i32 = 200;
 const MIN_MEDIUM_SIDE: i32 = 224;
@@ -35,6 +39,7 @@ type Image = (Tile, Pixels);
 #[derive(Default)]
 struct State {
     wanted: Vec<Tile>,
+    wanted_window: Option<TerrainWindow>,
     layer: Option<TerrainLayer>,
     tiles: Vec<Image>,
     icons: Option<[Pixels; ICON_COUNT]>,
@@ -154,6 +159,7 @@ struct Frame {
     center: [i32; 2],
     heading: Option<i32>,
     rotation: i32,
+    zoom: Zoom,
     fog_enabled: bool,
     fog: Option<Arc<FogMask>>,
     pin: Option<[i32; 2]>,
@@ -165,6 +171,15 @@ struct Frame {
     zipline_visible: bool,
     riding_zipline: bool,
     zipline_route: Option<Arc<ZiplineRoute>>,
+}
+
+impl Frame {
+    fn screen_position(&self, pixel: [i32; 2]) -> [f64; 2] {
+        let delta = std::array::from_fn(|axis| f64::from(pixel[axis] - self.center[axis]));
+        let [x, y] = rotate_offset(delta, -self.rotation);
+        let scale = self.zoom.scale();
+        [f64::from(self.side / 2) + x * scale, f64::from(self.map_height / 2) + y * scale]
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -180,6 +195,8 @@ struct Presentation {
 pub(super) struct Panel {
     window: HWND,
     surface: Option<Surface>,
+    zoom_controls: Option<zoom::Controls>,
+    zoom_controls_attempted: bool,
     backdrop: HWND,
     worker: Option<Worker>,
     last: Option<(Frame, POINT)>,
@@ -218,6 +235,9 @@ impl Panel {
         self.status
     }
     pub(super) fn hide(&self) {
+        if let Some(controls) = &self.zoom_controls {
+            controls.hide();
+        }
         if !self.window.is_null() {
             // SAFETY: The window belongs to this UI-thread panel.
             unsafe { ShowWindow(self.window, SW_HIDE) };
@@ -272,13 +292,31 @@ impl Panel {
     }
 
     pub(super) fn follow(&self, game: HWND) {
+        let mut visible = false;
         if !self.window.is_null() && self.last.is_some() {
             // SAFETY: Borrow only this panel's retained handle for a visibility query.
             if unsafe { IsWindowVisible(self.window) } != 0 {
-                crate::stacking::follow_hud(self.window, game, self.backdrop);
+                visible = crate::stacking::follow_hud(self.window, game, self.backdrop);
+            }
+        }
+        self.sync_zoom_controls(game, visible);
+    }
+
+    fn sync_zoom_controls(&self, game: HWND, visible: bool) {
+        if let Some(controls) = &self.zoom_controls {
+            if let Some((frame, dest)) =
+                self.last.as_ref().filter(|_| visible && self.interactive(game))
+            {
+                controls.show(game, self.window, frame.side, *dest);
+            } else {
+                controls.hide();
             }
         }
     }
+    fn interactive(&self, game: HWND) -> bool {
+        !self.paused && self.backdrop.is_null() && focused(game) && zoom::cursor_visible()
+    }
+
     fn wait_for_complete_frame(&mut self, game: HWND) {
         let since = self.incomplete_since.get_or_insert_with(Instant::now);
         if since.elapsed() <= COMPLETE_FRAME_WAIT {
@@ -301,6 +339,8 @@ impl Panel {
             self.follow(game);
             return Ok(());
         }
+        let zoom = self.zoom_controls.as_ref().map_or_else(Zoom::default, zoom::Controls::level);
+        navigation.set_wide_minimap(zoom.needs_wide_tiles());
         let now = starrupture_wave_core::formatting::now_ms().max(0) as u64;
         let sample = sample.filter(|s| s.valid(now));
         if sample.as_ref().is_some_and(|s| s.menu_open || s.map_unlocked == Some(false)) {
@@ -405,8 +445,10 @@ impl Panel {
         if state.select_layer(layer) {
             eprintln!("Minimap terrain layer: {layer:?}");
         }
-        if state.wanted.first() != Some(&tile) {
-            state.wanted = wanted_tiles(center);
+        let tile_window = TerrainWindow::new(center, zoom);
+        if state.wanted_window != Some(tile_window) || state.wanted.first() != Some(&tile) {
+            state.wanted = tile_window.wanted(tile);
+            state.wanted_window = Some(tile_window);
         }
         if missing(&state).is_some() {
             wake.notify_one();
@@ -438,11 +480,12 @@ impl Panel {
             center,
             heading,
             rotation,
+            zoom,
             fog_enabled: !settings.hide_fog_of_war,
             fog: sample.fog.filter(|_| !settings.hide_fog_of_war),
             pin: sample.pin.and_then(|p| project(p.position)),
             revision: state.revision,
-            markers: landmarks::place([side, map_height], player, points, rotation),
+            markers: landmarks::place([side, map_height], player, points, rotation, zoom),
             quartz_caves: if settings.underground_caves {
                 sample.quartz_caves.clone()
             } else {
@@ -491,8 +534,16 @@ impl Panel {
             self.max_draw_ms = self.max_draw_ms.max(started.elapsed().as_secs_f64() * 1000.);
             self.last = Some((frame, dest));
         }
+        if self.interactive(game) && !self.zoom_controls_attempted {
+            self.zoom_controls_attempted = true;
+            match zoom::Controls::new() {
+                Ok(controls) => self.zoom_controls = Some(controls),
+                Err(error) => eprintln!("Minimap zoom controls unavailable: {error:#}"),
+            }
+        }
         if focused(game) {
-            crate::stacking::follow_hud(self.window, game, self.backdrop);
+            let visible = crate::stacking::follow_hud(self.window, game, self.backdrop);
+            self.sync_zoom_controls(game, visible);
         } else {
             self.follow(game);
         }
@@ -685,28 +736,58 @@ fn map_pixel(world: [f64; 2]) -> Option<[i32; 2]> {
 fn tile_at([x, y]: [i32; 2]) -> Tile {
     ((x / TILE) as usize, (y / TILE) as usize)
 }
-fn wanted_tiles(center: [i32; 2]) -> Vec<Tile> {
-    let (x, y) = tile_at(center);
-    let mut tiles = Vec::with_capacity(9);
-    tiles.push((x, y));
-    for row in y.saturating_sub(1)..=(y + 1).min(5) {
-        for col in x.saturating_sub(1)..=(x + 1).min(5) {
-            if (col, row) != (x, y) {
-                tiles.push((col, row));
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TerrainWindow {
+    origin: [i32; 2],
+    side: usize,
+}
+
+impl TerrainWindow {
+    fn new(center: [i32; 2], zoom: Zoom) -> Self {
+        if zoom.needs_wide_tiles() {
+            let local = center.map(|pixel| f64::from(pixel) / f64::from(TILE));
+            Self {
+                origin: wide_minimap_origin(local).map(|tile| tile as i32),
+                side: MINIMAP_WIDE_TILE_COUNT,
+            }
+        } else {
+            Self {
+                origin: center.map(|pixel| pixel / TILE - 1),
+                side: 3,
             }
         }
     }
-    tiles
+
+    fn tile(self, col: usize, row: usize) -> Option<Tile> {
+        let x = self.origin[0] + col as i32;
+        let y = self.origin[1] + row as i32;
+        let bounds = 0..FOG_MAP_TILES as i32;
+        (bounds.contains(&x) && bounds.contains(&y)).then_some((x as usize, y as usize))
+    }
+
+    fn wanted(self, center: Tile) -> Vec<Tile> {
+        let mut tiles = Vec::with_capacity(self.side * self.side);
+        tiles.push(center);
+        for row in 0..self.side {
+            for col in 0..self.side {
+                if let Some(tile) = self.tile(col, row).filter(|&tile| tile != center) {
+                    tiles.push(tile);
+                }
+            }
+        }
+        tiles
+    }
 }
 fn viewport_tiles(
     center: [i32; 2],
     side: i32,
     height: i32,
     rotation: i32,
+    zoom: Zoom,
 ) -> impl Iterator<Item = Tile> {
     let [cos, sin] = rotate_offset([1.0, 0.0], rotation).map(f64::abs);
-    let half_width = f64::from(side / 2);
-    let half_height = f64::from(height / 2);
+    let half_width = f64::from(side / 2) / zoom.scale();
+    let half_height = f64::from(height / 2) / zoom.scale();
     let extents = [
         (cos * half_width + sin * half_height).ceil() as i32,
         (sin * half_width + cos * half_height).ceil() as i32,
@@ -721,18 +802,23 @@ fn viewport_tiles(
 }
 
 fn viewport_ready(frame: &Frame, tiles: &[Image]) -> bool {
-    viewport_tiles(frame.center, frame.side, frame.map_height, frame.rotation).all(|tile| {
-        tiles.iter().any(|(loaded, _)| *loaded == tile)
-            && (!frame.fog_enabled
-                || frame.fog.as_ref().is_some_and(|mask| mask.tiles().any(|[x, y]| (x, y) == tile)))
-    })
+    viewport_tiles(frame.center, frame.side, frame.map_height, frame.rotation, frame.zoom).all(
+        |tile| {
+            tiles.iter().any(|(loaded, _)| *loaded == tile)
+                && (!frame.fog_enabled
+                    || frame
+                        .fog
+                        .as_ref()
+                        .is_some_and(|mask| mask.tiles().any(|[x, y]| (x, y) == tile)))
+        },
+    )
 }
 
 fn compose(out: &mut [u8], frame: &Frame, tiles: &[Image], icons: &[Pixels; ICON_COUNT]) {
     let side = frame.side as usize;
     let height = frame.map_height as usize;
     let (out, footer) = out.split_at_mut(side * height * 4);
-    if frame.rotation == 0 {
+    if frame.rotation == 0 && frame.zoom == Zoom::Normal {
         paint_north_up(out, frame, tiles);
     } else {
         paint_heading_up(out, frame, tiles);
@@ -744,9 +830,7 @@ fn compose(out: &mut [u8], frame: &Frame, tiles: &[Image], icons: &[Pixels; ICON
     }
     let player = [frame.side / 2, frame.map_height / 2];
     if let Some(pin) = frame.pin {
-        let delta = std::array::from_fn(|axis| f64::from(pin[axis] - frame.center[axis]));
-        let offset = rotate_offset(delta, -frame.rotation);
-        let position = std::array::from_fn(|axis| player[axis] + offset[axis].round() as i32);
+        let position = frame.screen_position(pin).map(|value| value.round() as i32);
         icon(out, frame.side, &icons[1], position, 0, [0, 243, 193]);
     }
     if let Some(texture) = icons
@@ -844,10 +928,7 @@ fn visible_quartz_targets(frame: &Frame, player: [f64; 2]) -> Vec<[f64; 2]> {
 }
 
 fn cave_position(frame: &Frame, pixel: [i32; 2]) -> Option<[i32; 2]> {
-    let delta = std::array::from_fn(|axis| f64::from(pixel[axis] - frame.center[axis]));
-    let [x, y] = rotate_offset(delta, -frame.rotation);
-    let x = f64::from(frame.side / 2) + x;
-    let y = f64::from(frame.map_height / 2) + y;
+    let [x, y] = frame.screen_position(pixel);
     (x >= 0. && x < f64::from(frame.side) && y >= 0. && y < f64::from(frame.map_height))
         .then(|| [x.round() as i32, y.round() as i32])
 }
@@ -868,20 +949,22 @@ fn rotate_offset([x, y]: [f64; 2], degrees: i32) -> [f64; 2] {
 }
 
 fn paint_heading_up(out: &mut [u8], frame: &Frame, tiles: &[Image]) {
-    // Every supported rotated viewport fits inside the loaded 3×3 tile neighbourhood.
-    let origin = frame.center.map(|pixel| pixel / TILE - 1);
-    let neighbourhood: [Option<&[u8]>; 9] = std::array::from_fn(|index| {
-        let col = origin[0] + (index % 3) as i32;
-        let row = origin[1] + (index / 3) as i32;
-        tiles
-            .iter()
-            .find(|(key, _)| *key == (col as usize, row as usize))
-            .map(|(_, pixels)| pixels.as_ref())
-    });
+    let window = TerrainWindow::new(frame.center, frame.zoom);
+    let origin = window.origin;
+    let neighbourhood: [[Option<&[u8]>; MINIMAP_WIDE_TILE_COUNT]; MINIMAP_WIDE_TILE_COUNT] =
+        std::array::from_fn(|row| {
+            std::array::from_fn(|col| {
+                if row >= window.side || col >= window.side {
+                    return None;
+                }
+                let key = window.tile(col, row)?;
+                tiles.iter().find(|(tile, _)| *tile == key).map(|(_, pixels)| pixels.as_ref())
+            })
+        });
     const SHIFT: i32 = 16;
     const ONE: i32 = 1 << SHIFT;
     let fixed = |value: f64| (value * f64::from(ONE)).round() as i32;
-    let [cos, sin] = rotate_offset([1., 0.], frame.rotation).map(fixed);
+    let [cos, sin] = rotate_offset([1. / frame.zoom.scale(), 0.], frame.rotation).map(fixed);
     let [x, y] =
         std::array::from_fn(|axis| (frame.center[axis] - origin[axis] * TILE) * ONE + ONE / 2);
     let half_width = frame.side / 2;
@@ -892,14 +975,17 @@ fn paint_heading_up(out: &mut [u8], frame: &Frame, tiles: &[Image]) {
         let mut src_x = x - half_width * cos - dy * sin;
         let mut src_y = y - half_width * sin + dy * cos;
         for pixel in target.as_chunks_mut::<4>().0 {
-            let ix = (src_x >> SHIFT) as usize;
-            let iy = (src_y >> SHIFT) as usize;
-            let tile_x = ix / TILE_SIZE;
-            let tile_y = iy / TILE_SIZE;
-            if !revealed(frame, [origin[0] * TILE + ix as i32, origin[1] * TILE + iy as i32]) {
+            let ix = src_x >> SHIFT;
+            let iy = src_y >> SHIFT;
+            let tile_x = ix.div_euclid(TILE) as usize;
+            let tile_y = iy.div_euclid(TILE) as usize;
+            if !revealed(frame, [origin[0] * TILE + ix, origin[1] * TILE + iy]) {
                 *pixel = FOGGED_TERRAIN;
-            } else if let Some(tile) = neighbourhood[tile_y * 3 + tile_x] {
-                let offset = (iy % TILE_SIZE * TILE_SIZE + ix % TILE_SIZE) * 4;
+            } else if let Some(tile) =
+                neighbourhood.get(tile_y).and_then(|row| row.get(tile_x)).copied().flatten()
+            {
+                let offset =
+                    (iy.rem_euclid(TILE) as usize * TILE_SIZE + ix.rem_euclid(TILE) as usize) * 4;
                 pixel.copy_from_slice(&tile[offset..offset + 4]);
             } else {
                 *pixel = MISSING_TERRAIN;
@@ -1031,6 +1117,7 @@ mod tests {
             layer: TerrainLayer::Initial,
             side: 224,
             alpha: 255,
+            zoom: Zoom::Normal,
             center: [0, 0],
             heading: Some(0),
             rotation: 0,
@@ -1180,11 +1267,36 @@ mod tests {
 
     #[test]
     fn viewport_gate_waits_for_neighbours_and_allows_the_map_edge() {
-        assert_eq!(viewport_tiles([16, 16], 286, 200, 45).collect::<Vec<_>>(), vec![(0, 0)]);
         assert_eq!(
-            viewport_tiles([TILE - 10, TILE - 10], 286, 200, 45).collect::<Vec<_>>(),
+            viewport_tiles([16, 16], 286, 200, 45, Zoom::Normal).collect::<Vec<_>>(),
+            vec![(0, 0)]
+        );
+        assert_eq!(
+            viewport_tiles([TILE - 10, TILE - 10], 286, 200, 45, Zoom::Normal).collect::<Vec<_>>(),
             vec![(0, 0), (1, 0), (0, 1), (1, 1)],
         );
+    }
+
+    #[test]
+    fn widest_rotated_view_uses_only_prefetched_terrain_and_fog_tiles() {
+        for center in [[0, 0], [TILE - 1; 2], [TILE * 3; 2], [TILE * 3 + 480; 2], [TILE * 6 - 1; 2]]
+        {
+            let world = std::array::from_fn(|axis| {
+                MAP_PIVOT[axis]
+                    + (f64::from(center[axis]) + 0.5) * MAP_TILE_WORLD_UNITS / f64::from(TILE)
+            });
+            for zoom in Zoom::LEVELS {
+                let loaded = TerrainWindow::new(center, zoom).wanted(tile_at(center));
+                let fog = FogMask::for_minimap(world, zoom.needs_wide_tiles()).unwrap();
+                for heading in 0..360 {
+                    assert!(
+                        viewport_tiles(center, MAX_SIDE, MAX_SIDE, heading, zoom)
+                            .all(|tile| loaded.contains(&tile)
+                                && fog.tiles().any(|[x, y]| tile == (x, y)))
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1209,7 +1321,7 @@ mod tests {
         let after = project([-180000., -38513.]).unwrap();
         assert_eq!(tile_at(before), (2, 3));
         assert_eq!(tile_at(after), (3, 3));
-        assert!(wanted_tiles(before).contains(&(3, 3)));
+        assert!(TerrainWindow::new(before, Zoom::Normal).wanted(tile_at(before)).contains(&(3, 3)));
         assert_eq!(project([f64::NAN, 0.]), None);
         assert_eq!(project([-480001., 0.]), None);
     }
@@ -1220,8 +1332,13 @@ mod tests {
         let unlocked = [false, false, true, false];
         let map_height = side - landmarks::legend_height(side, unlocked);
         let player = [0., 0.];
-        let markers =
-            landmarks::place([side, map_height], player, [None, None, Some(player), None], 0);
+        let markers = landmarks::place(
+            [side, map_height],
+            player,
+            [None, None, Some(player), None],
+            0,
+            Zoom::Normal,
+        );
         let icons: [Pixels; ICON_COUNT] = std::array::from_fn(|index| {
             Arc::from(vec![
                 if index == 4 {
@@ -1238,6 +1355,7 @@ mod tests {
                 layer: TerrainLayer::Initial,
                 side,
                 alpha: 255,
+                zoom: Zoom::Normal,
                 center: project(player).unwrap(),
                 heading: Some(0),
                 rotation: 0,
@@ -1285,6 +1403,7 @@ mod tests {
             layer: TerrainLayer::Initial,
             side,
             alpha: 255,
+            zoom: Zoom::Normal,
             center,
             heading: None,
             rotation: 0,
@@ -1443,6 +1562,53 @@ mod tests {
     }
 
     #[test]
+    fn widest_view_renders_the_outer_tile_and_respects_its_fog() {
+        let center = [3 * TILE + 480; 2];
+        let world = std::array::from_fn(|axis| {
+            MAP_PIVOT[axis] + f64::from(center[axis]) * MAP_TILE_WORLD_UNITS / f64::from(TILE)
+        });
+        let zoom = Zoom::Farthest;
+        let tiles: Vec<Image> = TerrainWindow::new(center, zoom)
+            .wanted(tile_at(center))
+            .into_iter()
+            .map(|(x, y)| {
+                (
+                    (x, y),
+                    Arc::from([x as u8 + 1, y as u8 + 1, 0, 255].repeat(TILE_SIZE * TILE_SIZE)),
+                )
+            })
+            .collect();
+        let mut fog = FogMask::for_minimap(world, true).unwrap();
+        assert!(fog.set_tile([5, 3], &[255; FOG_TILE_SIDE * FOG_TILE_SIDE]));
+        let frame = Frame {
+            layer: TerrainLayer::Initial,
+            side: MAX_SIDE,
+            alpha: 255,
+            center,
+            heading: None,
+            rotation: 45,
+            zoom,
+            fog_enabled: true,
+            fog: Some(Arc::new(fog)),
+            pin: None,
+            revision: 0,
+            markers: [None; 4],
+            quartz_caves: Default::default(),
+            landmark_unlocked: [false; 4],
+            map_height: MAX_SIDE,
+            zipline_visible: false,
+            riding_zipline: false,
+            zipline_route: None,
+        };
+        assert!(viewport_ready(&frame, &tiles));
+        let mut pixels = vec![0; (MAX_SIDE * MAX_SIDE * 4) as usize];
+        paint_heading_up(&mut pixels, &frame, &tiles);
+        let at = |x: i32, y: i32| ((y * MAX_SIDE + x) * 4) as usize;
+        assert_eq!(pixels[at(MAX_SIDE - 2, 1)..][..4], [6, 4, 0, 255]);
+        assert_eq!(pixels[at(MAX_SIDE / 2, MAX_SIDE / 2)..][..4], FOGGED_TERRAIN);
+    }
+
+    #[test]
     fn terrain_seam_and_pin_stay_aligned_in_both_views() {
         let tiles: Vec<Image> = vec![
             ((2, 3), Arc::from([2, 0, 0, 255].repeat(TILE_SIZE * TILE_SIZE))),
@@ -1464,6 +1630,7 @@ mod tests {
             layer: TerrainLayer::Initial,
             side: side as i32,
             alpha: 255,
+            zoom: Zoom::Normal,
             center: [1536, 1750],
             heading: Some(0),
             rotation: 0,
@@ -1516,6 +1683,32 @@ mod tests {
         assert_eq!(out[pixel(98usize, 126)], 2);
         assert_eq!(out[pixel(112usize, 112)], 3);
         assert_eq!(&out[pixel(126usize, 98)..][..4], &[0, 243, 193, 255]);
+
+        for (zoom, offset) in
+            [(Zoom::Farthest, 10), (Zoom::Wide, 15), (Zoom::Close, 25), (Zoom::Nearest, 40)]
+        {
+            for rotation in [0, 90] {
+                let scaled = Frame {
+                    zoom,
+                    rotation,
+                    ..frame.clone()
+                };
+                compose(&mut out, &scaled, &tiles, &icons);
+                let [x, y] = if rotation == 0 {
+                    [112 + offset, 112]
+                } else {
+                    [112, 112 - offset]
+                };
+                assert_eq!(&out[pixel(x, y)..][..4], &[0, 243, 193, 255]);
+                let (before, after) = if rotation == 0 {
+                    (pixel(108, 142), pixel(112, 142))
+                } else {
+                    (pixel(142, 116), pixel(142, 112))
+                };
+                assert_eq!(out[before], 2);
+                assert_eq!(out[after], 3);
+            }
+        }
 
         let mut fog = FogMask::new([-180_000., -40_000.]).unwrap();
         assert!(fog.set_tile([3, 3], &[255; FOG_TILE_SIDE * FOG_TILE_SIDE]));

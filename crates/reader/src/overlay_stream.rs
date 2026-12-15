@@ -298,18 +298,32 @@ fn run_landmarks(
         let mut session: Option<Session> = None;
         let mut due = Instant::now();
         let mut fog_due = due;
+        let mut previous_wide_window = None;
         let mut sampled_revision = None;
         let mut last_error = None;
         while !stop.is_requested() {
             let (revision, request) = hub.requested_landmarks();
             let requested = request.filter(|_| control.enabled());
+            let wide = control.wide_minimap();
+            let wide_window = requested.filter(|_| wide).map(|(_, position)| {
+                use starrupture_observation_model::compass::{
+                    MAP_PIVOT, MAP_TILE_WORLD_UNITS, wide_minimap_origin,
+                };
+                wide_minimap_origin(std::array::from_fn(|axis| {
+                    (position[axis] - MAP_PIVOT[axis]) / MAP_TILE_WORLD_UNITS
+                }))
+            });
+            let fog_window_changed = wide_window != previous_wide_window;
+            previous_wide_window = wide_window;
             if session.as_ref().is_some_and(|session| !hub.current(session.epoch)) {
                 session = None;
                 due = Instant::now();
                 fog_due = due;
             }
             if let Some((epoch, position)) = requested
-                && (sampled_revision != Some(revision) || Instant::now() >= due)
+                && (fog_window_changed
+                    || sampled_revision != Some(revision)
+                    || Instant::now() >= due)
             {
                 budget.renew(250);
                 if session.as_ref().is_none_or(|session| session.epoch != epoch) {
@@ -318,12 +332,14 @@ fn run_landmarks(
                 let mut interval = Duration::from_secs(1);
                 if let Some(session) = session.as_mut() {
                     if control.fog_of_war_enabled()
-                        && (sampled_revision != Some(revision) || Instant::now() >= fog_due)
+                        && (fog_window_changed
+                            || sampled_revision != Some(revision)
+                            || Instant::now() >= fog_due)
                     {
                         budget.renew(50);
                         if let Ok(fog) = session
                             .live
-                            .fog_snapshot(&session.process, &session.base, position)
+                            .fog_snapshot(&session.process, &session.base, position, wide)
                             .await
                         {
                             hub.publish_fog(epoch, revision, fog);

@@ -34,14 +34,15 @@ impl Resident {
         process: &platform::Process,
         base: &RuntimeCache,
         world: [f64; 2],
+        wide: bool,
     ) -> Result<FogMask> {
         self.guard(process, base).await?;
-        let fog = self.read_fog(base, world).await?;
+        let fog = self.read_fog(base, world, wide).await?;
         self.guard(process, base).await?;
         Ok(fog)
     }
 
-    async fn read_fog(&self, base: &RuntimeCache, world: [f64; 2]) -> Result<FogMask> {
+    async fn read_fog(&self, base: &RuntimeCache, world: [f64; 2], wide: bool) -> Result<FogMask> {
         let ctx = &self.ctx;
         let main = base.controller.address + self.bindings.fields.main_character;
         let possessed = base.controller.address + base.fields.character;
@@ -58,7 +59,8 @@ impl Resident {
                     == "/Script/Chimera.CrPlayerMapMenuDataComponent",
             "Fog component ownership changed"
         );
-        let mut fog = FogMask::new(world).context("Fog position outside the supported map")?;
+        let mut fog =
+            FogMask::for_minimap(world, wide).context("Fog position outside the supported map")?;
         // The private decoded table follows the reflected encoded array. The
         // nested array and tile dimensions are corroborated before using it.
         let encoded =

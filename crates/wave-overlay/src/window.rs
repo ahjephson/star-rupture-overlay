@@ -1595,11 +1595,12 @@ unsafe fn compass_tick(window: HWND) {
     let allowed = configured && r.gameplay_ready && !paused;
     let focused = crate::compass::focused(a.game);
     let enabled = allowed && focused && crate::compass::gameplay_cursor();
+    let minimap_enabled = allowed && focused && settings.minimap.enabled;
     r.navigation.configure(configured);
     r.navigation.set_minimap(settings.minimap.enabled);
     r.navigation.set_underground_caves(settings.minimap.underground_caves);
     r.navigation.set_fog_of_war(settings.minimap.enabled && !settings.minimap.hide_fog_of_war);
-    r.navigation.set(enabled);
+    r.navigation.set(enabled || minimap_enabled);
     let now = now_ms().max(0) as u64;
     let recovering = a.compass.recovering_focus(
         a.game,
@@ -1607,7 +1608,7 @@ unsafe fn compass_tick(window: HWND) {
         focused,
         now,
     );
-    let fresh = enabled
+    let fresh = (enabled || minimap_enabled)
         && r.compass.as_ref().is_some_and(|sample| {
             sample.valid(now)
                 && !sample.menu_open
@@ -1643,8 +1644,8 @@ unsafe fn compass_tick(window: HWND) {
     } else {
         r.minimap_sample.clone().or_else(|| sample.clone().filter(|s| !s.menu_open))
     };
-    let executable = (enabled && settings.minimap.enabled && r.connection.connected)
-        .then(|| PathBuf::from(r.connection.location()));
+    let executable =
+        (minimap_enabled && r.connection.connected).then(|| PathBuf::from(r.connection.location()));
     let navigation = r.navigation.clone();
     drop(r);
     a.compass.configure(a.dialog_context.preferences.get().compass);

@@ -10,6 +10,7 @@ pub struct Control {
     sampling: AtomicBool,
     minimap: AtomicBool,
     fog_of_war: AtomicBool,
+    wide_minimap: AtomicBool,
     hide_underground_caves: AtomicBool,
     quartz_targets: Mutex<Arc<[[f64; 2]]>>,
 }
@@ -40,6 +41,12 @@ impl Control {
     pub fn set_fog_of_war(&self, enabled: bool) {
         self.fog_of_war.store(enabled, Ordering::Relaxed);
     }
+    pub fn set_wide_minimap(&self, wide: bool) {
+        self.wide_minimap.store(wide, Ordering::Relaxed);
+    }
+    pub fn wide_minimap(&self) -> bool {
+        self.wide_minimap.load(Ordering::Relaxed)
+    }
     pub fn fog_of_war_enabled(&self) -> bool {
         self.fog_of_war.load(Ordering::Relaxed)
     }
@@ -64,7 +71,7 @@ pub enum TerrainLayer {
 }
 
 pub const MAX_ZIPLINE_POINTS_PER_SPAN: usize = 64;
-pub const MAX_ZIPLINE_ADJACENT_SPANS: usize = 35;
+pub const MAX_ZIPLINE_ADJACENT_SPANS: usize = 51;
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct ZiplineRoute {
@@ -92,42 +99,65 @@ pub const FOG_TILE_SIDE: usize = 128;
 pub const FOG_MAP_TILES: usize = 6;
 pub const MAP_TILE_WORLD_UNITS: f64 = 100_000.;
 pub const MAP_PIVOT: [f64; 2] = [-480_000., -380_000.];
-const FOG_WINDOW_SIDE: usize = FOG_TILE_SIDE * 3;
+pub const MINIMAP_WIDE_TILE_COUNT: usize = 4;
+
+/// The player position is in continuous map-tile coordinates. The widest
+/// rotated view reaches less than 1.25 tiles from its center on each axis.
+pub fn wide_minimap_origin(local: [f64; 2]) -> [usize; 2] {
+    local
+        .map(|value| ((value - 1.25).floor() as usize).min(FOG_MAP_TILES - MINIMAP_WIDE_TILE_COUNT))
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct FogMask {
     first_tile: [usize; 2],
-    revealed: [u8; FOG_WINDOW_SIDE * FOG_WINDOW_SIDE / 8],
+    tiles_per_side: usize,
+    revealed: Box<[u8]>,
 }
 
 impl FogMask {
     pub fn new(world: [f64; 2]) -> Option<Self> {
+        Self::for_minimap(world, false)
+    }
+
+    pub fn for_minimap(world: [f64; 2], wide: bool) -> Option<Self> {
         let local =
             std::array::from_fn::<_, 2, _>(|i| (world[i] - MAP_PIVOT[i]) / MAP_TILE_WORLD_UNITS);
         if !local.iter().all(|&v| (0.0..FOG_MAP_TILES as f64).contains(&v)) {
             return None;
         }
+        let (first_tile, tiles_per_side) = if wide {
+            (wide_minimap_origin(local), MINIMAP_WIDE_TILE_COUNT)
+        } else {
+            (local.map(|v| (v as usize).saturating_sub(1).min(FOG_MAP_TILES - 3)), 3)
+        };
+        let width = FOG_TILE_SIDE * tiles_per_side;
         Some(Self {
-            first_tile: local.map(|v| (v as usize).saturating_sub(1).min(FOG_MAP_TILES - 3)),
-            revealed: [0; FOG_WINDOW_SIDE * FOG_WINDOW_SIDE / 8],
+            first_tile,
+            tiles_per_side,
+            revealed: vec![0; width * width / 8].into_boxed_slice(),
         })
     }
 
     pub fn tiles(&self) -> impl Iterator<Item = [usize; 2]> + use<> {
         let [x, y] = self.first_tile;
-        (0..9).map(move |i| [x + i % 3, y + i / 3])
+        let width = self.tiles_per_side;
+        (0..width * width).map(move |i| [x + i % width, y + i / width])
     }
 
     pub fn set_tile(&mut self, [x, y]: [usize; 2], data: &[u8]) -> bool {
-        let index = |v: usize, i: usize| v.checked_sub(self.first_tile[i]).filter(|&n| n < 3);
+        let index = |v: usize, i: usize| {
+            v.checked_sub(self.first_tile[i]).filter(|&n| n < self.tiles_per_side)
+        };
         let (Some(x), Some(y)) = (index(x, 0), index(y, 1)) else {
             return false;
         };
         if data.len() != FOG_TILE_SIDE * FOG_TILE_SIDE || data.iter().any(|&b| b != 0 && b != 255) {
             return false;
         }
+        let width = self.tiles_per_side * FOG_TILE_SIDE;
         for (row, cells) in data.as_chunks::<FOG_TILE_SIDE>().0.iter().enumerate() {
-            let offset = ((y * FOG_TILE_SIDE + row) * FOG_WINDOW_SIDE + x * FOG_TILE_SIDE) / 8;
+            let offset = ((y * FOG_TILE_SIDE + row) * width + x * FOG_TILE_SIDE) / 8;
             for (i, group) in cells.as_chunks::<8>().0.iter().enumerate() {
                 self.revealed[offset + i] =
                     group.iter().enumerate().fold(0, |bits, (i, &value)| bits | ((value & 1) << i));
@@ -139,15 +169,16 @@ impl FogMask {
     pub fn revealed(&self, [x, y]: [i32; 2]) -> bool {
         let x = x - (self.first_tile[0] * FOG_TILE_SIDE) as i32;
         let y = y - (self.first_tile[1] * FOG_TILE_SIDE) as i32;
-        if !(0..FOG_WINDOW_SIDE as i32).contains(&x) || !(0..FOG_WINDOW_SIDE as i32).contains(&y) {
+        let width = self.tiles_per_side * FOG_TILE_SIDE;
+        if !(0..width as i32).contains(&x) || !(0..width as i32).contains(&y) {
             return false;
         }
-        let index = y as usize * FOG_WINDOW_SIDE + x as usize;
+        let index = y as usize * width + x as usize;
         (self.revealed[index / 8] & (1 << (index % 8))) != 0
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>()
+        std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>() + self.revealed.len()
     }
 }
 

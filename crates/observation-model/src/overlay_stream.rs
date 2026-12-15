@@ -199,6 +199,44 @@ mod tests {
         assert!(!oversized.within_bound());
     }
     #[test]
+    fn widest_fog_and_maximum_zipline_route_fit_together() {
+        use crate::compass::{
+            FogMask, MAP_PIVOT, MAX_ZIPLINE_ADJACENT_SPANS, MAX_ZIPLINE_POINTS_PER_SPAN, Sample,
+            ZiplineRoute,
+        };
+        use std::sync::Arc;
+        let span = vec![[0., 0.]; MAX_ZIPLINE_POINTS_PER_SPAN];
+        let sample = Sample {
+            fog: FogMask::for_minimap(MAP_PIVOT, true).map(Arc::new),
+            zipline_route: Some(Arc::new(ZiplineRoute {
+                adjacent: vec![span.clone(); MAX_ZIPLINE_ADJACENT_SPANS],
+                current: span,
+            })),
+            riding_zipline: true,
+            quartz_caves: Default::default(),
+            landmarks: [None; 4],
+            landmark_unlocked: [false; 4],
+            landmarks_known: false,
+            terrain_layer: None,
+            started_ms: 1000,
+            finished_ms: 1000,
+            heading: 0.,
+            map_position: None,
+            map_heading: None,
+            pin: None,
+            pin_known: false,
+            map_unlocked: None,
+            menu_open: false,
+        };
+        assert_eq!(sample.fog.as_ref().unwrap().tiles().count(), 16);
+        let message = Message {
+            payload: Payload::Compass(Some(sample)),
+            ..message(false, 1, 1)
+        };
+        assert!(message.within_bound());
+    }
+
+    #[test]
     fn generations_sequence_identity_and_invalidation_are_enforced() {
         let mut v = Validator::new(4, 1000);
         assert!(v.accept(&message(false, 1, 1), 1000).is_err());

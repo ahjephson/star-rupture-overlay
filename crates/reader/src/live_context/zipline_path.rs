@@ -18,9 +18,9 @@ const MAX_WORLD: f64 = 1e7;
 const CURRENT: usize = 1;
 const RAIL_CLASS: &str = "/Game/Chimera/Buildings/Zipline/ZipRail/BP_ZipRail.BP_ZipRail_C";
 const MAX_JOIN_GAP: f64 = 50.;
-// The 432 px minimap at 100,000 units per 512 px tile reaches roughly 60,000 units
-// at its farthest rotated corner. Include a margin for movement between reads.
-const LOOKAHEAD: f64 = 70_000.;
+// At 50% zoom the 432 px minimap reaches about 119,400 units at its farthest
+// rotated corner. Include the cache's 5,000-unit movement allowance.
+const LOOKAHEAD: f64 = 125_000.;
 const CACHE_TRAVEL: f64 = 5_000.;
 const LINKS_PER_END: usize = (MAX_ZIPLINE_ADJACENT_SPANS - 3) / 2;
 
@@ -337,9 +337,11 @@ async fn sample_route(
     if let Some(master) = master.filter(|span| !span.same_endpoints(&current)) {
         adjacent.push(master);
     }
+    let mut paths = Vec::with_capacity(MAX_ZIPLINE_ADJACENT_SPANS);
+    paths.extend(adjacent.into_iter().map(|span| span.points));
     Some(ZiplineRoute {
         current: current.points,
-        adjacent: adjacent.into_iter().map(|span| span.points).collect(),
+        adjacent: paths,
     })
 }
 

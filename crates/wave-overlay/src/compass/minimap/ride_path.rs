@@ -1,4 +1,4 @@
-use super::{Frame, map_pixel, rotate_offset};
+use super::{Frame, map_pixel};
 use starrupture_observation_model::compass::ZiplineRoute;
 
 const CURRENT: [u8; 4] = [104, 205, 255, 255];
@@ -6,13 +6,8 @@ const ADJACENT: [u8; 4] = [77, 149, 189, 255];
 const STROKE_PIXELS: [[i32; 2]; 5] = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]];
 
 pub(super) fn paint(out: &mut [u8], frame: &Frame, route: &ZiplineRoute) {
-    let center = [frame.side / 2, frame.map_height / 2];
-    let project = |point: [f32; 2]| {
-        let pixel = map_pixel(point.map(f64::from))?;
-        let delta = [0, 1].map(|axis| f64::from(pixel[axis] - frame.center[axis]));
-        let rotated = rotate_offset(delta, -frame.rotation);
-        Some([0, 1].map(|axis| f64::from(center[axis]) + rotated[axis]))
-    };
+    let project =
+        |point: [f32; 2]| map_pixel(point.map(f64::from)).map(|pixel| frame.screen_position(pixel));
     // Draw the current span last at joins, before drawing the player and other icons.
     for (span, color) in route
         .adjacent
@@ -110,17 +105,21 @@ mod tests {
         let route = ZiplineRoute {
             current: vec![point(-35), point(35)],
             adjacent: vec![
-                vec![point(-140), point(-80)],
+                vec![point(-280), point(-80)],
                 vec![point(-80), point(-35)],
                 vec![point(35), point(80)],
-                vec![point(80), point(140)],
+                vec![point(80), point(280)],
             ],
         };
-        for rotation in [0, 35, 90] {
+        for (rotation, zoom) in [0, 35, 90]
+            .into_iter()
+            .flat_map(|rotation| super::super::Zoom::LEVELS.map(move |zoom| (rotation, zoom)))
+        {
             let frame = Frame {
                 layer: starrupture_observation_model::compass::TerrainLayer::Initial,
                 side,
                 alpha: 255,
+                zoom,
                 map_height,
                 center,
                 heading: Some(0),
