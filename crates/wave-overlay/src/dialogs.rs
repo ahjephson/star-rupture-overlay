@@ -7,6 +7,7 @@ use crate::{
 use anyhow::{Result, ensure};
 mod cave_preview;
 mod diagnostics;
+mod notices_scroll;
 mod setting_help;
 mod settings_style;
 pub(crate) mod updates;
@@ -14,9 +15,7 @@ pub use diagnostics::self_test;
 pub(crate) use diagnostics::{capture, capture_paint};
 use std::{
     cell::{Cell, RefCell},
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
 };
 pub(crate) use updates::latest_stable;
@@ -31,7 +30,7 @@ use crate::window::panel_layout::{KEY_WAS_DOWN, Mode, is_undo_key};
 
 pub const SETTINGS: u16 = 101;
 pub const ABOUT: u16 = 102;
-pub const NOTICES: u16 = 103;
+const NOTICES: u16 = 103;
 pub const EXIT_PROMPT: u16 = 104;
 pub const SAVE_DIAGNOSTICS: u32 = WM_APP + 41;
 pub const OPEN_NOTICES: u32 = WM_APP + 11;
@@ -44,6 +43,10 @@ const SETTINGS_MESSAGE: i32 = 114;
 const SETTINGS_FOOTER: i32 = 282;
 const ABOUT_FOOTER: i32 = 272;
 const ABOUT_PATH: i32 = 124;
+const NOTICES_TEXT: i32 = 130;
+const NOTICES_FOOTER: i32 = 281;
+const NOTICES_DEPENDENCIES: i32 = 133;
+const NOTICES_FONT: i32 = 134;
 const SETTINGS_SECTION_HEADINGS: [i32; 9] =
     [160, 164, 175, 172, 173, 208, 194, 247, ZIPLINE_DISPLAY_HEADING];
 const ZIPLINE_PILLAR: i32 = 211;
@@ -124,6 +127,9 @@ struct State {
     layout_surface: RefCell<Option<crate::window::RenderSurface>>,
     updates: updates::Updates,
     cave_preview: cave_preview::Preview,
+    notices_scroll_drag: Cell<Option<i32>>,
+    notices_disabled_owner: Cell<bool>,
+    notices_wheel_delta: Cell<i32>,
     settings_style: Option<settings_style::Style>,
     window: Cell<HWND>,
     owner: HWND,
@@ -132,6 +138,18 @@ struct State {
     initial_startup: Cell<bool>,
     startup_read: Cell<bool>,
     shortcut: Cell<desktop::ShortcutState>,
+}
+impl State {
+    fn restore_notices_owner(&self) {
+        if self.notices_disabled_owner.replace(false) {
+            // SAFETY: The owned modal dialog runs on the same thread as its About window.
+            unsafe {
+                if IsWindow(self.owner) != 0 {
+                    EnableWindow(self.owner, 1);
+                }
+            }
+        }
+    }
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -166,6 +184,15 @@ pub struct Dialogs {
     windows: Vec<Dialog>,
 }
 impl Dialogs {
+    pub fn open_notices(&mut self, owner: HWND) -> Result<()> {
+        let Some(about) = self.windows.iter().find(|dialog| {
+            dialog.0.kind == ABOUT && dialog.0.window.get() == owner && !owner.is_null()
+        }) else {
+            return Ok(());
+        };
+        self.open(NOTICES, owner, about.0.context.clone())
+    }
+
     pub fn open(&mut self, kind: u16, owner: HWND, context: Context) -> Result<()> {
         // SAFETY: The initialization structure has its exact cbSize and supported class flags;
         // Windows reads it synchronously and retains no pointer to the local value.
@@ -176,7 +203,10 @@ impl Dialogs {
             });
         }
         self.prune();
-        if let Some(dialog) = self.windows.iter().find(|dialog| dialog.0.kind == kind) {
+        let existing = self.windows.iter().find(|dialog| dialog.0.kind == NOTICES && kind == ABOUT);
+        if let Some(dialog) =
+            existing.or_else(|| self.windows.iter().find(|dialog| dialog.0.kind == kind))
+        {
             let window = dialog.0.window.get();
             if !dialog.0.context.diagnostic {
                 // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison
@@ -203,7 +233,10 @@ impl Dialogs {
             layout_surface: RefCell::new(None),
             updates: updates::Updates::default(),
             cave_preview: cave_preview::Preview::default(),
-            settings_style: matches!(kind, SETTINGS | ABOUT)
+            notices_scroll_drag: Cell::new(None),
+            notices_disabled_owner: Cell::new(false),
+            notices_wheel_delta: Cell::new(0),
+            settings_style: matches!(kind, SETTINGS | ABOUT | NOTICES)
                 .then(|| settings_style::Style::new(kind)),
             window: Cell::new(std::ptr::null_mut()),
             owner,
@@ -228,6 +261,11 @@ impl Dialogs {
         ensure!(!window.is_null(), "Could not open dialog: {}", std::io::Error::last_os_error());
         if let Ok(icons) = crate::icons::Icons::load() {
             icons.set_window(window);
+        }
+        if kind == NOTICES {
+            // SAFETY: The requesting About HWND belongs to this dialog manager and to the UI thread.
+            let owner_was_enabled = unsafe { EnableWindow(owner, 0) } == 0;
+            state.notices_disabled_owner.set(owner_was_enabled);
         }
         let diagnostic = state.context.diagnostic;
         self.windows.push(Dialog(state));
@@ -273,7 +311,7 @@ impl Dialogs {
                 }
                 return true;
             }
-            if matches!(dialog.0.kind, SETTINGS | ABOUT)
+            if matches!(dialog.0.kind, SETTINGS | ABOUT | NOTICES)
                 && message.message == WM_SYSKEYDOWN
                 && message.wParam == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F4 as usize
                 && message.lParam & (1 << 29) != 0
@@ -1322,40 +1360,26 @@ fn clipboard(owner: HWND, value: &str) -> Result<()> {
     }
     result
 }
-fn notices() -> Result<String> {
-    let root = std::env::current_exe()?
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("Application directory unavailable"))?
-        .to_owned();
-    if !root.join("LICENSE").is_file() {
-        return Ok(format!("{}\r\n\r\n{}\r\n\r\n{}\r\n\r\nComplete dependency notices are included with release packages.",include_str!("../../../LICENSE"),include_str!("../../../THIRD-PARTY-NOTICES.md"),include_str!("../assets/fonts/OFL.txt")).replace('\n',"\r\n"));
-    }
-    let mut paths = vec![root.join("LICENSE"), root.join("THIRD-PARTY-NOTICES.md")];
-    fn collect(root: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
-        for entry in fs::read_dir(root)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                collect(&entry.path(), paths)?;
-            } else if kind.is_file() {
-                paths.push(entry.path());
-            }
-        }
-        Ok(())
-    }
-    collect(&root.join("licenses"), &mut paths)?;
-    paths.sort();
-    let mut output = String::new();
-    for path in paths {
-        let remaining = 2_000_000usize.saturating_sub(output.len());
-        let mut bytes = Vec::new();
-        fs::File::open(&path)?.take(remaining as u64 + 1).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= remaining, "Licence notices exceed the display limit");
-        output.push_str(&format!("\r\n{}\r\n\r\n", path.strip_prefix(&root)?.display()));
-        output.push_str(&String::from_utf8(bytes)?);
-    }
-    Ok(output.replace("\r\n", "\n").replace('\n', "\r\n"))
+fn notices() -> String {
+    include_str!("../../../LICENSE").replace("\r\n", "\n").replace('\n', "\r\n")
 }
+
+fn notice_url(id: i32) -> Option<&'static str> {
+    match id {
+        NOTICES_DEPENDENCIES => Some(concat!(
+            "https://github.com/ahjephson/star-rupture-overlay/blob/",
+            env!("OVERLAY_LICENCE_REF"),
+            "/THIRD-PARTY-NOTICES.md"
+        )),
+        NOTICES_FONT => Some(concat!(
+            "https://github.com/ahjephson/star-rupture-overlay/blob/",
+            env!("OVERLAY_LICENCE_REF"),
+            "/crates/wave-overlay/assets/fonts/OFL.txt"
+        )),
+        _ => None,
+    }
+}
+
 /// # Safety
 /// Windows must supply valid parameters for this dialog resource; WM_INITDIALOG receives the
 /// stable State box, which its Dialog owner retains until HWND destruction finishes.
@@ -1380,7 +1404,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
         unsafe {
             SetWindowLongPtrW(window, GWLP_USERDATA, l);
         }
-        if matches!(state.kind, SETTINGS | ABOUT) {
+        if matches!(state.kind, SETTINGS | ABOUT | NOTICES) {
             use windows_sys::Win32::Graphics::Gdi::*;
             // SAFETY: These synchronous messages target owned UI controls/windows; scalar
             // parameters or initialized text/message buffers remain live until the call returns,
@@ -1496,22 +1520,17 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 refresh_about(state);
             }
             NOTICES => {
-                // SAFETY: These synchronous messages target owned UI controls/windows; scalar
-                // parameters or initialized text/message buffers remain live until the call
-                // returns, with no retained Rust pointers.
-                unsafe {
-                    SendDlgItemMessageW(window, 130, EM_SETLIMITTEXT, 2_100_000, 0);
+                // SAFETY: The captionless window copies the accessible title during this call.
+                unsafe { SetWindowTextW(window, desktop::wide("Licence notices").as_ptr()) };
+                notices_scroll::install(state);
+                if let Some(style) = &state.settings_style {
+                    style.install(window);
                 }
-                text(
-                    window,
-                    130,
-                    &notices()
-                        .unwrap_or_else(|error| format!("Could not load licence notices: {error}")),
-                );
+                text(window, NOTICES_TEXT, &notices());
             }
             _ => {}
         }
-        if state.kind == ABOUT {
+        if matches!(state.kind, ABOUT | NOTICES) {
             // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles;
             // native position/style values are scalar, and referenced menu/state objects remain
             // alive through synchronous dispatch.
@@ -1534,7 +1553,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
     // DestroyWindow; the callback borrows it immutably and uses Cell/RefCell for mutation.
     let state = unsafe { &*pointer };
     match message {
-        WM_NCHITTEST if matches!(state.kind, SETTINGS | ABOUT) => {
+        WM_NCHITTEST if matches!(state.kind, SETTINGS | ABOUT | NOTICES) => {
             use windows_sys::Win32::Graphics::Gdi::{PtInRect, ScreenToClient};
             let mut point = POINT {
                 x: l as i16 as i32,
@@ -1557,6 +1576,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 }
             }
             0
+        }
+        WM_MOUSEWHEEL if state.kind == NOTICES => {
+            // SAFETY: The dialog and its edit belong to the same UI thread.
+            unsafe { SendDlgItemMessageW(window, NOTICES_TEXT, message, w, l) };
+            1
         }
         WM_TIMER if state.kind == SETTINGS && w == cave_preview::TIMER => {
             state.cave_preview.poll(window);
@@ -1707,6 +1731,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             let id = (w & 0xffff) as i32;
             let notification = (w >> 16) as u32;
             if id == IDCANCEL {
+                state.restore_notices_owner();
                 // SAFETY: Only this UI/fixture owner destroys its HWND; boxed callback state
                 // remains alive until DestroyWindow completes, and stale handles are validated by
                 // Win32.
@@ -1807,7 +1832,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 (SETTINGS, updates::RELEASE) if !state.context.diagnostic => {
                     state.updates.act(state);
                 }
-                (SETTINGS | ABOUT, SETTINGS_CLOSE) => {
+                (SETTINGS | ABOUT | NOTICES, SETTINGS_CLOSE) => {
                     // SAFETY: The native Close button uses the dialog's usual cancellation path.
                     unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
                 }
@@ -1838,6 +1863,23 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                         Err(value) => error(state, value),
                     }
                 }
+                (NOTICES, NOTICES_DEPENDENCIES | NOTICES_FONT)
+                    if notification == BN_CLICKED && !state.context.diagnostic =>
+                {
+                    if let Some(target) = notice_url(id)
+                        && let Err(value) = desktop::open(window, target)
+                    {
+                        // SAFETY: Windows borrows both NUL-terminated strings only for this call.
+                        unsafe {
+                            MessageBoxW(
+                                window,
+                                desktop::wide(value.to_string()).as_ptr(),
+                                desktop::wide("Licence notices").as_ptr(),
+                                MB_OK | MB_ICONERROR,
+                            );
+                        }
+                    }
+                }
                 (ABOUT, 125 | 126) => {
                     let target = if id == 125 {
                         "https://github.com/ahjephson/star-rupture-overlay"
@@ -1851,7 +1893,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 // SAFETY: Only scalar event data/IDs are queued to the retained UI HWND; no pointer
                 // to a Rust stack value or borrow crosses the asynchronous message boundary.
                 (ABOUT, 127) => unsafe {
-                    PostMessageW(state.owner, OPEN_NOTICES, 0, 0);
+                    PostMessageW(state.owner, OPEN_NOTICES, window as usize, 0);
                 },
                 // SAFETY: Only a dialog handle and command cross the queued message boundary.
                 (ABOUT, 146) if state.context.diagnostics_ready.get() => unsafe {
@@ -1879,6 +1921,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             1
         }
         WM_CLOSE => {
+            state.restore_notices_owner();
             // SAFETY: Only this UI/fixture owner destroys its HWND; boxed callback state remains
             // alive until DestroyWindow completes, and stale handles are validated by Win32.
             unsafe {
@@ -1887,6 +1930,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             1
         }
         WM_NCDESTROY => {
+            state.restore_notices_owner();
             state.window.set(std::ptr::null_mut());
             // SAFETY: This is an owned window on its UI thread; a stored creation-state pointer
             // remains boxed through HWND teardown, and changing native style bits does not transfer

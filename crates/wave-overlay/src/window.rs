@@ -780,15 +780,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             0
         }
         dialogs::OPEN_NOTICES => {
-            // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-thread
-            // access obeys app()'s exclusive-borrow contract and does not let the reference escape.
-            if let Some(context) = unsafe { app(window) }.map(|a| a.dialog_context.clone()) {
-                // SAFETY: The window stores the live boxed App installed at WM_NCCREATE; this UI-
-                // thread access obeys app()'s exclusive-borrow contract and does not let the
-                // reference escape.
-                unsafe {
-                    open_dialog(window, dialogs::NOTICES, context);
-                }
+            let owner = w as HWND;
+            // SAFETY: The queued About handle is validated against the live dialog list.
+            let result = unsafe { app(window) }.map(|a| a.dialogs.open_notices(owner));
+            if let Some(Err(error)) = result {
+                show_error(window, &error.to_string());
             }
             0
         }

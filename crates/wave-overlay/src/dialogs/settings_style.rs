@@ -1,9 +1,10 @@
 //! Paint for the Settings dialog. The native controls own values, input, and accessibility.
 use super::{
     ABOUT, ABOUT_FOOTER, ABOUT_PATH, BASE_ATTACK_PAGE, CAVE_TOGGLE, LAYOUT_CHOICE, LAYOUT_UNDO,
-    MessageKind, REMEMBER_GUEST_PINS, SETTINGS_CLOSE, SETTINGS_FOOTER, SETTINGS_GROUPS,
-    SETTINGS_ICON, SETTINGS_MESSAGE, SETTINGS_NAV, SETTINGS_PAGES, WAVE_SELECT_ALL,
-    WAVE_STAGE_FIELDS, ZIPLINE_HIGHLIGHT, ZIPLINE_PILLAR, ZIPLINE_ROUTES, updates,
+    MessageKind, NOTICES, NOTICES_DEPENDENCIES, NOTICES_FONT, NOTICES_FOOTER, REMEMBER_GUEST_PINS,
+    SETTINGS_CLOSE, SETTINGS_FOOTER, SETTINGS_GROUPS, SETTINGS_ICON, SETTINGS_MESSAGE,
+    SETTINGS_NAV, SETTINGS_PAGES, WAVE_SELECT_ALL, WAVE_STAGE_FIELDS, ZIPLINE_HIGHLIGHT,
+    ZIPLINE_PILLAR, ZIPLINE_ROUTES, updates,
 };
 use crate::{
     desktop::{
@@ -75,6 +76,7 @@ const TOGGLES: &[i32] = &[
 ];
 const COMBOS: &[i32] = &[111, 153, 156, 193, 204, 207, 220, LAYOUT_CHOICE];
 const NUMBER_FIELDS: &[i32] = &[183, 185, 215, 218];
+const NOTICES_BUTTONS: &[i32] = &[NOTICES_DEPENDENCIES, NOTICES_FONT, IDCANCEL, SETTINGS_CLOSE];
 const ABOUT_BUTTONS: &[i32] = &[125, 126, 127, 128, 146, IDCANCEL, SETTINGS_CLOSE];
 
 pub(super) fn is_combo(id: i32) -> bool {
@@ -112,7 +114,7 @@ impl Style {
     }
 
     pub(super) fn install(&self, window: HWND) {
-        let about = self.kind == ABOUT;
+        let settings = !matches!(self.kind, ABOUT | NOTICES);
         for id in TOGGLES
             .iter()
             .chain(COMBOS)
@@ -129,8 +131,9 @@ impl Style {
                 updates::CHECK,
                 updates::RELEASE,
             ])
-            .filter(|_| !about)
-            .chain(ABOUT_BUTTONS.iter().copied().chain([ABOUT_PATH]).filter(|_| about))
+            .filter(|_| settings)
+            .chain(ABOUT_BUTTONS.iter().copied().chain([ABOUT_PATH]).filter(|_| self.kind == ABOUT))
+            .chain(NOTICES_BUTTONS.iter().copied().filter(|_| self.kind == NOTICES))
         {
             // SAFETY: Settings owns these child HWNDs on its UI thread. The boxed dialog state
             // keeps this style live until the dialog and its child subclasses are destroyed.
@@ -143,7 +146,7 @@ impl Style {
                 );
             }
         }
-        if about {
+        if !settings {
             self.refresh(window);
             return;
         }
@@ -262,7 +265,7 @@ impl Style {
         self.update_region(window);
         // SAFETY: The Settings list view is owned by this window and receives scalar colours.
         unsafe {
-            if self.kind != ABOUT {
+            if !matches!(self.kind, ABOUT | NOTICES) {
                 let navigation = GetDlgItem(window, SETTINGS_NAV);
                 let surface = if dark {
                     FRAME
@@ -283,10 +286,10 @@ impl Style {
             } else {
                 0
             };
-            let fields = if self.kind == ABOUT {
-                &[ABOUT_PATH][..]
-            } else {
-                NUMBER_FIELDS
+            let fields: &[i32] = match self.kind {
+                ABOUT => &[ABOUT_PATH],
+                NOTICES => &[],
+                _ => NUMBER_FIELDS,
             };
             for &id in fields {
                 let field = GetDlgItem(window, id);
@@ -321,6 +324,9 @@ impl Style {
                 null_mut(),
                 RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
             );
+        }
+        if self.kind == NOTICES {
+            super::notices_scroll::layout(window, dark);
         }
     }
 
@@ -410,19 +416,19 @@ impl Style {
             return false;
         }
         let mut client = RECT::default();
-        let about = self.kind == ABOUT;
+        let has_sidebar = !matches!(self.kind, ABOUT | NOTICES);
         let mut pane = RECT {
-            left: if about {
-                1
-            } else {
+            left: if has_sidebar {
                 123
+            } else {
+                1
             },
             top: HEADER_BOTTOM,
             right: 421,
-            bottom: if about {
-                ABOUT_FOOTER
-            } else {
-                SETTINGS_FOOTER
+            bottom: match self.kind {
+                ABOUT => ABOUT_FOOTER,
+                NOTICES => NOTICES_FOOTER,
+                _ => SETTINGS_FOOTER,
             },
         };
         // SAFETY: The dialog owns the paint DC. Shapes are bounded by initialized rectangles
@@ -439,31 +445,32 @@ impl Style {
             polygon(dc, &silhouette, FRAME, FRAME);
             pane.right = client.right - 1;
             FillRect(dc, &pane, self.body);
-            let sections: &[i32] = match (about, page) {
-                (true, _) => &[109, 217],
-                (false, 0) => &[57, 109, 133, 158],
-                (false, 1) => &[57, 82, 106, 144],
-                (false, BASE_ATTACK_PAGE) => &[57, 82],
-                (false, 2) => &[57, 79, 101, 138, 162],
-                (false, 3) => &[57, 79, 138, 159, 198],
-                (false, 4) => &[57, 83],
-                (false, 5) => &[57, 75, 92, 109, 126, 145, 187, 219],
-                (false, 6) => &[57, 84, 110, 136, 174],
-                (false, updates::PAGE) => &[57, 86, 111, 136],
+            let sections: &[i32] = match (self.kind, page) {
+                (ABOUT, _) => &[109, 217],
+                (NOTICES, _) => &[],
+                (super::SETTINGS, 0) => &[57, 109, 133, 158],
+                (super::SETTINGS, 1) => &[57, 82, 106, 144],
+                (super::SETTINGS, BASE_ATTACK_PAGE) => &[57, 82],
+                (super::SETTINGS, 2) => &[57, 79, 101, 138, 162],
+                (super::SETTINGS, 3) => &[57, 79, 138, 159, 198],
+                (super::SETTINGS, 4) => &[57, 83],
+                (super::SETTINGS, 5) => &[57, 75, 92, 109, 126, 145, 187, 219],
+                (super::SETTINGS, 6) => &[57, 84, 110, 136, 174],
+                (super::SETTINGS, updates::PAGE) => &[57, 86, 111, 136],
                 _ => &[54],
             };
             for &y in sections {
                 let mut line = RECT {
-                    left: if about {
-                        16
-                    } else {
+                    left: if has_sidebar {
                         134
+                    } else {
+                        16
                     },
                     top: y,
-                    right: if about {
-                        344
-                    } else {
+                    right: if has_sidebar {
                         406
+                    } else {
+                        344
                     },
                     bottom: y,
                 };
@@ -643,7 +650,7 @@ fn frame_points(window: HWND, [width, height]: [i32; 2], kind: u16) -> [POINT; 7
     panel::frame_points(
         [width, height],
         width
-            * if kind == ABOUT {
+            * if matches!(kind, ABOUT | NOTICES) {
                 62
             } else {
                 44

@@ -1,5 +1,7 @@
 //! Native checks and captures using owned windows and isolated preferences.
 use super::*;
+use anyhow::Context as _;
+use std::{fs, path::Path};
 
 /// Exercise owned dialogs and isolated preference files without shell actions or game access.
 pub fn self_test(directory: &Path, paks: Option<&Path>) -> Result<()> {
@@ -654,7 +656,64 @@ pub fn self_test(directory: &Path, paks: Option<&Path>) -> Result<()> {
         String::from_utf16_lossy(&value[..length as usize]) == "Waiting for StarRupture",
         "About did not follow connection changes"
     );
-    dialogs.open(NOTICES, std::ptr::null_mut(), context.clone())?;
+    let notice_open = std::time::Instant::now();
+    dialogs.open_notices(about)?;
+    eprintln!("Licence dialog initialized in {:?}", notice_open.elapsed());
+    for id in [NOTICES_DEPENDENCIES, NOTICES_FONT] {
+        eprintln!("{}", notice_url(id).context("Missing licence link")?);
+    }
+    let notices_window =
+        dialogs.windows.iter().find(|dialog| dialog.0.kind == NOTICES).unwrap().0.window.get();
+    // SAFETY: These handles belong to the fixture, and the Win32 queries use scalar arguments.
+    unsafe {
+        ensure!(
+            GetWindow(notices_window, GW_OWNER) == about,
+            "About does not own the licence dialog"
+        );
+        ensure!(IsWindowEnabled(about) == 0, "About still accepts input behind the licence dialog");
+        ensure!(
+            GetWindowLongW(notices_window, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW == 0,
+            "Licence dialog has its own taskbar entry"
+        );
+    }
+    dialogs.open_notices(about)?;
+    ensure!(
+        dialogs.windows.iter().filter(|dialog| dialog.0.kind == NOTICES).count() == 1,
+        "Licence dialog opened twice"
+    );
+    let expected: Vec<_> = notices().encode_utf16().collect();
+    let mut actual = vec![0; expected.len() + 1];
+    // SAFETY: The dialog is owned by this fixture, and the writable buffer includes a terminator.
+    let length = unsafe {
+        GetDlgItemTextW(notices_window, NOTICES_TEXT, actual.as_mut_ptr(), actual.len() as i32)
+    };
+    ensure!(
+        actual[..length as usize] == expected,
+        "Licence dialog did not display the complete notices"
+    );
+    if dialogs.windows.iter().any(|dialog| {
+        dialog.0.kind == NOTICES
+            && dialog.0.settings_style.as_ref().is_some_and(|style| style.is_dark())
+    }) {
+        notices_scroll::verify(notices_window)?;
+    }
+    capture(notices_window, &directory.join("licence-notices.bmp"))?;
+    // SAFETY: Pressing Close sends a scalar command to the live owned dialog.
+    unsafe {
+        SendMessageW(notices_window, WM_COMMAND, IDCANCEL as usize, 0);
+        ensure!(IsWindow(notices_window) == 0, "Licence dialog did not close");
+        ensure!(IsWindowEnabled(about) != 0, "Closing licence dialog left About disabled");
+    }
+    dialogs.open_notices(about)?;
+    let notices_window =
+        dialogs.windows.iter().find(|dialog| dialog.0.kind == NOTICES).unwrap().0.window.get();
+    // SAFETY: This test owns both windows and exercises the native title-bar close path.
+    unsafe {
+        SendMessageW(notices_window, WM_CLOSE, 0, 0);
+        ensure!(IsWindow(notices_window) == 0, "Licence dialog ignored the close message");
+        ensure!(IsWindowEnabled(about) != 0, "Closing licence dialog left About disabled");
+    }
+    dialogs.prune();
     dialogs.open(EXIT_PROMPT, std::ptr::null_mut(), context)?;
     let prompt =
         dialogs.windows.iter().find(|dialog| dialog.0.kind == EXIT_PROMPT).unwrap().0.window.get();

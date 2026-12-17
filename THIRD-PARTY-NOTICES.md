@@ -4,16 +4,16 @@ First-party project code and app/tray icon artwork are licensed under PolyForm S
 
 | Component | Upstream | Licence | Source-checkout notice location |
 | --- | --- | --- | --- |
-| jmap | https://github.com/trumank/jmap | MIT | third-party/jmap/LICENSE |
-| retoc | https://github.com/trumank/retoc | MIT | third-party/retoc/LICENSE |
-| repak | https://github.com/trumank/repak | MIT OR Apache-2.0 | third-party/repak/LICENSE-MIT and LICENSE-APACHE |
-| bcdec_rs | https://github.com/ScanMountGoat/image_dds | MIT | Exported registry licence in release licenses/ |
-| gospel | https://github.com/trumank/gospel | MIT OR Apache-2.0 | third-party/gospel/LICENSE (MIT) |
-| patternsleuth | https://github.com/trumank/patternsleuth | MIT OR Apache-2.0 | Upstream manifest declaration; standard Apache-2.0 text in third-party/LICENSE-APACHE |
-| ser-hex | https://github.com/trumank/ser-hex | MIT OR Apache-2.0 | Both upstream licence texts retained |
-| Oxanium | https://github.com/sevmeyer/oxanium | SIL OFL1.1 | crates/wave-overlay/assets/fonts/OFL.txt |
+| jmap | https://github.com/trumank/jmap | MIT | [MIT notice](third-party/jmap/LICENSE) |
+| retoc | https://github.com/trumank/retoc | MIT | [MIT notice](third-party/retoc/LICENSE) |
+| repak | https://github.com/trumank/repak | MIT OR Apache-2.0 | [MIT notice](third-party/repak/LICENSE-MIT) and [Apache-2.0 notice](third-party/repak/LICENSE-APACHE) |
+| bcdec_rs | https://github.com/ScanMountGoat/image_dds | MIT | [Registry notices](licenses/registry/bcdec_rs-0.2.1/) |
+| gospel | https://github.com/trumank/gospel | MIT OR Apache-2.0 | [MIT notice](third-party/gospel/LICENSE) |
+| patternsleuth | https://github.com/trumank/patternsleuth | MIT OR Apache-2.0 | Upstream manifest declaration; [standard Apache-2.0 text](third-party/LICENSE-APACHE) |
+| ser-hex | https://github.com/trumank/ser-hex | MIT OR Apache-2.0 | [MIT notice](third-party/ser-hex/LICENSE-MIT) and [Apache-2.0 notice](third-party/ser-hex/LICENSE-APACHE) |
+| Oxanium | https://github.com/sevmeyer/oxanium | SIL OFL1.1 | [Font licence](crates/wave-overlay/assets/fonts/OFL.txt) |
 
-Selected source revisions, file hashes and local adaptations are recorded in [third-party/VENDOR.json](https://github.com/ahjephson/star-rupture-overlay/blob/main/third-party/VENDOR.json) and [dependency review](https://github.com/ahjephson/star-rupture-overlay/blob/main/docs/DEPENDENCIES.md). The retained patternsleuth source declares its dual licence in its exact-revision Cargo manifest. Its notice location is listed above.
+Selected source revisions, file hashes and local adaptations are recorded in [third-party/VENDOR.json](third-party/VENDOR.json) and [dependency review](docs/DEPENDENCIES.md). The retained patternsleuth source declares its dual licence in its exact-revision Cargo manifest. Its notice location is listed above.
 
 Registry dependencies are pinned in Cargo.lock. For crate archives omitting licence files, exact upstream source copies, URLs and hashes are retained under licenses/registry. These notices are included when exporting the reachable dependency graph. The standard Apache-2.0 text is not a replacement for an upstream copyright notice where one exists.
 

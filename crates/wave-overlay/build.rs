@@ -41,19 +41,21 @@ fn main() {
     assert!(version.bytes().all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c)));
     println!("cargo:rustc-env=OVERLAY_APP_VERSION={version}");
     println!("cargo:rerun-if-env-changed=OVERLAY_RELEASE_TAG");
-    let label = match env::var("OVERLAY_RELEASE_TAG") {
+    let (label, licence_ref) = match env::var("OVERLAY_RELEASE_TAG") {
         Ok(tag) => {
             assert_eq!(tag, format!("v{version}"), "Release tag and overlay version differ");
-            if version.split('+').next().is_some_and(|value| value.contains('-')) {
+            let label = if version.split('+').next().is_some_and(|value| value.contains('-')) {
                 "Pre-release build"
             } else {
                 "Release build"
-            }
+            };
+            (label, tag)
         }
-        Err(env::VarError::NotPresent) => "Development build",
+        Err(env::VarError::NotPresent) => ("Development build", "main".into()),
         Err(error) => panic!("Invalid release tag environment: {error}"),
     };
     println!("cargo:rustc-env=OVERLAY_BUILD_LABEL={label}");
+    println!("cargo:rustc-env=OVERLAY_LICENCE_REF={licence_ref}");
 
     println!("cargo:rerun-if-changed=assets/icon/app.ico");
     println!("cargo:rerun-if-changed=assets/icon/app.rc");
