@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.1
+
+Supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**, on Windows x64.
+
+- If the overlay cannot read your preferences at startup, it explains the problem and opens with default settings.
+- If Settings cannot save your preferences, it keeps your edits so you can try again. Both error dialogs let you copy the details for support.
+- Licence notices open faster in a dialog within About. The licence text scrolls with the mouse wheel, and links open the third-party notices and font licence for the installed release.
+
 ## 1.6.0
 
 Supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**, on Windows x64.
