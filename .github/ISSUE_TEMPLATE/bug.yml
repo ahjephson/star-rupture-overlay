@@ -4,17 +4,57 @@ body:
   - type: markdown
     attributes:
       value: Check the troubleshooting guide and existing issues first. Keep saves, settings, caches, extracted assets and memory dumps private.
-  - type: input
+  - type: dropdown
     id: overlay
     attributes:
       label: Overlay version
-      description: Find this in About from the tray menu.
+      description: Select the version shown in About in the overlay's tray menu.
+      # Updated by the Sync bug report versions workflow.
+      options:
+        - '1.6.1'
+        - '1.6.0'
+        - '1.5.0'
+        - '1.4.1'
+        - '1.4.0'
+        - '1.3.1'
+        - '1.3.0'
+        - '1.2.1'
+        - '1.2.0'
+        - '1.1.2'
+        - '1.1.1'
+        - '1.1.0'
+        - '1.1.0-update3.1'
+        - '1.0.0'
     validations:
       required: true
   - type: input
     id: game
     attributes:
       label: StarRupture version
+  - type: dropdown
+    id: display-mode
+    attributes:
+      label: StarRupture display mode
+      description: Select the display mode the game was using when the problem happened.
+      options:
+        - Windowed
+        - Borderless
+        - Fullscreen
+        - Not applicable (the game was closed)
+    validations:
+      required: true
+  - type: dropdown
+    id: session-type
+    attributes:
+      label: Play mode
+      description: Select how you were playing when the problem happened.
+      options:
+        - Single-player
+        - Multiplayer host
+        - Multiplayer guest (including dedicated servers)
+        - No world loaded
+    validations:
+      required: true
   - type: textarea
     id: behavior
     attributes:
@@ -25,5 +65,11 @@ body:
   - type: textarea
     id: details
     attributes:
-      label: Support details
-      description: Paste About > Copy support details. Check screenshots for personal information before attaching them.
+      label: Diagnostics or support details
+      description: |
+        While the problem is happening, choose **Save diagnostics** from the overlay's tray menu or About. Open the saved text report and paste it here.
+        If Save diagnostics is unavailable, use **About → Copy support details** and paste that text. If the overlay will not open, say so and paste any error message you saw.
+        Check reports and screenshots for personal information before sharing.
+      render: text
+    validations:
+      required: true

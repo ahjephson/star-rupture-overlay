@@ -43,6 +43,8 @@ If the asset upload is interrupted, rerun the draft job for the same tag. It res
 
 Review the downloaded archive, checksums, release notes and supported public game version. Public release notes describe the features, improvements and fixes included in the release. Keep verification results, CI links, test counts, commit provenance and preparation instructions in the internal acceptance record. Put material user-facing requirements and known product limitations in the compatibility or support documentation. Publishing the draft requires explicit owner approval; draft preparation never publishes it.
 
+Publishing a GitHub release runs **Sync bug report versions** to update the bug form on main from published release tags. To refresh the list manually, dispatch that workflow from main.
+
 ## Workflow security
 
 GitHub recommends full commit pins for third-party actions; the checkout/upload/download steps use reviewed official action SHAs. See [GitHub secure-use guidance](https://docs.github.com/en/actions/reference/security/secure-use). Inputs are passed through environment variables and version-validated before shell use. PR checks use read-only repository permissions.

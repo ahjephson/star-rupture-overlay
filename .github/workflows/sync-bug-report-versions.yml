@@ -1,0 +1,40 @@
+name: Sync bug report versions
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sync-bug-report-versions
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Update the issue form from published releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $response = gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list published releases.' }
+          $pages = ($response -join "`n") | ConvertFrom-Json -NoEnumerate
+          $tags = @($pages | ForEach-Object { $_ } | Where-Object { !$_.draft -and $_.published_at } | Sort-Object published_at -Descending | ForEach-Object tag_name)
+          ./scripts/Sync-BugReportVersions.ps1 -Tags $tags
+          $form = '.github/ISSUE_TEMPLATE/bug.yml'
+          if (!(git status --porcelain -- $form)) { return }
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit --only -m 'Sync bug report release versions' -- $form
+          if ($LASTEXITCODE -ne 0) { throw 'Could not commit the issue form update.' }
+          git push origin HEAD:refs/heads/main
+          if ($LASTEXITCODE -ne 0) { throw 'Could not push the issue form update. Rerun the workflow on main.' }
