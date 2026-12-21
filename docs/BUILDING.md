@@ -12,13 +12,16 @@ Use Windows with the Rust toolchain pinned in [rust-toolchain.toml](../rust-tool
 ./scripts/Install-QualityTools.ps1
 ./scripts/Test-Dependencies.ps1
 ./scripts/Test-PublicContent.ps1
-./scripts/Build.ps1 -OutputDirectory local/candidate
-./scripts/Package-Release.ps1 -BuildDirectory local/candidate
+./scripts/Build.ps1
+$candidate = Join-Path local/test-builds (Get-Content local/test-builds/latest.txt -Raw)
+./scripts/Package-Release.ps1 -BuildDirectory $candidate
 ```
 
-Build.ps1 checks formatting, strict Clippy, workspace tests and vendor hashes. It requires a fresh output directory and leaves the running app unchanged. Use `-Offline` with cached dependencies, or `-ToolchainDirectory PATH` for the pinned local toolchain. Packaging requires a clean checkout by default; `-AllowUncommitted` marks development archives. [Release preparation](RELEASING.md) and [deployment](DEPLOYMENT.md) describe the separate packaging and activation steps.
+Build.ps1 checks formatting, strict Clippy, workspace tests and vendor hashes. By default, it keeps the latest successful test build in `local/test-builds` and removes older managed builds after the new one succeeds. Any older build still running is kept until a later build. Use `-OutputDirectory` with a fresh folder to retain a separate build for release packaging. Keep ZIP and MSIX packages in their own output folders. Use `-Offline` with cached dependencies, or `-ToolchainDirectory PATH` for the pinned local toolchain. Packaging requires a clean checkout by default; `-AllowUncommitted` marks development archives. [Release preparation](RELEASING.md) and [deployment](DEPLOYMENT.md) describe the separate packaging and activation steps.
 
 Build.ps1 uses the highest stable tag reachable from the checkout. A commit at that tag uses its version. Later commits use the next minor with a commit-count suffix, such as `1.3.0-dev.16`. Use `-VersionIncrement Patch` or `-VersionIncrement Major` to test a different release increment. Fetch tags and use a full Git checkout to match CI. Direct Cargo invocations use the Cargo package version as a fallback.
+
+On local runs, Build.ps1 and Test.ps1 remove their temporary Cargo build output when they finish. An explicitly configured CARGO_TARGET_DIR and the GitHub Actions cache are kept for reuse. Direct Cargo commands manage their own output.
 
 Recipe setup uses built-in Rust code to prepare assets offline from the supported installed game. A loaded world supplies the native type schema; the app discovers the archives and maintains its local asset cache. The recipe diagnostics below cover finite setup, cancellation, rendering and live reader checks. All generated data belongs in ignored local storage.
 
@@ -50,7 +53,7 @@ Workspace lint inheritance denies undocumented unsafe blocks and missing public 
 
 Windows CI checks formatting, Clippy, workspace tests, a development build, dependency policy and vendor/font/icon hashes on pushes to main and update3. It caches Cargo downloads and development build output. Successful main builds save caches for later runs.
 
-For full verification, build and package in a fresh ignored output folder, then run Test-Release.ps1 against the ZIP. The **Windows package verification** workflow runs these checks manually and when dependency, build, packaging, workflow, asset or licence files change. It tests the app's own hidden native window, renderer, archive rejection, installation, upgrade and rollback without a game or elevated privileges. Its candidate ZIP and checksum are retained for two days. Run this workflow before release preparation and for source changes that need native package diagnostics.
+For full verification, build and package in a fresh ignored output folder, then run `Test-Release.ps1` against the ZIP. Release tests delete their unpacked copies and diagnostics when they finish. Pass `-KeepResults` to retain native screenshots and logs. The **Windows package verification** workflow runs these checks manually and when dependency, build, packaging, workflow, asset or licence files change. It tests the app's own hidden native window, renderer, archive rejection, installation, upgrade and rollback without a game or elevated privileges. Its candidate ZIP and checksum are retained for two days. Run this workflow before release preparation and for source changes that need native package diagnostics.
 
 Reader/timing changes also need bounded live verification against the supported build before a release. Report the live checks actually performed and their limitations. With the game running, the candidate's `--self-test-reader ABSOLUTE-PRIVATE-DIRECTORY` performs 24 validated observations and stops. The optional `scripts/Test-ReaderLifecycle.ps1` additionally tests GUI startup/duplicates/shutdown; exit other overlay instances before that lifecycle test. Keep raw results local.
 

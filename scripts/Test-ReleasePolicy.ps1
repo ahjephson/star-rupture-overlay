@@ -1,5 +1,6 @@
 # Finite policy and Git-ancestry fixtures. No network access or production refs are changed.
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'Common.ps1')
 . (Join-Path $PSScriptRoot 'Version.ps1')
 $cases=0
 foreach($case in @(
@@ -32,7 +33,8 @@ foreach($case in @(
 function Must-Reject([scriptblock]$Action){$rejected=$false;try{& $Action|Out-Null}catch{$rejected=$true};if(-not $rejected){throw 'Expected release-policy rejection.'}}
 Must-Reject {Get-ReleasePolicy -Tag v1.1.0-update3.1 -Branch update3 -Version 1.1.0-update3.2};$cases++
 $fixture=Join-Path (Join-Path $PSScriptRoot '../local') ('release-policy-'+[guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $fixture|Out-Null
+Assert-LocalOutputPath $fixture
+New-Item -ItemType Directory -Path $fixture -Force|Out-Null
 Push-Location $fixture
 try{
     & git init -q; if($LASTEXITCODE -ne 0){throw 'Fixture initialization failed.'}
@@ -80,7 +82,10 @@ try{
     if ($LASTEXITCODE -ne 0) { throw 'Fixture commit failed.' }
     if ((Get-OverlayVersion) -cne '1.2.0-dev.1') { throw 'The next stable tag did not reset the development version.' }
     $cases++
-}finally{Pop-Location}
+} finally {
+    Pop-Location
+    Remove-LocalOutput $fixture
+}
 @{status='passed';cases=$cases;networkUsed=$false;productionRefsChanged=$false}|ConvertTo-Json -Compress
 # Expected Git failures above are assertions, not the script result.
 $global:LASTEXITCODE = 0
