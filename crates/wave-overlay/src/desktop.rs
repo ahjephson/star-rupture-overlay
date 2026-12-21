@@ -1,7 +1,7 @@
 //! User-scoped shell integration for Windows startup and desktop shortcuts.
 pub(crate) mod panel;
 mod startup;
-pub(crate) use startup::Registration as StartupRegistration;
+pub(crate) use startup::{Registration as StartupRegistration, has_package_identity};
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{

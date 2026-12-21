@@ -11,7 +11,7 @@ use windows_sys::Win32::{
     Foundation::ERROR_INSUFFICIENT_BUFFER, Storage::Packaging::Appx::GetCurrentPackageFullName,
 };
 
-pub(super) fn has_package_identity() -> bool {
+pub(crate) fn has_package_identity() -> bool {
     let mut length = 0;
     // SAFETY: The length is writable and a null buffer requests its required size.
     unsafe {

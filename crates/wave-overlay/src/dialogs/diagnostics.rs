@@ -11,6 +11,7 @@ pub fn self_test(directory: &Path, paks: Option<&Path>) -> Result<()> {
     // identity themselves, and neither dereference Rust memory nor transfer ownership.
     let foreground = unsafe { GetForegroundWindow() };
     let context = Context::diagnostic(directory.join("preferences.json"));
+    check_startup_warning(directory, context.clone())?;
     let mut dialogs = Dialogs::default();
     dialogs.open(SETTINGS, std::ptr::null_mut(), context.clone())?;
     let window = dialogs.windows[0].0.window.get();
@@ -559,10 +560,15 @@ pub fn self_test(directory: &Path, paks: Option<&Path>) -> Result<()> {
         SendMessageW(disabled_window, WM_COMMAND, IDCANCEL as usize, 0);
     }
     ensure!(!context.preferences.get().recipe_tracker.enabled, "Cancel enabled the tracker");
-    let blocked = directory.join("blocked");
-    fs::create_dir_all(&blocked)?;
+    let blocked = directory.join("blocked-preferences.json");
+    let original = fs::read(&context.preferences_path)?;
+    fs::write(&blocked, &original)?;
+    let original_permissions = fs::metadata(&blocked)?.permissions();
+    let mut permissions = original_permissions.clone();
+    permissions.set_readonly(true);
+    fs::set_permissions(&blocked, permissions)?;
     let mut failure = context.clone();
-    failure.preferences_path = blocked;
+    failure.preferences_path = blocked.clone();
     dialogs.open(SETTINGS, std::ptr::null_mut(), failure)?;
     let window = dialogs.windows[0].0.window.get();
     // SAFETY: These synchronous messages target owned UI controls/windows; scalar parameters or
@@ -576,16 +582,65 @@ pub fn self_test(directory: &Path, paks: Option<&Path>) -> Result<()> {
     // SAFETY: These Win32 queries use scalar values or borrowed handles, validate native handle
     // identity themselves, and neither dereference Rust memory nor transfer ownership.
     ensure!(unsafe { IsWindow(window) } != 0, "Save failure closed Settings");
-    let mut value = [0u16; 512];
+    let support = support_details(&context.connection.borrow(), &context.preferences_diagnostics);
     ensure!(
-        // SAFETY: These synchronous messages target owned UI controls/windows; scalar parameters or
-        // initialized text/message buffers remain live until the call returns, with no retained
-        // Rust pointers.
-        unsafe {
-            GetDlgItemTextW(window, SETTINGS_MESSAGE, value.as_mut_ptr(), value.len() as i32)
-        } > 0,
-        "Save failure did not show an error"
+        support
+            .contains("Last settings save failure this session: The settings file is read-only."),
+        "The read-only preflight failure did not reach support details"
     );
+    ensure!(!support.contains("blocked"), "Support details included a settings path");
+    dialogs.open_save_error(window)?;
+    let error_dialog = dialogs
+        .windows
+        .iter()
+        .find(|dialog| dialog.0.kind == PREFERENCES_WARNING)
+        .context("Save error did not open a dialog")?;
+    let error_window = error_dialog.0.window.get();
+    let mut value = [0u16; 512];
+    // SAFETY: The fixture owns Settings, its warning and the writable text buffer.
+    let length = unsafe {
+        ensure!(
+            GetWindow(error_window, GW_OWNER) == window,
+            "Settings does not own the save error"
+        );
+        ensure!(IsWindowEnabled(window) == 0, "Settings stayed interactive behind the save error");
+        ensure!(
+            IsWindowEnabled(GetDlgItem(error_window, PREFERENCES_WARNING_COPY)) != 0,
+            "Copy error is unavailable"
+        );
+        GetDlgItemTextW(
+            error_window,
+            PREFERENCES_WARNING_DETAIL,
+            value.as_mut_ptr(),
+            value.len() as i32,
+        )
+    };
+    let expected = "The settings file is read-only.";
+    ensure!(
+        String::from_utf16_lossy(&value[..length as usize]) == expected,
+        "The save dialog did not explain the read-only file"
+    );
+    let copy =
+        error_dialog.0.warning.borrow().as_ref().context("Missing save warning")?.copy_text();
+    ensure!(copy.ends_with(expected), "Copy error lost the save failure text");
+    capture(error_window, &directory.join("settings-preferences-error.bmp"))?;
+    // SAFETY: These scalar commands exercise Back to Settings on the owned warning.
+    unsafe {
+        SendMessageW(error_window, WM_COMMAND, IDCANCEL as usize, 0);
+        ensure!(IsWindow(error_window) == 0, "Back to Settings did not dismiss the save error");
+        ensure!(IsWindowEnabled(window) != 0, "Settings remained disabled after the warning");
+        ensure!(
+            SendDlgItemMessageW(window, 111, CB_GETCURSEL, 0, 0) == 1,
+            "Save error discarded the selection"
+        );
+    }
+    ensure!(fs::read(&blocked)? == original, "The blocked save changed the original file");
+    ensure!(
+        !blocked.with_extension(format!("{}.tmp", std::process::id())).exists(),
+        "The blocked save created a temporary preferences file"
+    );
+    fs::set_permissions(&blocked, original_permissions)?;
+    fs::remove_file(&blocked)?;
     ensure!(
         context.preferences.get().game_exit == GameExit::Exit,
         "Failed save changed preferences"
@@ -803,6 +858,102 @@ fn check_settings_header(dialogs: &mut Dialogs, context: &Context) -> Result<()>
     // SAFETY: Windows validates the diagnostic handle after the close message.
     ensure!(unsafe { IsWindow(window) } == 0, "Alt+F4 did not close Settings");
     Ok(())
+}
+
+fn check_startup_warning(directory: &Path, context: Context) -> Result<()> {
+    struct Fixture {
+        state: Box<State>,
+        output: PathBuf,
+        result: Option<Result<()>>,
+    }
+
+    /// # Safety
+    /// WM_INITDIALOG passes the live fixture below. All other messages retain their Win32 parameters.
+    unsafe extern "system" fn capture_warning(
+        window: HWND,
+        message: u32,
+        w: usize,
+        l: isize,
+    ) -> isize {
+        if message == WM_INITDIALOG {
+            // SAFETY: The synchronous modal call keeps the fixture and its boxed State live.
+            let fixture = unsafe { &mut *(l as *mut Fixture) };
+            let state = std::ptr::from_mut(fixture.state.as_mut()) as isize;
+            // SAFETY: The regular callback initializes this HWND with the fixture's stable State.
+            unsafe { procedure(window, message, w, state) };
+            fixture.result = Some((|| {
+                use windows_sys::Win32::UI::HiDpi::{
+                    AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                    GetWindowDpiAwarenessContext,
+                };
+                // SAFETY: Read the live startup dialog's DPI context without changing it.
+                let native_dpi = unsafe {
+                    AreDpiAwarenessContextsEqual(
+                        GetWindowDpiAwarenessContext(window),
+                        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                    )
+                };
+                ensure!(native_dpi != 0, "Startup preferences dialog used bitmap scaling");
+                let mut value = [0u16; 128];
+                // SAFETY: The modal dialog owns the detail control and the buffer is writable.
+                let length = unsafe {
+                    GetDlgItemTextW(
+                        window,
+                        PREFERENCES_WARNING_DETAIL,
+                        value.as_mut_ptr(),
+                        value.len() as i32,
+                    )
+                };
+                let detail = String::from_utf16_lossy(&value[..length as usize]);
+                ensure!(
+                    detail.starts_with("Could not read preferences\r\n")
+                        && detail.ends_with(" (Windows error 5)")
+                        && !detail.contains("(os error 5)")
+                        && !detail.contains("\r\n (Windows"),
+                    "Startup warning lost the Windows message or code"
+                );
+                let copy = fixture
+                    .state
+                    .warning
+                    .borrow()
+                    .as_ref()
+                    .context("Missing startup warning")?
+                    .copy_text();
+                ensure!(copy.ends_with(&detail), "Copy error lost the Windows message");
+                capture(window, &fixture.output)
+            })());
+            // SAFETY: Exercise the normal Continue action on the live modal dialog.
+            unsafe { SendMessageW(window, WM_COMMAND, IDCANCEL as usize, 0) };
+            return 0;
+        }
+        // SAFETY: All other modal messages are forwarded to the regular callback unchanged.
+        unsafe { procedure(window, message, w, l) }
+    }
+
+    let mut fixture = Fixture {
+        state: State::new(PREFERENCES_WARNING, std::ptr::null_mut(), context),
+        output: directory.join("preferences-startup-warning.bmp"),
+        result: None,
+    };
+    let error = anyhow::Error::new(std::io::Error::from_raw_os_error(5))
+        .context("Could not read preferences");
+    let detail = preferences::Failure::from_error(&error).detail(&error);
+    fixture.state.warning.replace(Some(PreferencesWarning::load(detail)));
+    // SAFETY: The fixture remains on this thread until the dialog returns.
+    let result = unsafe {
+        DialogBoxParamW(
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::without_provenance(PREFERENCES_WARNING as usize),
+            std::ptr::null_mut(),
+            Some(capture_warning),
+            std::ptr::from_mut(&mut fixture) as isize,
+        )
+    };
+    ensure!(
+        result == IDCANCEL as isize && fixture.state.window.get().is_null(),
+        "Startup warning did not close cleanly"
+    );
+    fixture.result.context("Startup warning did not initialize")?
 }
 
 pub(crate) fn capture(window: HWND, path: &Path) -> Result<()> {

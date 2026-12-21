@@ -1,14 +1,20 @@
 //! Per-user preferences are initialized on first launch and updated through Settings.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt};
 use std::{
+    cell::Cell,
+    fmt::{self, Write as _},
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+use windows_sys::Win32::{
+    Foundation::ERROR_SHARING_VIOLATION,
+    Storage::FileSystem::{
+        DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING,
+        MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,16 +412,97 @@ pub fn parse_shortcut(value: &str) -> Result<(u16, u16)> {
     .validate()?;
     Ok((key, modifiers))
 }
+#[derive(Clone, Copy, Debug)]
+struct IoStage(&'static str);
+
+const SETTINGS_IN_USE: &str = "The settings file is in use. Try again after closing it.";
+
+impl fmt::Display for IoStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Failure {
+    stage: Option<IoStage>,
+    windows_code: Option<i32>,
+}
+
+impl Failure {
+    pub(crate) fn from_error(error: &anyhow::Error) -> Self {
+        Self {
+            stage: error.downcast_ref::<IoStage>().copied(),
+            windows_code: error
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::raw_os_error),
+        }
+    }
+
+    pub(crate) fn detail(self, error: &anyhow::Error) -> String {
+        let summary = error.to_string();
+        let Some(code) = self.windows_code else {
+            return summary;
+        };
+        if self.stage.is_some_and(|stage| stage.0 == SETTINGS_IN_USE) {
+            return format!("{summary} (Windows error {code})");
+        }
+
+        let system_error = std::io::Error::from_raw_os_error(code).to_string();
+        let message = system_error
+            .strip_suffix(&format!(" (os error {code})"))
+            .unwrap_or(&system_error)
+            .trim_end_matches('.');
+        if summary == system_error {
+            format!("{message} (Windows error {code})")
+        } else {
+            format!("{summary}\r\n{message} (Windows error {code})")
+        }
+    }
+
+    pub(crate) fn windows_code(self) -> Option<i32> {
+        self.windows_code
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Diagnostics {
+    pub load: Cell<Option<Failure>>,
+    pub save: Cell<Option<Failure>>,
+}
+
+impl Diagnostics {
+    pub(crate) fn append(&self, output: &mut String) {
+        let install = if crate::desktop::has_package_identity() {
+            "MSIX"
+        } else {
+            "Unpackaged"
+        };
+        let _ = write!(output, "\r\nInstallation: {install}");
+        for (action, failure) in [("load", self.load.get()), ("save", self.save.get())] {
+            if let Some(failure) = failure {
+                let _ = write!(output, "\r\nLast settings {action} failure this session");
+                if let Some(stage) = failure.stage {
+                    let _ = write!(output, ": {stage}");
+                }
+                if let Some(code) = failure.windows_code() {
+                    let _ = write!(output, " (Windows error {code})");
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error).context(IoStage("Could not open settings")),
     };
     let mut bytes = Vec::new();
-    file.take(4097).read_to_end(&mut bytes)?;
+    file.take(4097).read_to_end(&mut bytes).context(IoStage("Could not read settings"))?;
     ensure!(bytes.len() <= 4096, "Settings file exceeds its size limit");
-    Ok(Some(serde_json::from_slice(&bytes)?))
+    Ok(Some(serde_json::from_slice(&bytes).context(IoStage("Could not decode settings"))?))
 }
 
 pub fn load(path: &Path) -> Result<Preferences> {
@@ -471,21 +558,56 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     write_json_with_flags(path, value, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
 }
 
+fn check_settings_destination(path: &Path) -> Result<()> {
+    let destination = match fs::metadata(path) {
+        Ok(destination) => destination,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context(IoStage("Could not check the settings file")),
+    };
+    if !destination.is_file() {
+        return Err(anyhow::Error::msg(IoStage("The settings location is not a file.")));
+    }
+    if destination.permissions().readonly() {
+        return Err(anyhow::Error::msg(IoStage("The settings file is read-only.")));
+    }
+
+    // Ask for rename/delete access without changing the file. Only a sharing violation
+    // is conclusive here. The atomic rename still checks permissions and late changes.
+    if let Err(error) = OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(path)
+        && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+    {
+        return Err(error).context(IoStage(SETTINGS_IN_USE));
+    }
+    Ok(())
+}
+
 fn write_json_with_flags(path: &Path, value: &impl Serialize, flags: u32) -> Result<()> {
+    if flags & MOVEFILE_REPLACE_EXISTING != 0 {
+        check_settings_destination(path)?;
+    }
     let parent = path.parent().context("Settings directory unavailable")?;
-    fs::create_dir_all(parent)?;
+    fs::create_dir_all(parent).context(IoStage("Could not create settings directory"))?;
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .context(IoStage("Could not create temporary settings file"))?;
     let result = (|| -> Result<()> {
-        file.write_all(&serde_json::to_vec_pretty(value)?)?;
-        file.sync_all()?;
+        file.write_all(&serde_json::to_vec_pretty(value)?)
+            .context(IoStage("Could not write temporary settings file"))?;
+        file.sync_all().context(IoStage("Could not flush temporary settings file"))?;
         drop(file);
         let from: Vec<_> = temporary.as_os_str().encode_wide().chain([0]).collect();
         let to: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: Both paths are terminated UTF-16 buffers retained through the call; flags
         // operate only on the owned temporary and explicitly selected destination file.
         if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
-            return Err(std::io::Error::last_os_error()).context("Could not publish preferences");
+            return Err(std::io::Error::last_os_error())
+                .context(IoStage("Could not publish preferences"));
         }
         Ok(())
     })();
@@ -598,6 +720,32 @@ mod tests {
             assert_eq!(load(&path).unwrap(), settings);
         }
         let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+        let original = fs::read(&path).unwrap();
+        let original_permissions = fs::metadata(&path).unwrap().permissions();
+        let mut permissions = original_permissions.clone();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        let read_only = save(&path, Preferences::default()).unwrap_err();
+        assert_eq!(read_only.to_string(), "The settings file is read-only.");
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!temporary.exists());
+        fs::set_permissions(&path, original_permissions).unwrap();
+
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        let locked = save(&path, Preferences::default()).unwrap_err();
+        assert!(locked.to_string().contains("settings file is in use"));
+        assert_eq!(
+            Failure::from_error(&locked).windows_code(),
+            Some(ERROR_SHARING_VIOLATION as i32)
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!temporary.exists());
+        drop(held);
+        save(&path, Preferences::default()).unwrap();
         fs::write(&temporary, b"occupied").unwrap();
         assert!(
             save(

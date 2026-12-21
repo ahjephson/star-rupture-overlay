@@ -186,10 +186,12 @@ pub(super) fn report(app: &App) -> Option<String> {
         ("Rail tooltip", settings.rail_tooltip.enabled),
     ];
     let mut report = format!(
-        "StarRupture Overlay diagnostics\r\n\r\nOverlay version: {}\r\nOverlay revision: {}\r\nGame version: {game}\r\nSession role: {role}\r\nConnection: {connection}\r\n\r\nEnabled features\r\n",
+        "StarRupture Overlay diagnostics\r\n\r\nOverlay version: {}\r\nOverlay revision: {}\r\nGame version: {game}\r\nSession role: {role}\r\nConnection: {connection}",
         env!("OVERLAY_APP_VERSION"),
         env!("OVERLAY_REVISION"),
     );
+    app.dialog_context.preferences_diagnostics.append(&mut report);
+    report.push_str("\r\n\r\nEnabled features\r\n");
     let mut any = false;
     for ((panel, enabled), state) in panels.into_iter().zip(states) {
         if enabled {

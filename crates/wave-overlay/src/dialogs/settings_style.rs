@@ -1,10 +1,11 @@
 //! Paint for the Settings dialog. The native controls own values, input, and accessibility.
 use super::{
     ABOUT, ABOUT_FOOTER, ABOUT_PATH, BASE_ATTACK_PAGE, CAVE_TOGGLE, LAYOUT_CHOICE, LAYOUT_UNDO,
-    MessageKind, NOTICES, NOTICES_DEPENDENCIES, NOTICES_FONT, NOTICES_FOOTER, REMEMBER_GUEST_PINS,
-    SETTINGS_CLOSE, SETTINGS_FOOTER, SETTINGS_GROUPS, SETTINGS_ICON, SETTINGS_MESSAGE,
-    SETTINGS_NAV, SETTINGS_PAGES, WAVE_SELECT_ALL, WAVE_STAGE_FIELDS, ZIPLINE_HIGHLIGHT,
-    ZIPLINE_PILLAR, ZIPLINE_ROUTES, updates,
+    MessageKind, NOTICES, NOTICES_DEPENDENCIES, NOTICES_FONT, NOTICES_FOOTER, PREFERENCES_WARNING,
+    PREFERENCES_WARNING_COPY, PREFERENCES_WARNING_DETAIL, PREFERENCES_WARNING_FEEDBACK,
+    PREFERENCES_WARNING_FOOTER, REMEMBER_GUEST_PINS, SETTINGS_CLOSE, SETTINGS_FOOTER,
+    SETTINGS_GROUPS, SETTINGS_ICON, SETTINGS_MESSAGE, SETTINGS_NAV, SETTINGS_PAGES,
+    WAVE_SELECT_ALL, WAVE_STAGE_FIELDS, ZIPLINE_HIGHLIGHT, ZIPLINE_PILLAR, ZIPLINE_ROUTES, updates,
 };
 use crate::{
     desktop::{
@@ -114,7 +115,7 @@ impl Style {
     }
 
     pub(super) fn install(&self, window: HWND) {
-        let settings = !matches!(self.kind, ABOUT | NOTICES);
+        let settings = self.kind == super::SETTINGS;
         for id in TOGGLES
             .iter()
             .chain(COMBOS)
@@ -134,6 +135,11 @@ impl Style {
             .filter(|_| settings)
             .chain(ABOUT_BUTTONS.iter().copied().chain([ABOUT_PATH]).filter(|_| self.kind == ABOUT))
             .chain(NOTICES_BUTTONS.iter().copied().filter(|_| self.kind == NOTICES))
+            .chain(
+                [IDCANCEL, SETTINGS_CLOSE, PREFERENCES_WARNING_COPY]
+                    .into_iter()
+                    .filter(|_| self.kind == PREFERENCES_WARNING),
+            )
         {
             // SAFETY: Settings owns these child HWNDs on its UI thread. The boxed dialog state
             // keeps this style live until the dialog and its child subclasses are destroyed.
@@ -265,7 +271,7 @@ impl Style {
         self.update_region(window);
         // SAFETY: The Settings list view is owned by this window and receives scalar colours.
         unsafe {
-            if !matches!(self.kind, ABOUT | NOTICES) {
+            if self.kind == super::SETTINGS {
                 let navigation = GetDlgItem(window, SETTINGS_NAV);
                 let surface = if dark {
                     FRAME
@@ -288,7 +294,7 @@ impl Style {
             };
             let fields: &[i32] = match self.kind {
                 ABOUT => &[ABOUT_PATH],
-                NOTICES => &[],
+                NOTICES | PREFERENCES_WARNING => &[],
                 _ => NUMBER_FIELDS,
             };
             for &id in fields {
@@ -388,14 +394,23 @@ impl Style {
             let (brush, background) = match message {
                 WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => (self.field, FIELD),
                 _ if matches!(id, 183 | 185 | 215 | 218 | ABOUT_PATH) => (self.field, FIELD),
-                _ if matches!(id, 140 | SETTINGS_ICON | SETTINGS_CLOSE | SETTINGS_MESSAGE) => {
+                _ if matches!(
+                    id,
+                    140 | SETTINGS_ICON
+                        | SETTINGS_CLOSE
+                        | SETTINGS_MESSAGE
+                        | PREFERENCES_WARNING_FEEDBACK
+                ) =>
+                {
                     (self.frame, FRAME)
                 }
                 _ => (self.body, BODY),
             };
             let ink = if IsWindowEnabled(control) == 0 {
                 DISABLED
-            } else if id == SETTINGS_MESSAGE {
+            } else if self.kind == PREFERENCES_WARNING && id == PREFERENCES_WARNING_DETAIL {
+                ERROR
+            } else if matches!(id, SETTINGS_MESSAGE | PREFERENCES_WARNING_FEEDBACK) {
                 match message_kind {
                     MessageKind::Confirmation => CONFIRMATION,
                     MessageKind::Error => ERROR,
@@ -416,7 +431,7 @@ impl Style {
             return false;
         }
         let mut client = RECT::default();
-        let has_sidebar = !matches!(self.kind, ABOUT | NOTICES);
+        let has_sidebar = self.kind == super::SETTINGS;
         let mut pane = RECT {
             left: if has_sidebar {
                 123
@@ -428,6 +443,7 @@ impl Style {
             bottom: match self.kind {
                 ABOUT => ABOUT_FOOTER,
                 NOTICES => NOTICES_FOOTER,
+                PREFERENCES_WARNING => PREFERENCES_WARNING_FOOTER,
                 _ => SETTINGS_FOOTER,
             },
         };
@@ -442,12 +458,17 @@ impl Style {
             MapDialogRect(window, &mut pane);
             fill(dc, &client, OUTSIDE);
             let silhouette = frame_points(window, [client.right, client.bottom], self.kind);
-            polygon(dc, &silhouette, FRAME, FRAME);
+            let frame = CreatePolygonRgn(silhouette.as_ptr(), silhouette.len() as i32, WINDING);
+            if frame.is_null() {
+                polygon(dc, &silhouette, FRAME, FRAME);
+            } else {
+                FillRgn(dc, frame, self.frame);
+            }
             pane.right = client.right - 1;
             FillRect(dc, &pane, self.body);
             let sections: &[i32] = match (self.kind, page) {
                 (ABOUT, _) => &[109, 217],
-                (NOTICES, _) => &[],
+                (NOTICES | PREFERENCES_WARNING, _) => &[],
                 (super::SETTINGS, 0) => &[57, 109, 133, 158],
                 (super::SETTINGS, 1) => &[57, 82, 106, 144],
                 (super::SETTINGS, BASE_ATTACK_PAGE) => &[57, 82],
@@ -504,17 +525,13 @@ impl Style {
             ] {
                 fill(dc, &line, RULE);
             }
-            let inset = frame_points(window, [client.right - 2, client.bottom - 2], self.kind).map(
-                |point| POINT {
-                    x: point.x + 1,
-                    y: point.y + 1,
-                },
-            );
-            SelectObject(dc, GetStockObject(DC_PEN));
-            SetDCPenColor(dc, EDGE);
-            let closed =
-                [inset[0], inset[1], inset[2], inset[3], inset[4], inset[5], inset[6], inset[0]];
-            Polyline(dc, closed.as_ptr(), closed.len() as i32);
+            // Frame the same rasterized region that shapes the window. A separately
+            // rounded polygon can fall outside the window clip along the sloped tab.
+            if !frame.is_null() {
+                SetDCBrushColor(dc, EDGE);
+                FrameRgn(dc, frame, GetStockObject(DC_BRUSH) as HBRUSH, 1, 1);
+                DeleteObject(frame);
+            }
             RestoreDC(dc, saved);
         }
         true
@@ -650,7 +667,7 @@ fn frame_points(window: HWND, [width, height]: [i32; 2], kind: u16) -> [POINT; 7
     panel::frame_points(
         [width, height],
         width
-            * if matches!(kind, ABOUT | NOTICES) {
+            * if kind != super::SETTINGS {
                 62
             } else {
                 44

@@ -779,6 +779,15 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             }
             0
         }
+        dialogs::OPEN_SETTINGS_ERROR => {
+            let owner = w as HWND;
+            // SAFETY: The queued Settings handle is validated against the live dialog list.
+            let result = unsafe { app(window) }.map(|a| a.dialogs.open_save_error(owner));
+            if let Some(Err(error)) = result {
+                show_error(window, &error.to_string());
+            }
+            0
+        }
         dialogs::OPEN_NOTICES => {
             let owner = w as HWND;
             // SAFETY: The queued About handle is validated against the live dialog list.
@@ -1044,6 +1053,11 @@ impl Drop for Instance {
         }
     }
 }
+fn enable_per_monitor_dpi() {
+    // SAFETY: Call before creating UI HWNDs. This documented pseudo-handle transfers no ownership.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
 pub fn run() -> Result<()> {
     let _fonts = crate::fonts::Fonts::load()?;
     let mut args = std::env::args().skip(1);
@@ -1139,6 +1153,7 @@ pub fn run() -> Result<()> {
             return Ok(());
         }
         if first == "--self-test-dialogs" {
+            enable_per_monitor_dpi();
             let directory = args.next().ok_or("Missing dialog test directory")?;
             let paks = args.next().map(PathBuf::from);
             if args.next().is_some() {
@@ -1314,16 +1329,16 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
 
+    enable_per_monitor_dpi();
     let preferences_path = preferences::directory()?.join("preferences.json");
+    let preferences_diagnostics = Rc::new(preferences::Diagnostics::default());
+    let mut preferences_warning = None;
     let mut preferences = match preferences::load(&preferences_path) {
         Ok(value) => value,
         Err(error) => {
-            show_error(
-                std::ptr::null_mut(),
-                &format!(
-                    "Could not load preferences: {error}. Default preferences will be used until you save Settings."
-                ),
-            );
+            let failure = preferences::Failure::from_error(&error);
+            preferences_diagnostics.load.set(Some(failure));
+            preferences_warning = Some(failure.detail(&error));
             Preferences::default()
         }
     };
@@ -1337,6 +1352,7 @@ pub fn run() -> Result<()> {
         preferences: Rc::new(Cell::new(preferences)),
         connection: Rc::new(RefCell::new(Connection::default())),
         preferences_path,
+        preferences_diagnostics,
         config: path,
         diagnostic: false,
         diagnostics_ready: Rc::new(Cell::new(false)),
@@ -1345,6 +1361,16 @@ pub fn run() -> Result<()> {
         layout_summary: Rc::new(Cell::new(layout_summary)),
         layout_store,
     };
+
+    if let Some(detail) = preferences_warning
+        && let Err(error) = dialogs::show_preferences_warning(dialog_context.clone(), &detail)
+    {
+        eprintln!("{error}");
+        show_error(
+            std::ptr::null_mut(),
+            &format!("Preferences unavailable: {detail}. The overlay will use default settings."),
+        );
+    }
 
     let stop = Arc::new(StopSignal::default());
     let shared = Arc::new(Mutex::new(Reading {
@@ -1361,9 +1387,6 @@ pub fn run() -> Result<()> {
         process: 0,
         connection: Connection::default(),
     }));
-    // SAFETY: These UI-thread APIs use scalar IDs or documented Win32 pseudo-handles;
-    // callback/state ownership is retained separately and no Rust pointer is transferred.
-    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let class = wide("StarRuptureWaveTimer");
     // SAFETY: These Win32 queries use scalar values or borrowed handles, validate native handle
     // identity themselves, and neither dereference Rust memory nor transfer ownership.

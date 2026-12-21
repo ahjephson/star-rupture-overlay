@@ -32,8 +32,10 @@ pub const SETTINGS: u16 = 101;
 pub const ABOUT: u16 = 102;
 const NOTICES: u16 = 103;
 pub const EXIT_PROMPT: u16 = 104;
+const PREFERENCES_WARNING: u16 = 105;
 pub const SAVE_DIAGNOSTICS: u32 = WM_APP + 41;
 pub const OPEN_NOTICES: u32 = WM_APP + 11;
+pub const OPEN_SETTINGS_ERROR: u32 = WM_APP + 48;
 const REFRESH_ICON: u32 = WM_APP + 12;
 const SETTINGS_NAV: i32 = 155;
 const SETTINGS_PAGE_HEADING: i32 = 228;
@@ -45,6 +47,11 @@ const ABOUT_FOOTER: i32 = 272;
 const ABOUT_PATH: i32 = 124;
 const NOTICES_TEXT: i32 = 130;
 const NOTICES_FOOTER: i32 = 281;
+const PREFERENCES_WARNING_FOOTER: i32 = 120;
+const PREFERENCES_WARNING_EXPLANATION: i32 = 136;
+const PREFERENCES_WARNING_COPY: i32 = 138;
+const PREFERENCES_WARNING_FEEDBACK: i32 = 139;
+const PREFERENCES_WARNING_DETAIL: i32 = 137;
 const NOTICES_DEPENDENCIES: i32 = 133;
 const NOTICES_FONT: i32 = 134;
 const SETTINGS_SECTION_HEADINGS: [i32; 9] =
@@ -80,6 +87,7 @@ pub struct Context {
     pub preferences: Rc<Cell<Preferences>>,
     pub connection: Rc<RefCell<Connection>>,
     pub preferences_path: PathBuf,
+    pub(crate) preferences_diagnostics: Rc<preferences::Diagnostics>,
     pub config: Option<PathBuf>,
     pub diagnostic: bool,
     pub diagnostics_ready: Rc<Cell<bool>>,
@@ -97,6 +105,7 @@ impl Context {
             preferences: Rc::new(Cell::new(Preferences::default())),
             connection: Rc::new(RefCell::new(Connection::default())),
             preferences_path: path,
+            preferences_diagnostics: Rc::default(),
             config: None,
             diagnostic: true,
             diagnostics_ready: Rc::new(Cell::new(false)),
@@ -111,6 +120,42 @@ impl Context {
 enum MessageKind {
     Confirmation,
     Error,
+}
+
+struct PreferencesWarning {
+    title: &'static str,
+    explanation: &'static str,
+    close_label: &'static str,
+    detail: String,
+}
+
+impl PreferencesWarning {
+    fn load(detail: String) -> Self {
+        Self {
+            title: "Preferences unavailable",
+            explanation: "The overlay will use default settings. You can try saving your preferences again in Settings.",
+            close_label: "Continue",
+            detail,
+        }
+    }
+
+    fn save(detail: String) -> Self {
+        Self {
+            title: "Could not save settings",
+            explanation: "Your edits are still in Settings. You can go back and try saving again.",
+            close_label: "Back",
+            detail,
+        }
+    }
+
+    fn copy_text(&self) -> String {
+        format!(
+            "StarRupture Overlay {}\r\n{}\r\n{}",
+            env!("OVERLAY_APP_VERSION"),
+            self.title,
+            self.detail
+        )
+    }
 }
 
 struct State {
@@ -128,9 +173,10 @@ struct State {
     updates: updates::Updates,
     cave_preview: cave_preview::Preview,
     notices_scroll_drag: Cell<Option<i32>>,
-    notices_disabled_owner: Cell<bool>,
+    disabled_modal_owner: Cell<bool>,
     notices_wheel_delta: Cell<i32>,
     settings_style: Option<settings_style::Style>,
+    warning: RefCell<Option<PreferencesWarning>>,
     window: Cell<HWND>,
     owner: HWND,
     kind: u16,
@@ -140,9 +186,40 @@ struct State {
     shortcut: Cell<desktop::ShortcutState>,
 }
 impl State {
-    fn restore_notices_owner(&self) {
-        if self.notices_disabled_owner.replace(false) {
-            // SAFETY: The owned modal dialog runs on the same thread as its About window.
+    fn new(kind: u16, owner: HWND, context: Context) -> Box<Self> {
+        Box::new(Self {
+            settings_message_kind: Cell::new(MessageKind::Confirmation),
+            heading_font: Cell::new(std::ptr::null_mut()),
+            settings_font: Cell::new(std::ptr::null_mut()),
+            section_font: Cell::new(std::ptr::null_mut()),
+            settings_tooltips: Cell::new(std::ptr::null_mut()),
+            settings_page: Cell::new(0),
+            pending_mode: Cell::new(None),
+            layout_draft: Cell::new(None),
+            layout_drag: Cell::new(None),
+            layout_history: RefCell::new(Vec::new()),
+            layout_surface: RefCell::new(None),
+            updates: updates::Updates::default(),
+            cave_preview: cave_preview::Preview::default(),
+            notices_scroll_drag: Cell::new(None),
+            disabled_modal_owner: Cell::new(false),
+            notices_wheel_delta: Cell::new(0),
+            settings_style: matches!(kind, SETTINGS | ABOUT | NOTICES | PREFERENCES_WARNING)
+                .then(|| settings_style::Style::new(kind)),
+            warning: RefCell::new(None),
+            window: Cell::new(std::ptr::null_mut()),
+            owner,
+            kind,
+            context,
+            initial_startup: Cell::new(false),
+            startup_read: Cell::new(false),
+            shortcut: Cell::new(desktop::ShortcutState::Missing),
+        })
+    }
+
+    fn restore_modal_owner(&self) {
+        if self.disabled_modal_owner.replace(false) {
+            // SAFETY: The owned modal dialog and its owner run on the same UI thread.
             unsafe {
                 if IsWindow(self.owner) != 0 {
                     EnableWindow(self.owner, 1);
@@ -166,6 +243,28 @@ impl Drop for State {
         }
     }
 }
+pub(crate) fn show_preferences_warning(context: Context, detail: &str) -> Result<()> {
+    let mut state = State::new(PREFERENCES_WARNING, std::ptr::null_mut(), context);
+    state.warning.replace(Some(PreferencesWarning::load(detail.to_owned())));
+    // SAFETY: DialogBoxParamW runs synchronously on this thread. The resource is in this module,
+    // and the boxed State remains live until the modal dialog has finished destroying its HWND.
+    let result = unsafe {
+        DialogBoxParamW(
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::without_provenance(PREFERENCES_WARNING as usize),
+            std::ptr::null_mut(),
+            Some(procedure),
+            std::ptr::from_mut(state.as_mut()) as isize,
+        )
+    };
+    ensure!(
+        result != -1,
+        "Could not open preferences warning: {}",
+        std::io::Error::last_os_error()
+    );
+    Ok(())
+}
+
 struct Dialog(Box<State>);
 impl Drop for Dialog {
     fn drop(&mut self) {
@@ -193,7 +292,32 @@ impl Dialogs {
         self.open(NOTICES, owner, about.0.context.clone())
     }
 
+    pub(crate) fn open_save_error(&mut self, owner: HWND) -> Result<()> {
+        let Some(settings) = self.windows.iter().find(|dialog| {
+            !owner.is_null() && dialog.0.kind == SETTINGS && dialog.0.window.get() == owner
+        }) else {
+            return Ok(());
+        };
+        let Some(warning) = settings.0.warning.take() else {
+            return Ok(());
+        };
+        let context = settings.0.context.clone();
+        let detail = warning.detail.clone();
+        self.open_with_warning(PREFERENCES_WARNING, owner, context, Some(warning))
+            .map_err(|error| error.context(detail))
+    }
+
     pub fn open(&mut self, kind: u16, owner: HWND, context: Context) -> Result<()> {
+        self.open_with_warning(kind, owner, context, None)
+    }
+
+    fn open_with_warning(
+        &mut self,
+        kind: u16,
+        owner: HWND,
+        context: Context,
+        warning: Option<PreferencesWarning>,
+    ) -> Result<()> {
         // SAFETY: The initialization structure has its exact cbSize and supported class flags;
         // Windows reads it synchronously and retains no pointer to the local value.
         unsafe {
@@ -203,7 +327,9 @@ impl Dialogs {
             });
         }
         self.prune();
-        let existing = self.windows.iter().find(|dialog| dialog.0.kind == NOTICES && kind == ABOUT);
+        let existing = self.windows.iter().find(|dialog| {
+            matches!((kind, dialog.0.kind), (ABOUT, NOTICES) | (SETTINGS, PREFERENCES_WARNING))
+        });
         if let Some(dialog) =
             existing.or_else(|| self.windows.iter().find(|dialog| dialog.0.kind == kind))
         {
@@ -219,33 +345,8 @@ impl Dialogs {
             }
             return Ok(());
         }
-        let mut state = Box::new(State {
-            settings_message_kind: Cell::new(MessageKind::Confirmation),
-            heading_font: Cell::new(std::ptr::null_mut()),
-            settings_font: Cell::new(std::ptr::null_mut()),
-            section_font: Cell::new(std::ptr::null_mut()),
-            settings_tooltips: Cell::new(std::ptr::null_mut()),
-            settings_page: Cell::new(0),
-            pending_mode: Cell::new(None),
-            layout_draft: Cell::new(None),
-            layout_drag: Cell::new(None),
-            layout_history: RefCell::new(Vec::new()),
-            layout_surface: RefCell::new(None),
-            updates: updates::Updates::default(),
-            cave_preview: cave_preview::Preview::default(),
-            notices_scroll_drag: Cell::new(None),
-            notices_disabled_owner: Cell::new(false),
-            notices_wheel_delta: Cell::new(0),
-            settings_style: matches!(kind, SETTINGS | ABOUT | NOTICES)
-                .then(|| settings_style::Style::new(kind)),
-            window: Cell::new(std::ptr::null_mut()),
-            owner,
-            kind,
-            context,
-            initial_startup: Cell::new(false),
-            startup_read: Cell::new(false),
-            shortcut: Cell::new(desktop::ShortcutState::Missing),
-        });
+        let mut state = State::new(kind, owner, context);
+        state.warning.replace(warning);
         // SAFETY: The registered callback has the Win32 ABI, class/title strings remain live during
         // creation, and any creation-state box stays at a stable address until after the new HWND
         // is destroyed.
@@ -262,10 +363,10 @@ impl Dialogs {
         if let Ok(icons) = crate::icons::Icons::load() {
             icons.set_window(window);
         }
-        if kind == NOTICES {
-            // SAFETY: The requesting About HWND belongs to this dialog manager and to the UI thread.
+        if matches!(kind, NOTICES | PREFERENCES_WARNING) {
+            // SAFETY: The owner belongs to this dialog manager and is on the current UI thread.
             let owner_was_enabled = unsafe { EnableWindow(owner, 0) } == 0;
-            state.notices_disabled_owner.set(owner_was_enabled);
+            state.disabled_modal_owner.set(owner_was_enabled);
         }
         let diagnostic = state.context.diagnostic;
         self.windows.push(Dialog(state));
@@ -311,7 +412,7 @@ impl Dialogs {
                 }
                 return true;
             }
-            if matches!(dialog.0.kind, SETTINGS | ABOUT | NOTICES)
+            if matches!(dialog.0.kind, SETTINGS | ABOUT | NOTICES | PREFERENCES_WARNING)
                 && message.message == WM_SYSKEYDOWN
                 && message.wParam == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F4 as usize
                 && message.lParam & (1 << 29) != 0
@@ -1240,12 +1341,18 @@ fn save_settings(state: &State) -> Result<()> {
         None => save_preferences(),
     };
     if let Err(error) = saved {
+        let failure = preferences::Failure::from_error(&error);
+        state.context.preferences_diagnostics.save.set(Some(failure));
         if let Some(registration) = changed
             && let Err(rollback) = registration.restore()
         {
             anyhow::bail!(
                 "Could not save preferences: {error}. Could not restore startup registration: {rollback}"
             );
+        }
+        if failure.windows_code().is_some() {
+            let detail = failure.detail(&error);
+            return Err(error.context(detail));
         }
         return Err(error);
     }
@@ -1298,15 +1405,17 @@ fn refresh_about(state: &State) {
         );
     }
 }
-fn support_details(connection: &Connection) -> String {
-    format!(
+fn support_details(connection: &Connection, diagnostics: &preferences::Diagnostics) -> String {
+    let mut details = format!(
         "StarRupture Overlay {}\r\nSource revision: {}\r\nConnection: {}\r\nSupported game: {} - {}\r\nWindows x64",
         env!("OVERLAY_APP_VERSION"),
         env!("OVERLAY_REVISION"),
         connection.label(),
         SUPPORTED_GAME,
         SUPPORTED_GAME_VERSION
-    )
+    );
+    diagnostics.append(&mut details);
+    details
 }
 fn clipboard(owner: HWND, value: &str) -> Result<()> {
     let value = desktop::wide(value);
@@ -1404,7 +1513,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
         unsafe {
             SetWindowLongPtrW(window, GWLP_USERDATA, l);
         }
-        if matches!(state.kind, SETTINGS | ABOUT | NOTICES) {
+        if matches!(state.kind, SETTINGS | ABOUT | NOTICES | PREFERENCES_WARNING) {
             use windows_sys::Win32::Graphics::Gdi::*;
             // SAFETY: These synchronous messages target owned UI controls/windows; scalar
             // parameters or initialized text/message buffers remain live until the call returns,
@@ -1519,6 +1628,19 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 text(window, 145, SUPPORTED_GAME_VERSION);
                 refresh_about(state);
             }
+            PREFERENCES_WARNING => {
+                if let Some(style) = &state.settings_style {
+                    style.install(window);
+                }
+                if let Some(warning) = state.warning.borrow().as_ref() {
+                    // SAFETY: The window copies its accessible title during this synchronous call.
+                    unsafe { SetWindowTextW(window, desktop::wide(warning.title).as_ptr()) };
+                    text(window, 140, warning.title);
+                    text(window, PREFERENCES_WARNING_EXPLANATION, warning.explanation);
+                    text(window, PREFERENCES_WARNING_DETAIL, &warning.detail);
+                    text(window, IDCANCEL, warning.close_label);
+                }
+            }
             NOTICES => {
                 // SAFETY: The captionless window copies the accessible title during this call.
                 unsafe { SetWindowTextW(window, desktop::wide("Licence notices").as_ptr()) };
@@ -1530,7 +1652,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             }
             _ => {}
         }
-        if matches!(state.kind, ABOUT | NOTICES) {
+        if matches!(state.kind, ABOUT | NOTICES | PREFERENCES_WARNING) {
             // SAFETY: The UI thread uses owned overlay/menu HWNDs and borrowed comparison handles;
             // native position/style values are scalar, and referenced menu/state objects remain
             // alive through synchronous dispatch.
@@ -1553,7 +1675,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
     // DestroyWindow; the callback borrows it immutably and uses Cell/RefCell for mutation.
     let state = unsafe { &*pointer };
     match message {
-        WM_NCHITTEST if matches!(state.kind, SETTINGS | ABOUT | NOTICES) => {
+        WM_NCHITTEST if matches!(state.kind, SETTINGS | ABOUT | NOTICES | PREFERENCES_WARNING) => {
             use windows_sys::Win32::Graphics::Gdi::{PtInRect, ScreenToClient};
             let mut point = POINT {
                 x: l as i16 as i32,
@@ -1730,8 +1852,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
         WM_COMMAND => {
             let id = (w & 0xffff) as i32;
             let notification = (w >> 16) as u32;
+            if id == IDCANCEL && state.kind == PREFERENCES_WARNING && state.owner.is_null() {
+                // SAFETY: This HWND was created by DialogBoxParamW on the current UI thread.
+                unsafe { EndDialog(window, IDCANCEL as isize) };
+                return 1;
+            }
             if id == IDCANCEL {
-                state.restore_notices_owner();
+                state.restore_modal_owner();
                 // SAFETY: Only this UI/fixture owner destroys its HWND; boxed callback state
                 // remains alive until DestroyWindow completes, and stale handles are validated by
                 // Win32.
@@ -1832,7 +1959,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                 (SETTINGS, updates::RELEASE) if !state.context.diagnostic => {
                     state.updates.act(state);
                 }
-                (SETTINGS | ABOUT | NOTICES, SETTINGS_CLOSE) => {
+                (SETTINGS | ABOUT | NOTICES | PREFERENCES_WARNING, SETTINGS_CLOSE) => {
                     // SAFETY: The native Close button uses the dialog's usual cancellation path.
                     unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
                 }
@@ -1843,7 +1970,20 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     Ok(()) => unsafe {
                         DestroyWindow(window);
                     },
-                    Err(value) => error(state, value),
+                    Err(value) => {
+                        let detail = value.to_string();
+                        state.warning.replace(Some(PreferencesWarning::save(detail.clone())));
+                        if !state.context.diagnostic {
+                            // SAFETY: The application receives only the scalar HWND of Settings.
+                            // It validates the handle before opening the owned warning.
+                            let posted = unsafe {
+                                PostMessageW(state.owner, OPEN_SETTINGS_ERROR, window as usize, 0)
+                            };
+                            if posted == 0 {
+                                error(state, detail);
+                            }
+                        }
+                    }
                 },
                 (SETTINGS, 113) if !state.context.diagnostic => {
                     match desktop::toggle_shortcut(state.context.config.as_deref()) {
@@ -1862,6 +2002,22 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                         }
                         Err(value) => error(state, value),
                     }
+                }
+                (PREFERENCES_WARNING, PREFERENCES_WARNING_COPY)
+                    if notification == BN_CLICKED && !state.context.diagnostic =>
+                {
+                    let copied = state
+                        .warning
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|warning| clipboard(window, &warning.copy_text()).is_ok());
+                    let (message, kind) = if copied {
+                        ("Error copied", MessageKind::Confirmation)
+                    } else {
+                        ("Could not copy error", MessageKind::Error)
+                    };
+                    state.settings_message_kind.set(kind);
+                    text(window, PREFERENCES_WARNING_FEEDBACK, message);
                 }
                 (NOTICES, NOTICES_DEPENDENCIES | NOTICES_FONT)
                     if notification == BN_CLICKED && !state.context.diagnostic =>
@@ -1900,7 +2056,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
                     PostMessageW(state.owner, SAVE_DIAGNOSTICS, window as usize, 0);
                 },
                 (ABOUT, 128) => {
-                    let details = support_details(&state.context.connection.borrow());
+                    let details = support_details(
+                        &state.context.connection.borrow(),
+                        &state.context.preferences_diagnostics,
+                    );
                     match clipboard(window, &details) {
                         Ok(()) => text(
                             window,
@@ -1920,8 +2079,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             }
             1
         }
+        WM_CLOSE if state.kind == PREFERENCES_WARNING && state.owner.is_null() => {
+            // SAFETY: This HWND was created by DialogBoxParamW on the current UI thread.
+            unsafe { EndDialog(window, IDCANCEL as isize) };
+            1
+        }
         WM_CLOSE => {
-            state.restore_notices_owner();
+            state.restore_modal_owner();
             // SAFETY: Only this UI/fixture owner destroys its HWND; boxed callback state remains
             // alive until DestroyWindow completes, and stale handles are validated by Win32.
             unsafe {
@@ -1930,7 +2094,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: usize, l: isi
             1
         }
         WM_NCDESTROY => {
-            state.restore_notices_owner();
+            state.restore_modal_owner();
             state.window.set(std::ptr::null_mut());
             // SAFETY: This is an owned window on its UI thread; a stored creation-state pointer
             // remains boxed through HWND teardown, and changing native style bits does not transfer
@@ -1957,7 +2121,12 @@ mod tests {
             executable: r"D:\Private user\Game.exe".into(),
             supported: true,
         });
-        let text = support_details(&connection);
+        let diagnostics = preferences::Diagnostics::default();
+        let error = anyhow::Error::new(std::io::Error::from_raw_os_error(5))
+            .context(r"D:\Private user\preferences.json");
+        diagnostics.save.set(Some(preferences::Failure::from_error(&error)));
+        let text = support_details(&connection, &diagnostics);
+        assert!(text.contains("Windows error 5"));
         assert!(!text.contains("Private user"));
         assert!(!text.contains("987654"));
         assert!(!text.contains("123456"));
