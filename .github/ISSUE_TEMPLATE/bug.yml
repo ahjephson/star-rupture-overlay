@@ -27,10 +27,24 @@ body:
         - '1.0.0'
     validations:
       required: true
-  - type: input
+  - type: dropdown
     id: game
     attributes:
       label: StarRupture version
+      description: Select the update or hotfix you were playing. For a version missing from the list, select Other or unsure and include the version in your report if you know it.
+      options:
+        - 'Update 3 — Hotfix 0.4.1'
+        - 'Update 3: Custom Game'
+        - 'Update 3 Public Test Branch — Hotfix 1'
+        - 'Update 3 Public Test Branch'
+        - 'Update 2 — Hotfix 0.3.5'
+        - 'Update 2 — Hotfix 0.3.4'
+        - 'Update 2 — Hotfix 0.3.3'
+        - 'Update 2 — Hotfix 0.3.2'
+        - 'Update 2: Quality of Life'
+        - 'Other or unsure'
+    validations:
+      required: true
   - type: dropdown
     id: display-mode
     attributes:
