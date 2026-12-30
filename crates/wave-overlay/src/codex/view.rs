@@ -289,12 +289,7 @@ pub(super) fn rows(c: &Catalogue, p: &Progress, tab: Tab, query: &str) -> Vec<Ro
                     continue;
                 };
                 let locked = locked || recycler_locked(p, &recipe.output.item);
-                // Extraction recipe art depicts the deposit. Show the item you collect.
-                let icon = if recipe.inputs.is_empty() {
-                    c.items.get(&recipe.output.item).map_or(recipe.icon.as_str(), |item| &item.icon)
-                } else {
-                    &recipe.icon
-                };
+
                 for machine in &recipe.producers {
                     if !p.buildings.contains(machine) {
                         continue;
@@ -311,7 +306,7 @@ pub(super) fn rows(c: &Catalogue, p: &Progress, tab: Tab, query: &str) -> Vec<Ro
                         },
                         &recipe.name,
                         format!("{}  ·  ×{}  ·  {}", building.name, recipe.output.quantity, inputs),
-                        Some(icon),
+                        Some(&recipe.icon),
                         locked,
                     ));
                 }
@@ -1651,12 +1646,10 @@ mod tests {
     }
 
     #[test]
-    fn extraction_rows_use_the_inventory_icon_and_crafting_keeps_recipe_art() {
+    fn production_rows_and_pins_use_the_resolved_recipe_icons() {
         let (mut c, mut p) = fixture();
         c.items.get_mut("sheet").unwrap().icon = "inventory-icon".into();
-        let extraction = c.recipes.get_mut("base").unwrap();
-        extraction.inputs.clear();
-        extraction.icon = "deposit-icon".into();
+        c.recipes.get_mut("base").unwrap().icon = "inventory-icon".into();
         c.recipes.get_mut("faster").unwrap().icon = "crafting-variant-icon".into();
         p.buildings.insert("v2".into());
 
@@ -1667,8 +1660,11 @@ mod tests {
                 .find(|row| matches!(&row.key, Entry::Recipe { id, .. } if id == recipe))
                 .and_then(|row| row.icon.as_deref())
         };
-        assert_eq!(icon_for("base"), Some("inventory-icon"));
-        assert_eq!(icon_for("faster"), Some("crafting-variant-icon"));
+        for (id, expected) in [("base", "inventory-icon"), ("faster", "crafting-variant-icon")] {
+            assert_eq!(icon_for(id), Some(expected));
+            let pin = super::super::pins::card(&c, &p, id.into()).expect("Pinnable recipe");
+            assert_eq!(pin.icon, expected);
+        }
     }
 
     #[test]

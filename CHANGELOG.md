@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.2
+
+Supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**, on Windows x64.
+
+- Fixed the Battery icon shown for the Pressurizer recipe for Sulphuric Acid. The Codex and recipe pins now follow the game's recipe icon settings.
+
 ## 1.6.1
 
 Supports StarRupture Update 3 on Steam, game version **0.4.1 (build 131596)**, on Windows x64.

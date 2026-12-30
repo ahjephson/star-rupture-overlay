@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use starrupture_observation_model::codex::{NativeContext, asset_id};
 use std::collections::BTreeMap;
 
-pub const CATALOGUE_VERSION: u32 = 12;
+pub const CATALOGUE_VERSION: u32 = 13;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Amount {

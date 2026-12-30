@@ -55,6 +55,13 @@ fn flag(v: &Value, default: bool) -> Result<bool> {
         v.as_bool().context("Native boolean")
     }
 }
+fn recipe_icon(recipe: &Value, output_icon: impl FnOnce() -> Result<String>) -> Result<String> {
+    if flag(&recipe["bShowOutputItemIcon"], true)? {
+        output_icon()
+    } else {
+        id(&recipe["Icon"]["ResourceObject"])
+    }
+}
 struct Text(BTreeMap<String, Value>);
 impl Text {
     fn get(&self, v: &Value) -> Result<String> {
@@ -379,6 +386,11 @@ pub(super) fn build(archive: &mut Archive<'_>, context: NativeContext) -> Result
             "ECrRecipeUnlockType::UnlockedByDefault" => Unlock::Default,
             _ => anyhow::bail!("Unsupported unlock kind {kind}"),
         };
+        let icon = recipe_icon(&p, || {
+            let output = archive.one(&output.item, "@CDO")?;
+            id(&output.props["ItemIcon"]["ResourceObject"])
+        })
+        .with_context(|| format!("Recipe icon for {r}"))?;
         recipes.insert(
             r,
             Recipe {
@@ -387,7 +399,7 @@ pub(super) fn build(archive: &mut Archive<'_>, context: NativeContext) -> Result
                 inputs: bill(&p["NeededResources"], "Item", "Count")?,
                 producers,
                 base_seconds: float(&p["BuildTime"], context.defaults.recipe_seconds)?,
-                icon: id(&p["Icon"]["ResourceObject"])?,
+                icon,
                 unlock,
             },
         );
@@ -736,6 +748,23 @@ fn weapon_purchases(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recipe_icons_default_to_the_output_and_preserve_explicit_recipe_art() -> Result<()> {
+        let mut recipe = serde_json::json!({
+            "Icon": {"ResourceObject": "/Game/Chimera/T_Recipe"}
+        });
+        let output_icon = || Ok("/Game/Chimera/T_Output".into());
+        assert_eq!(recipe_icon(&recipe, output_icon)?, "/Game/Chimera/T_Output");
+        recipe["bShowOutputItemIcon"] = true.into();
+        assert_eq!(recipe_icon(&recipe, output_icon)?, "/Game/Chimera/T_Output");
+        recipe["bShowOutputItemIcon"] = false.into();
+        assert_eq!(
+            recipe_icon(&recipe, || anyhow::bail!("Unexpected output lookup"))?,
+            "/Game/Chimera/T_Recipe"
+        );
+        Ok(())
+    }
+
     #[test]
     fn explicit_zero_is_not_replaced_by_default() {
         assert_eq!(float(&serde_json::json!(0), 10.0).unwrap(), 0.0);
