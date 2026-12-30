@@ -11,6 +11,7 @@ body:
       description: Select the version shown in About in the overlay's tray menu.
       # Updated by the Sync bug report versions workflow.
       options:
+        - '1.6.2'
         - '1.6.1'
         - '1.6.0'
         - '1.5.0'
